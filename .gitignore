@@ -1,0 +1,14 @@
+# Silica build output
+*.sams
+*.iface
+*.o
+silica.config.compiler
+silica.atoms
+silica.shapes
+silica.link
+silica.needs_runtime
+__silica_runtime.*
+
+# Machine-specific
+.silica_build_hosts
+.DS_Store

@@ -1,0 +1,329 @@
+# Needed Silica changes for the CNSA 2.0 algorithms
+
+*Written 2026-12-07. Tested against `silica-999895-macos-applesilicon`.*
+
+Status updated 2026-12-08 against Silica main and the open branches named below.
+
+PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for project-bees and for any other Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
+
+This document lists the changes to Silica that would make that work fast and safe. Cryptography itself stays out of the language, as `tls_quantum_safe_future.md` records. Every item below is a general-purpose language or runtime feature that crypto code happens to need heavily.
+
+"Tested" means the behaviour was checked on the compiler named above. Every other item comes from the specification or from what the algorithms need.
+
+Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS and both boards contain them (PR #108); the Linux x86-64 compiler follows in a separate PR, and the Linux AArch64 one is still to be built. Items 2 and 3 are done on branch pqc-entropy-inline and item 4 on branch pqc-constant-time, awaiting merge. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Once items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
+
+## Summary
+
+| # | Change | Priority | Status |
+|---|---|---|---|
+| 1 | `bxor` operator | Must have | Done — merged (PR #107) |
+| 2 | Inline small pure functions | Must have | Done on branch pqc-entropy-inline (`inline_fn`), awaiting PR |
+| 3 | CSPRNG built-in | Must have | Done on branch pqc-entropy-inline (`random_bytes`, `entropy` effect), awaiting PR |
+| 4 | Constant-time guarantees | Must have | Done on branch pqc-constant-time (`con_time_fn`, `con_time_eq/lt/select`, `zeroize`), trials on other targets in progress |
+| 5 | Arithmetic shift right for signed integers | Must have | Done — merged (PR #107), as the `sar` operator |
+| 6 | `rotl` / `rotr` operators | Should have | Done — merged (PR #107) |
+| 7 | Bitwise operators on every unsigned width | Should have | Done — merged (PR #107); spec §7.3.1 updated, trials for every width |
+| 8 | Read-only constant tables in flash | Should have | Planned (not started) |
+| 9 | Byte-order loads and stores | Should have | Planned (not started) |
+| 10 | Buffer views | Should have | Planned (not started) |
+| 11 | Bulk copy and fill | Should have | Planned (not started) |
+| 12 | Bounds-check hoisting | Should have | Planned (not started) |
+| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Planned (not started) |
+| 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
+| 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
+| 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
+| 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
+| 18 | Buffer XOR builtin | Should have | Planned, as part of item 11 |
+| 19 | Constant-time buffer equality builtin | Must have | Planned, follow-up to item 4; needed by ML-KEM decapsulation |
+
+## Completeness
+
+As of 2026-12-08.
+
+| # | Implemented | Spec | Trials | macOS verified | Linux x86-64 verified | Linux AArch64 verified | Boards compiled | Boards run | Merged to main | In a release |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 2 | ✅ | ✅ | ✅ | ✅ | ◐ | — | ✅ | — | — | — |
+| 3 | ✅ | ✅ | ✅ | ✅ | ◐ | — | ✅ | — | — | — |
+| 4 | ✅ | ✅ | ✅ | ✅ | — | — | ◐ | — | — | — |
+| 5 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 6 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 7 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 8 | — | — | — | — | — | — | — | — | — | — |
+| 9 | — | — | — | — | — | — | — | — | — | — |
+| 10 | — | — | — | — | — | — | — | — | — | — |
+| 11 | — | — | — | — | — | — | — | — | — | — |
+| 12 | — | — | — | — | — | — | — | — | — | — |
+| 13 | — | — | — | — | — | — | — | — | — | — |
+| 14 | — | — | — | — | — | — | — | — | — | — |
+| 15 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 16 | — | — | — | — | — | — | — | — | — | — |
+| 17 | ✅ | n/a | — | ◐ | n/a | n/a | n/a | n/a | ✅ | — |
+| 18 | — | — | — | — | — | — | — | — | — | — |
+| 19 | — | — | — | — | — | — | — | — | — | — |
+
+Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
+
+Notes:
+
+- Item 17: macOS is partial because the trials do not exercise the project Makefile.
+- Items 2 and 3: Linux x86-64 is partial because the suites are still running. The ESP32-S3 runtime is also assembled. The STM32 runtime is not assembled yet.
+- Item 4: boards compiled is partial because that work is in progress.
+- Items 2 and 3 are on branch pqc-entropy-inline. Item 4 is on branch pqc-constant-time.
+- "Boards run" means executed in QEMU or on hardware. That is not yet possible from the Mac used. The CI emulator run after merge will be the first.
+- The published compilers for macOS and both boards are merged (PR #108); the Linux x86-64 compiler follows in a separate PR.
+
+---
+
+## Must have
+
+Without these the code is very slow or cannot be made safe.
+
+### 1. A `bxor` operator
+
+**Status:** Done — merged in Silica main (PR #107).
+
+**Why:** XOR is the most frequent operation in Keccak (and so in SHAKE, which ML-KEM and ML-DSA spend most of their time in), in the SHA-2 round functions, in AES and in GHASH. It is one instruction on every target: `EOR` on AArch64 and the Cortex-M4, `XOR` on x86-64.
+
+**Before:** `(a bor b) band (bnot (a band b))` takes four operations and a stack spill.
+
+**Asked for:** `a bxor b` on every unsigned width, with the same typing rules as `bor` and `band`. Spec §7.3.1 needs the matching text.
+
+**Silica (2026-12-08):** `a bxor b` works on `uint8` to `uint64`. Its precedence sits between `band` and `bor`, as in C: `band` binds tighter, then `bxor`, then `bor`. Signed operands are rejected with E2003.
+
+### 2. Inline small pure functions
+
+**Status:** Done on branch pqc-entropy-inline; awaiting merge.
+
+**Why:** A pure helper of four operations compiled to a full call: ADRP/ADD/BLR at the call site, then a frame push, four pairs of callee-saved registers stored and reloaded, and a return. That is about 12 instructions of overhead around 4 instructions of work. Every bit helper (rotate, mask, constant-time select) pays it on every use, and crypto inner loops are made of such helpers.
+
+**Asked for:** Automatic inlining of small leaf functions, or an explicit `inline` marker on a `fn`.
+
+**Silica (2026-12-08):** The keyword `inline_fn` is used in place of `fn`. An `inline_fn` is inlined at every call site, across modules, because the bodies travel in the `.iface`. It is also emitted out of line, so it can still be passed as a value. The marker is a checked promise, like effects. E4027: not pure. E4028: recursive. E4029: larger than 200 SIR nodes. E4035: calls a function that is not an `inline_fn`. E4050: uses a form that cannot be copied. Strings, tuples, records, list patterns, sum-typed parameters, and generic or overloaded functions are not supported yet. E4051: missing interface body. E1082: no name. An `inline_fn` may call only operators, integer conversions and other `inline_fn`s. Lambdas cannot be inline.
+
+### 3. A CSPRNG built-in
+
+**Status:** Done on branch pqc-entropy-inline; awaiting merge.
+
+**Why:** Every key generation, ML-KEM encapsulation and hedged ML-DSA signature needs fresh random seeds from an approved source.
+
+- On a host, the source is the kernel (`getentropy`, `getrandom` or `/dev/urandom`). Reaching it today needs a Fifi wrapper, and that forces `dangerous_*` names onto every module up to the application root. That includes every application that only wants to make a key.
+- On the STM32L476 the source is the hardware RNG peripheral.
+
+**Asked for:** A built-in such as `random_bytes(region, buf, n) -> atom`, under an effect of its own or an existing one. It would be backed by the kernel on hosted targets and by the board's TRNG on raw targets. It must fail loudly, never return weak bytes.
+
+**Silica (2026-12-08):** `random_bytes(region, buf, n)` runs under a new built-in effect, `entropy`. It is declared on the sequence beside the buffer's mem effect. A missing declaration is E3014 and an unused one is E3010. The effect is local to its sequence, so callers carry nothing and no `dangerous_*` names are needed. Sources: `getentropy` on macOS, the `getrandom` syscall on Linux, the RNG data register on the ESP32-S3, and the RNG peripheral on the STM32L476 (the 48 MHz PLLSAI1 clock is started on first use, with error flags and a repeated-word test). A source failure ends the actor whose code made the call with `:entropy_unavailable`. Weak bytes are never returned. Known limitation, accepted: the ESP32-S3 register has no status bit, so failure cannot be detected there, and it is truly random only with the radio or the SAR ADC entropy source enabled.
+
+### 4. Constant-time guarantees
+
+**Status:** Done on branch pqc-constant-time; trials on the other targets in progress.
+
+**Why:** Secret-dependent branches and memory addresses leak keys through timing. Crypto code avoids them by using masks. That only works if the compiler keeps the masks as written.
+
+**Asked for:**
+
+- A rule that the compiler never turns mask arithmetic into branches, at least for values marked secret.
+- `ct_select(mask, a, b)`, which emits `CSEL` on AArch64 or a branch-free sequence elsewhere, and `ct_eq(a, b)`, which returns an all-ones or all-zeros mask.
+- A write that clears a secret buffer must never be treated as dead or redundant. It must not be removed by optimisation, and it must not be rejected by the "redundant work is an error" rules (`silica-specification-additional.md`). A `zeroize(buf)` built-in would state the intent.
+
+**Silica (2026-12-08):** There are no Secret or Public types, so cryptography stays out of the language. The keyword `con_time_fn` marks an ordinary function whose body is checked to compile branch-free. It allows integers and booleans only. The checks: E4052 no `case`, E4053 no recursion, E4054 no `/` or `%`, E4055 calls only to other `con_time_fn`s and `inline_fn`s, E4056 pure, E4057 no short-circuit `and` / `or`, E4058 no other forms, E1083 no name. The builtins `con_time_eq(a, b)` and `con_time_lt(a, b)` return all-ones or all-zeros masks on `uint8` to `uint64`. `con_time_select(m, a, b)` is exactly `(a band m) bor (b band bnot m)`. All three are branch-free on every target. `zeroize(region, buf)` clears the whole buffer and is never removed. Two things are documented as public timing: the stack-growth guard in a `con_time_fn` that calls another, and the shift amount of a 64-bit shift or rotate on the 32-bit boards.
+
+### 5. Arithmetic shift right for signed integers
+
+**Status:** Done — merged in Silica main (PR #107).
+
+**Why:** ML-KEM and ML-DSA use signed arithmetic shifts in Barrett and Montgomery reduction, in rounding, and in ML-DSA's `Power2Round` and `Decompose`.
+
+**Before:** Each one has to be emulated with conversions and sign masks.
+
+**Asked for:** A `sar` operator, or a definition of `shr` on signed operands as an arithmetic shift. `ASR` on both AArch64 and the M4, `SAR` on x86-64.
+
+**Silica (2026-12-08):** A new operator `sar` works on `int8` to `int64`. `shr` stays unsigned-only.
+
+---
+
+## Should have
+
+These give large speed and memory gains, mostly on the board.
+
+### 6. Rotate operators `rotl` / `rotr`
+
+**Status:** Done — merged in Silica main (PR #107).
+
+**Why:** Keccak rotates 24 of its 25 lanes every round. SHA-256 and SHA-512 rotate several times per round. A rotate is one `ROR` on AArch64 and the Cortex-M4.
+
+**Before:** `(x shl n) bor (x shr (w - n))` is three operations, and about six on the M4 when the values are 64-bit.
+
+**Asked for:** `rotl` and `rotr` on every unsigned width, taking an `int64` amount.
+
+**Silica (2026-12-08):** `rotl` and `rotr` work on `uint8` to `uint64` and rotate within the operand width. The amount is taken modulo the width.
+
+### 7. Bitwise operators on every unsigned width
+
+**Status:** Done — merged in Silica main (PR #107).
+
+**Why:** The Nucleo is a 32-bit machine. Each 64-bit operation there is two or more instructions. SHA-256, ML-KEM, ML-DSA and AES all work naturally in 32 bits or less.
+
+**Asked for:** Update §7.3.1 so `uint8`, `uint16` and `uint32` support is part of the language and stays. Add trials for each width.
+
+**Silica (2026-12-08):** The specification now makes `uint8`, `uint16` and `uint32` bitwise support part of the language. Trials cover every operator at every width.
+
+### 8. Read-only constant tables in flash
+
+**Status:** From the spec. No literal form for a constant buffer was found.
+
+**Why:** The algorithms need fixed tables:
+
+| Table | Entries |
+|---|---|
+| SHA-512 round constants | 80 × 64 bits |
+| SHA-256 round constants | 64 × 32 bits |
+| Keccak round constants | 24 × 64 bits |
+| ML-KEM zetas | 128 × 16 bits |
+| ML-DSA zetas | 256 × 32 bits |
+
+**Today:** Either copy each table into a RAM buffer at startup, which spends scarce RAM on a 128 KB board, or write a large `case` lookup function.
+
+**Asked for:** A constant buffer literal that is immutable and that the linker places in read-only memory (flash on raw targets). Reads with `read_buf` work as usual; writes are a compile error.
+
+### 9. Byte-order loads and stores
+
+**Status:** From the spec. Missing.
+
+**Why:** Hashes read and write their message words as big-endian (SHA-2) or little-endian (Keccak) 32- and 64-bit words. ML-KEM and ML-DSA pack and unpack coefficients to and from bytes all the time.
+
+**Today:** Each word is 4 or 8 bounds-checked `read_buf` calls plus shifts and ORs.
+
+**Asked for:** Built-ins on `buf(L, Space, uint8, N)` such as `load_le32`, `load_le64`, `load_be32`, `load_be64` and the matching stores, with one bounds check per word.
+
+### 10. Buffer views
+
+**Status:** From the spec. Missing.
+
+**Why:** ML-DSA works one polynomial at a time inside larger key and signature buffers. Hash functions absorb parts of larger messages.
+
+**Today:** Every function takes an extra offset parameter, and with the region and buffer also counted, the 8-parameter limit gets tight.
+
+**Asked for:** `buf_view(b, offset, len)`, a bounds-checked window over an existing buffer in the same region, with no copy.
+
+### 11. Bulk copy and fill
+
+**Status:** From the spec. Missing.
+
+**Why:** Copying keys and seeds, absorbing blocks into a hash state, and wiping secrets.
+
+**Today:** A recursive function that copies one element per call.
+
+**Asked for:** `buf_copy(dst, dst_off, src, src_off, n)` and `buf_fill(b, off, n, value)`, emitted as tight loops with one bounds check per call.
+
+### 12. Bounds-check hoisting
+
+**Status:** Not tested.
+
+**Why:** NTT butterflies, Keccak's 25 lanes and the hash message schedules index fixed-size buffers with counters whose range is known.
+
+**Asked for:** When the compiler can prove an index range is inside the buffer, check once rather than on every access. The run-time check stays wherever it cannot prove that.
+
+---
+
+## Board support
+
+### 13. Actor memory budget for ML-DSA-87 on the Nucleo
+
+**Status:** Not tested on the board.
+
+**Why:** ML-DSA-87 signing needs a working set of about 40 to 60 KB, even when the matrix A is generated one row at a time. The secret key alone is 4,896 bytes, and the signature 4,627 bytes.
+
+**Asked for:**
+
+- Confirm that an actor on `STM32-L476RG_raw` can be given a region and stack of that size.
+- A compiler or runtime report of each actor's peak stack and region use, so a library can state and check its budget.
+
+### 14. Optional hardware crypto intrinsics on hosts
+
+**Status:** From the spec. Missing.
+
+**Why:** Hosts have instructions that make these algorithms several times faster:
+
+- AES rounds: `AESE` and `AESMC`
+- carry-less multiply for GHASH: `PMULL`
+- SHA-256 and SHA-512 instructions
+- the Armv8.2 SHA-3 extension: `EOR3`, `RAX1`, `XAR` and `BCAX`, which Apple Silicon has
+
+**Asked for:** Optional intrinsics behind feature detection (§21.0), with the software path as the fallback. This is the lowest priority: the STM32L476 has none of these instructions, so the pure-software code remains the main path.
+
+### 18. Buffer XOR
+
+**Status:** Planned (part of item 11).
+
+**Why:** Block XOR is on hot paths. Keccak absorb XORs each 136- or 168-byte block into the 200-byte state, so it is in SHAKE and through it ML-KEM and ML-DSA. AES-256 CTR and GCM use it for the keystream and AddRoundKey. GHASH accumulates with it. XMSS bitmasks need thousands per signature. HMAC and HKDF use it for pads.
+
+**Today:** A recursive function with one bounds-checked `read_buf` / `write_buf` per element.
+
+**Asked for:** An element-wise XOR builtin over buffers of any unsigned element type, so Keccak and AES can work on `uint64` or `uint32` words, not bytes. One bounds check per call, emitted as a tight loop. Name and signature to be decided, for example `buf_xor(region, dst, src, n)`.
+
+### 19. Constant-time buffer equality
+
+**Status:** Planned (follow-up to item 4).
+
+**Why:** ML-KEM decapsulation compares the re-encrypted ciphertext with the received one, and must do so in constant time. MAC and tag checks need the same.
+
+**Today:** A hand-written recursive XOR-then-OR fold that must be kept branch-free by hand.
+
+**Asked for:** A builtin that compares two buffers in constant time and returns an all-ones or all-zeros mask. It is a buffer form of `con_time_eq`. Name and signature to be decided.
+
+---
+
+## Defects found while testing
+
+### 15. A function named `m` aborts the program at startup
+
+**Status:** Fixed — merged (PR #107).
+
+```silica
+fn m(a: uint64, b: uint64) -> uint64 {
+    a * b
+}
+
+fn main() -> int64 {
+    sequence proc[device_io]
+        print_uint64(m(3, 4));
+        println("")
+    produces
+        pure 0
+    end
+}
+```
+
+The program compiles, then aborts with `[silica] abort: stack reservation failed at … in silica_rt_actor_spawn+0x194`, exit status 71. The same program with the function renamed `mul64` prints `12`. Other one-letter names were not tried. The name probably clashes with a runtime or assembler symbol.
+
+**Silica (2026-12-08):** The cause was a legacy alias that mapped a function named `m` to `main`. It is removed on all targets.
+
+### 16. Library modules write build output beside their sources
+
+**Status:** Tested.
+
+A module listed in `silica.config` by a path outside the application, such as `../lib/pqc_sha512.silica`, gets its `.sams` and `.iface` files written into that library directory. A library shared by several applications then collects build output from all of them, and two applications built at the same time can overwrite each other's files.
+
+**Asked for:** An output-directory option, so each application's build output stays in its own tree.
+
+### 17. The project Makefiles do not link on macOS
+
+**Status:** Fixed — merged (PR #107).
+
+With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undefined symbols … "_main"`, because the emitted entry symbol is `main` without the underscore. It links once `LDFLAGS_STACK` includes `-Wl,-e,main`, as project-bees sets in `native/macos/platform.mk`.
+
+**Asked for:** Put `-Wl,-e,main` in the default macOS link flags of `project_makefiles/Makefile`.
+
+**Silica (2026-12-08):** `-Wl,-e,main` is now in the macOS link flags of `project_makefiles/Makefile`.
+
+---
+
+## Already fine
+
+Checked and needing no change:
+
+- `uint64` addition, subtraction and multiplication wrap modulo 2⁶⁴. Tested: `(2⁶⁴−1) × 3` gives `2⁶⁴−3`, `(2⁶⁴−1) + 2` gives `1`, and `1 − 2` gives `2⁶⁴−1`.
+- A tail call compiles to a jump. Tested: 10 million iterations of a 64-bit mixing step ran in 0.1 s.
+- `to_uint64`, `to_int64` and the truncating width conversions exist (§22.19).
+- A library module in another directory compiles into an application when it is listed in `silica.config` and exports at least one function. Tested.
