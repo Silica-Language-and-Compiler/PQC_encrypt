@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Generate lib/hash/pqc_keccak.silica: SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202).
+
+The round constants come from the rc(t) linear feedback shift register and the rotation offsets from the
+rho step's (x, y) walk, both as FIPS 202 section 3.2 defines them, so no constant is typed by hand. One
+Keccak-f[1600] round is a single straight-line function that keeps all 25 lanes in local bindings; the
+24 rounds are unrolled.
+
+Run from the repository root:  python3 tools/gen_keccak.py
+"""
+from pathlib import Path
+
+MASK64 = (1 << 64) - 1
+
+
+def rc_bit_ref(t):
+    # FIPS 202 Algorithm 5, written literally on a list of bits.
+    if t % 255 == 0:
+        return 1
+    R = [1, 0, 0, 0, 0, 0, 0, 0]
+    for _ in range(1, t % 255 + 1):
+        R = [0] + R
+        R[0] ^= R[8]
+        R[4] ^= R[8]
+        R[5] ^= R[8]
+        R[6] ^= R[8]
+        R = R[:8]
+    return R[0]
+
+
+def round_constant(ir):
+    rc = 0
+    for j in range(7):
+        if rc_bit_ref(j + 7 * ir):
+            rc |= 1 << ((1 << j) - 1)
+    return rc
+
+
+RC = [round_constant(i) for i in range(24)]
+assert RC[0] == 1 and RC[1] == 0x8082 and RC[23] == 0x8000000080008008
+
+# Rotation offsets r[x][y] (FIPS 202 Algorithm 2).
+ROT = [[0] * 5 for _ in range(5)]
+x, y = 1, 0
+for t in range(24):
+    ROT[x][y] = ((t + 1) * (t + 2) // 2) % 64
+    x, y = y, (2 * x + 3 * y) % 5
+assert ROT[1][0] == 1 and ROT[0][2] == 3 and ROT[4][4] == 14
+
+
+def lane(x, y):
+    return x + 5 * y
+
+
+def round_fn():
+    out = []
+    for y in range(5):
+        for x in range(5):
+            out.append(f"        a{x}{y}: uint64 <- read_buf(cx, {lane(x, y)});")
+    for x in range(5):
+        out.append(
+            f"        c{x}: uint64 <- (((a{x}0 bxor a{x}1) bxor a{x}2) bxor a{x}3) bxor a{x}4;"
+        )
+    for x in range(5):
+        out.append(f"        d{x}: uint64 <- c{(x - 1) % 5} bxor (c{(x + 1) % 5} rotl 1);")
+    # rho and pi: B[y, 2x + 3y] = rot(A[x, y] xor D[x], r[x, y])
+    for y in range(5):
+        for x in range(5):
+            bx, by = y, (2 * x + 3 * y) % 5
+            r = ROT[x][y]
+            if r == 0:
+                out.append(f"        b{bx}{by}: uint64 <- a{x}{y} bxor d{x};")
+            else:
+                out.append(f"        b{bx}{by}: uint64 <- (a{x}{y} bxor d{x}) rotl {r};")
+    # chi, and iota on lane (0, 0)
+    writes = []
+    for y in range(5):
+        for x in range(5):
+            expr = f"b{x}{y} bxor ((bnot b{(x + 1) % 5}{y}) band b{(x + 2) % 5}{y})"
+            if x == 0 and y == 0:
+                expr = f"({expr}) bxor rcon"
+            writes.append(f"        _: atom <- write_buf(cx, {lane(x, y)}, {expr})")
+    out.append(";\n".join(writes))
+    body = "\n".join(out)
+    return f"""// One round of Keccak-f[1600] on lanes 0..24 of cx, with round constant rcon.
+fn round(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rcon: uint64) -> int64 {{
+    sequence proc[mem(normal)]
+{body}
+    produces
+        pure 0
+    end
+}}
+"""
+
+
+def permute_fn():
+    calls = "\n".join(f"        _: int64 <- round(rc, cx, 0x{c:016x});" for c in RC)
+    return f"""// Keccak-f[1600]: the 24 rounds.
+fn permute(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> int64 {{
+    sequence
+{calls.rstrip(';')}
+    produces
+        pure 0
+    end
+}}
+"""
+
+
+def fixed_squeeze(n):
+    return f"""// Squeezes {n} bytes into out (a buf of {n} bytes), from the start.
+fn squeeze_{n}(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, {n}), i: int64) -> atom {{
+    case i >= {n} of {{
+        true -> :pqc_done;
+        false -> squeeze_{n}(rc, cx, ro, out, i + put_out_{n}(ro, out, i, take_byte(rc, cx)))
+    }}
+}}
+
+fn put_out_{n}(ro: region(LO, normal), out: buf(LO, normal, uint8, {n}), i: int64, b: uint8) -> int64 {{
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(out, i, b)
+    produces
+        pure 1
+    end
+}}
+"""
+
+
+def sha3_fns(bits, rate):
+    n = bits // 8
+    return f"""// Starts a SHA3-{bits} computation in cx.
+fn init_sha3_{bits}(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {{
+    init(rc, cx, {rate})
+}}
+
+// Finishes a SHA3-{bits} computation and writes the {n}-byte digest to out. The context is cleared.
+fn final_sha3_{bits}(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, {n})) -> atom {{
+    sequence
+        _: atom <- finish(rc, cx, 6);
+        _: atom <- squeeze_{n}(rc, cx, ro, out, 0);
+        _: atom <- clear(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}}
+
+// SHA3-{bits} of len bytes of msg starting at off, in one call.
+fn sha3_{bits}(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64, ro: region(LO, normal), out: buf(LO, normal, uint8, {n})) -> atom {{
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- init(rc, cx, {rate});
+        _: atom <- update(rc, cx, rm, msg_n, msg, off, len);
+        _: atom <- final_sha3_{bits}(rc, cx, ro, out)
+    produces
+        pure :pqc_done
+    end
+}}
+"""
+
+
+def shake_fns(bits, rate):
+    return f"""// Starts a SHAKE{bits} computation in cx.
+fn init_shake{bits}(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {{
+    init(rc, cx, {rate})
+}}
+
+// SHAKE{bits} of len bytes of msg starting at off, in one call: fills all of out (out_n bytes).
+fn shake{bits}(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {{
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- init(rc, cx, {rate});
+        _: atom <- update(rc, cx, rm, msg_n, msg, off, len);
+        _: atom <- finish_shake(rc, cx);
+        _: atom <- squeeze(rc, cx, ro, out_n, out, 0, out_n);
+        _: atom <- clear(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}}
+"""
+
+
+HEADER = """// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, as FIPS 202 defines them.
+//
+// GENERATED by tools/gen_keccak.py. Do not edit by hand: change the generator and run it again.
+//
+// Use
+//   One call:  sha3_256(rm, msg_n, msg, off, len, ro, out32)    sha3_512(rm, msg_n, msg, off, len, ro, out64)
+//              shake128(rm, msg_n, msg, off, len, ro, out_n, out)    shake256(... the same ...)
+//   Streaming: init_sha3_256 / init_sha3_512 / init_shake128 / init_shake256 (rc, cx), then
+//              update(rc, cx, rm, msg_n, msg, off, len) any number of times, then
+//              - for SHA3: final_sha3_256(rc, cx, ro, out32) or final_sha3_512(rc, cx, ro, out64);
+//              - for SHAKE: finish_shake(rc, cx) once, then squeeze(rc, cx, ro, out_n, out, off, len) any
+//                number of times (each call continues the output stream), then clear(rc, cx).
+//
+// The context cx is a buf(LC, normal, uint64, 32) that the caller allocates. A message buffer's size must be
+// bound to a variable named msg_n, and a variable-size output buffer's to out_n (Silica matches buffer
+// sizes by name). The message, the context and the output must each be in a region of their own.
+//
+// Context layout (uint64 words)
+//   0..24   the state lanes, lane (x, y) at word x + 5y
+//   25      rate in bytes (168 SHAKE128, 136 SHAKE256 and SHA3-256, 72 SHA3-512)
+//   26      byte position within the rate, while absorbing and while squeezing
+//   27..31  unused
+
+export init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
+
+"""
+
+COMMON = """fn init(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rate: uint64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- clear(rc, cx);
+        _: atom <- write_buf(cx, 25, rate)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Writes 0 to every word of cx.
+fn clear(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    zero_words(rc, cx, 0)
+}
+
+fn zero_words(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> zero_words(rc, cx, i + zero_word(rc, cx, i))
+    }
+}
+
+fn zero_word(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, i, 0)
+    produces
+        pure 1
+    end
+}
+
+// XORs byte b into the state at byte position p (lanes are little-endian).
+fn xor_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), p: int64, b: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        w: uint64 <- read_buf(cx, p / 8);
+        _: atom <- write_buf(cx, p / 8, w bxor (b shl (8 * (p % 8))))
+    produces
+        pure 0
+    end
+}
+
+// Absorbs len bytes of msg, starting at off.
+fn update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64) -> atom {
+    absorb(rc, cx, rm, msg_n, msg, off, off + len)
+}
+
+fn absorb(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> absorb(rc, cx, rm, msg_n, msg, i + put_byte(rc, cx, read_byte(rm, msg_n, msg, i)), stop)
+    }
+}
+
+fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(msg, i)
+    produces
+        pure to_uint64(b)
+    end
+}
+
+// Absorbs one byte, and permutes when a full rate block has been absorbed. Returns 1.
+fn put_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), b: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos: uint64 <- read_buf(cx, 26);
+        _: int64 <- xor_byte(rc, cx, to_int64(pos), b);
+        _: atom <- write_buf(cx, 26, pos + 1);
+        _: int64 <- permute_if_full(rc, cx, pos + 1 == rate)
+    produces
+        pure 1
+    end
+}
+
+fn permute_if_full(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), full: boolean) -> int64 {
+    case full of {
+        true -> permute_and_restart(rc, cx);
+        false -> 0
+    }
+}
+
+fn permute_and_restart(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> int64 {
+    sequence proc[mem(normal)]
+        _: int64 <- permute(rc, cx);
+        _: atom <- write_buf(cx, 26, 0)
+    produces
+        pure 0
+    end
+}
+
+// Ends absorbing: adds the domain separation bits ds and the pad10*1 padding, permutes, and starts
+// squeezing at byte 0. ds is 6 for SHA3 and 31 (0x1F) for SHAKE.
+fn finish(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ds: uint64) -> atom {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos: uint64 <- read_buf(cx, 26);
+        _: int64 <- xor_byte(rc, cx, to_int64(pos), ds);
+        _: int64 <- xor_byte(rc, cx, to_int64(rate) - 1, 128);
+        _: int64 <- permute_and_restart(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Ends absorbing for SHAKE128 or SHAKE256.
+fn finish_shake(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    finish(rc, cx, 31)
+}
+
+// Returns the next output byte, permuting first when the rate block is used up.
+fn take_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> uint8 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos0: uint64 <- read_buf(cx, 26);
+        _: int64 <- permute_if_full(rc, cx, pos0 == rate);
+        pos: uint64 <- read_buf(cx, 26);
+        p: int64 <- to_int64(pos);
+        w: uint64 <- read_buf(cx, p / 8);
+        _: atom <- write_buf(cx, 26, pos + 1)
+    produces
+        pure to_uint8(to_int64((w shr (8 * (p % 8))) band 255))
+    end
+}
+
+// Squeezes len bytes into out, starting at off. Each call continues where the last one ended.
+fn squeeze(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), off: int64, len: int64) -> atom {
+    squeeze_range(rc, cx, ro, out_n, out, off, off + len)
+}
+
+fn squeeze_range(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> squeeze_range(rc, cx, ro, out_n, out, i + put_out(ro, out_n, out, i, take_byte(rc, cx)), stop)
+    }
+}
+
+fn put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, b: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(out, i, b)
+    produces
+        pure 1
+    end
+}
+
+"""
+
+
+def main():
+    parts = [
+        HEADER,
+        COMMON,
+        round_fn(),
+        permute_fn(),
+        fixed_squeeze(32),
+        fixed_squeeze(64),
+        sha3_fns(256, 136),
+        sha3_fns(512, 72),
+        shake_fns(128, 168),
+        shake_fns(256, 136),
+    ]
+    out = Path(__file__).resolve().parent.parent / "lib" / "hash" / "pqc_keccak.silica"
+    out.write_text("\n".join(p.rstrip("\n") + "\n" for p in parts))
+    print("wrote", out)
+
+
+if __name__ == "__main__":
+    main()

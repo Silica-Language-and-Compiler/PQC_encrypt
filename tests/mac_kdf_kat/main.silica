@@ -1,0 +1,381 @@
+// Known-answer test for pqc_hmac and pqc_hkdf. tests/mac_kdf_kat/expected.py prints the same lines from
+// Python's hmac module and a direct RFC 5869 implementation.
+//
+// Key byte i = (5i + 1) mod 256, message byte i = (7i + 3) mod 256, salt byte i = (11i + 2) mod 256,
+// info byte i = (13i + 4) mod 256 and IKM byte i = (3i + 9) mod 256. The key lengths cover the empty key,
+// a short key, a key exactly one block (128 bytes) long and keys longer than a block, which are hashed.
+
+use pqc_hmac, pqc_hkdf;
+
+fn nibble(x: int64) -> string {
+    case x of {
+        0 -> "0";
+        1 -> "1";
+        2 -> "2";
+        3 -> "3";
+        4 -> "4";
+        5 -> "5";
+        6 -> "6";
+        7 -> "7";
+        8 -> "8";
+        9 -> "9";
+        10 -> "a";
+        11 -> "b";
+        12 -> "c";
+        13 -> "d";
+        14 -> "e";
+        _: int64 -> "f"
+    }
+}
+
+fn print_byte(b: uint8) -> int64 {
+    sequence proc[device_io]
+        print(nibble(to_int64(b) / 16));
+        print(nibble(to_int64(b) % 16))
+    produces
+        pure 1
+    end
+}
+
+fn byte64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i)
+    produces
+        pure b
+    end
+}
+
+fn byte48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i)
+    produces
+        pure b
+    end
+}
+
+fn byte32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i)
+    produces
+        pure b
+    end
+}
+
+fn byten(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i)
+    produces
+        pure b
+    end
+}
+
+fn hex32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> hex32(ro, out, i + print_byte(byte32(ro, out, i)))
+    }
+}
+
+fn hexn(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> atom {
+    case i >= out_n of {
+        true -> :pqc_done;
+        false -> hexn(ro, out_n, out, i + print_byte(byten(ro, out_n, out, i)))
+    }
+}
+
+fn hex64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> atom {
+    case i >= 64 of {
+        true -> :pqc_done;
+        false -> hex64(ro, out, i + print_byte(byte64(ro, out, i)))
+    }
+}
+
+fn hex48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> atom {
+    case i >= 48 of {
+        true -> :pqc_done;
+        false -> hex48(ro, out, i + print_byte(byte48(ro, out, i)))
+    }
+}
+
+
+fn pattern(i: int64, m: int64, a: int64) -> uint8 {
+    to_uint8((m * i + a) % 256)
+}
+
+fn fill_key(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n), m: int64, a: int64, i: int64) -> atom {
+    case i >= key_n of {
+        true -> :pqc_done;
+        false -> fill_key(rk, key_n, key, m, a, i + put_key(rk, key_n, key, i, pattern(i, m, a)))
+    }
+}
+
+fn put_key(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(key, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn fill_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), m: int64, a: int64, i: int64) -> atom {
+    case i >= msg_n of {
+        true -> :pqc_done;
+        false -> fill_msg(rm, msg_n, msg, m, a, i + put_msg(rm, msg_n, msg, i, pattern(i, m, a)))
+    }
+}
+
+fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(msg, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn fill_info(ri: region(LI, normal), info_n: int64, info: buf(LI, normal, uint8, info_n), i: int64) -> atom {
+    case i >= info_n of {
+        true -> :pqc_done;
+        false -> fill_info(ri, info_n, info, i + put_info(ri, info_n, info, i, pattern(i, 13, 4)))
+    }
+}
+
+fn put_info(ri: region(LI, normal), info_n: int64, info: buf(LI, normal, uint8, info_n), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(info, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn flip_first(ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, 0);
+        _: atom <- write_buf(out, 0, b bxor 1)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn flip_first48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48)) -> atom {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, 0);
+        _: atom <- write_buf(out, 0, b bxor 1)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn label(name: string, kl: int64, ml: int64) -> atom {
+    sequence proc[device_io]
+        print(name);
+        print(" k");
+        print_int64(kl);
+        print(" m");
+        print_int64(ml);
+        print(" ")
+    produces
+        pure :pqc_done
+    end
+}
+
+fn hmac_case(kl: int64, ml: int64) -> int64 {
+    sequence proc[device_io, mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key_n: int64 <- kl;
+        key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
+        _: atom <- fill_key(rk, key_n, key, 5, 1, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- ml;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- fill_msg(rm, msg_n, msg, 7, 3, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        d64: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        d48: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
+        _: atom <- pqc_hmac@hmac_sha512(rk, key_n, key, rm, msg_n, msg, ro, d64);
+        _: atom <- label("hmac512", kl, ml);
+        _: atom <- hex64(ro, d64, 0);
+        println("");
+        _: atom <- label("verify512", kl, ml);
+        print_boolean(pqc_hmac@verify_sha512(rk, key_n, key, rm, msg_n, msg, ro, d64));
+        _: atom <- flip_first(ro, d64);
+        print(" ");
+        print_boolean(pqc_hmac@verify_sha512(rk, key_n, key, rm, msg_n, msg, ro, d64));
+        println("");
+        _: atom <- pqc_hmac@hmac_sha384(rk, key_n, key, rm, msg_n, msg, ro, d48);
+        _: atom <- label("hmac384", kl, ml);
+        _: atom <- hex48(ro, d48, 0);
+        println("");
+        _: atom <- label("verify384", kl, ml);
+        print_boolean(pqc_hmac@verify_sha384(rk, key_n, key, rm, msg_n, msg, ro, d48));
+        _: atom <- flip_first48(ro, d48);
+        print(" ");
+        print_boolean(pqc_hmac@verify_sha384(rk, key_n, key, rm, msg_n, msg, ro, d48));
+        println("")
+    produces
+        pure 1
+    end
+}
+
+fn hkdf_label(name: string, sl: int64, il: int64, ol: int64) -> atom {
+    sequence proc[device_io]
+        print(name);
+        print(" s");
+        print_int64(sl);
+        print(" i");
+        print_int64(il);
+        print(" o");
+        print_int64(ol);
+        print(" ")
+    produces
+        pure :pqc_done
+    end
+}
+
+// Wrappers: pqc_hkdf names its regions LK, LM and LO, and Silica matches those names across modules. Inside
+// this module lifetimes are matched by position, so hkdf384_case can pass its own regions to these.
+fn extract384(rk: region(LK, normal), key_n: int64, salt: buf(LK, normal, uint8, key_n), rm: region(LM, normal), msg_n: int64, ikm: buf(LM, normal, uint8, msg_n), ro: region(LO, normal), prk: buf(LO, normal, uint8, 48)) -> atom {
+    pqc_hkdf@extract_sha384(rk, key_n, salt, rm, msg_n, ikm, ro, prk)
+}
+
+fn expand384(rk: region(LK, normal), prk: buf(LK, normal, uint8, 48), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+    pqc_hkdf@expand_sha384(rk, prk, rm, info_n, info, ro, out_n, out)
+}
+
+// Wrappers: pqc_hkdf names its regions LK, LM and LO, and Silica matches those names across modules. Inside
+// this module lifetimes are matched by position, so hkdf512_case can pass its own regions to these.
+fn extract512(rk: region(LK, normal), key_n: int64, salt: buf(LK, normal, uint8, key_n), rm: region(LM, normal), msg_n: int64, ikm: buf(LM, normal, uint8, msg_n), ro: region(LO, normal), prk: buf(LO, normal, uint8, 64)) -> atom {
+    pqc_hkdf@extract_sha512(rk, key_n, salt, rm, msg_n, ikm, ro, prk)
+}
+
+fn expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+    pqc_hkdf@expand_sha512(rk, prk, rm, info_n, info, ro, out_n, out)
+}
+
+// HKDF-SHA-384: extract from the salt and a 22-byte IKM, then expand with info to ol bytes.
+fn hkdf384_case(sl: int64, il: int64, ol: int64) -> int64 {
+    sequence proc[device_io, mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        key_n: int64 <- sl;
+        salt: buf(LS, normal, uint8, key_n) <- alloc_buf(rs, key_n);
+        _: atom <- fill_key(rs, key_n, salt, 11, 2, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 22;
+        ikm: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- fill_msg(rm, msg_n, ikm, 3, 9, 0);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        prk: buf(LP, normal, uint8, 48) <- alloc_buf(rp, 48);
+        _: atom <- extract384(rs, key_n, salt, rm, msg_n, ikm, rp, prk);
+        LI: lifetime <- fresh_lifetime();
+        ri: region(LI, normal) <- alloc_region(normal);
+        info_n: int64 <- il;
+        info: buf(LI, normal, uint8, info_n) <- alloc_buf(ri, info_n);
+        _: atom <- fill_info(ri, info_n, info, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- ol;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- expand384(rp, prk, ri, info_n, info, ro, out_n, out);
+        _: atom <- hkdf_label("hkdf384", sl, il, ol);
+        _: atom <- hexn(ro, out_n, out, 0);
+        println("")
+    produces
+        pure 1
+    end
+}
+
+// HKDF-SHA-512: extract from the salt and a 22-byte IKM, then expand with info to ol bytes.
+fn hkdf512_case(sl: int64, il: int64, ol: int64) -> int64 {
+    sequence proc[device_io, mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        key_n: int64 <- sl;
+        salt: buf(LS, normal, uint8, key_n) <- alloc_buf(rs, key_n);
+        _: atom <- fill_key(rs, key_n, salt, 11, 2, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 22;
+        ikm: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- fill_msg(rm, msg_n, ikm, 3, 9, 0);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        prk: buf(LP, normal, uint8, 64) <- alloc_buf(rp, 64);
+        _: atom <- extract512(rs, key_n, salt, rm, msg_n, ikm, rp, prk);
+        LI: lifetime <- fresh_lifetime();
+        ri: region(LI, normal) <- alloc_region(normal);
+        info_n: int64 <- il;
+        info: buf(LI, normal, uint8, info_n) <- alloc_buf(ri, info_n);
+        _: atom <- fill_info(ri, info_n, info, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- ol;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- expand512(rp, prk, ri, info_n, info, ro, out_n, out);
+        _: atom <- hkdf_label("hkdf512", sl, il, ol);
+        _: atom <- hexn(ro, out_n, out, 0);
+        println("")
+    produces
+        pure 1
+    end
+}
+
+fn hmac_cases(k: int64) -> atom {
+    case k >= 5 of {
+        true -> :pqc_done;
+        false -> hmac_cases(k + hmac_at(k))
+    }
+}
+
+fn hmac_at(k: int64) -> int64 {
+    case k of {
+        0 -> hmac_case(0, 0);
+        1 -> hmac_case(20, 50);
+        2 -> hmac_case(128, 1000);
+        3 -> hmac_case(129, 50);
+        4 -> hmac_case(200, 0);
+        _: int64 -> 1
+    }
+}
+
+// Runs HKDF-SHA-384, then HKDF-SHA-512, on one case. The sequence fixes the order: the operands of an
+// arithmetic operator are not evaluated left to right.
+fn both_hkdf(sl: int64, il: int64, ol: int64) -> int64 {
+    sequence
+        _: int64 <- hkdf384_case(sl, il, ol);
+        _: int64 <- hkdf512_case(sl, il, ol)
+    produces
+        pure 1
+    end
+}
+
+fn hkdf_cases(k: int64) -> atom {
+    case k >= 5 of {
+        true -> :pqc_done;
+        false -> hkdf_cases(k + hkdf_at(k))
+    }
+}
+
+fn hkdf_at(k: int64) -> int64 {
+    case k of {
+        0 -> both_hkdf(0, 0, 42);
+        1 -> both_hkdf(13, 10, 48);
+        2 -> both_hkdf(13, 10, 49);
+        3 -> both_hkdf(32, 0, 100);
+        4 -> both_hkdf(13, 30, 300);
+        _: int64 -> 1
+    }
+}
+
+fn main() -> int64 {
+    sequence
+        _: atom <- hmac_cases(0);
+        _: atom <- hkdf_cases(0)
+    produces
+        pure 0
+    end
+}
