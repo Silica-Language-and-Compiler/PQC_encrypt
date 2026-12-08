@@ -17,7 +17,7 @@ The algorithm list comes from [PQC-Gap-Analysis](https://github.com/Silica-Langu
 
 ## Status
 
-Not yet implemented. The changes to Silica that would make the implementation fast and safe are listed in [docs/needed-silica-changes.md](docs/needed-silica-changes.md). [cnsa2-flow.html](cnsa2-flow.html) is a diagram of how CNSA 2.0 intends the algorithms to be used together.
+Not yet implemented. The changes to Silica that would make the implementation fast and safe are listed in [docs/needed-silica-changes.md](docs/needed-silica-changes.md). [docs/cnsa2-flow.html](docs/cnsa2-flow.html) is a diagram of how CNSA 2.0 intends the algorithms to be used together.
 
 ## License
 
