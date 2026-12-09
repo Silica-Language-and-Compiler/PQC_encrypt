@@ -8,6 +8,7 @@ Keccak-f[1600] round is a single straight-line function that keeps all 25 lanes 
 
 Run from the repository root:  python3 tools/gen_keccak.py
 """
+import re
 from pathlib import Path
 
 MASK64 = (1 << 64) - 1
@@ -205,7 +206,8 @@ HEADER = LICENSE + """// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, 
 //   One call:  sha3_256(rm, msg_n, msg, off, len, ro, out32)    sha3_512(rm, msg_n, msg, off, len, ro, out64)
 //              shake128(rm, msg_n, msg, off, len, ro, out_n, out)    shake256(... the same ...)
 //   Streaming: init_sha3_256 / init_sha3_512 / init_shake128 / init_shake256 (rc, cx), then
-//              update(rc, cx, rm, msg_n, msg, off, len) any number of times, then
+//              update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568 / update_3168,
+//              without msg_n, for a message buffer of exactly that many bytes), then
 //              - for SHA3: final_sha3_256(rc, cx, ro, out32) or final_sha3_512(rc, cx, ro, out64);
 //              - for SHAKE: finish_shake(rc, cx) once, then squeeze(rc, cx, ro, out_n, out, off, len) any
 //                number of times (each call continues the output stream), then clear(rc, cx).
@@ -226,7 +228,7 @@ HEADER = LICENSE + """// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, 
 // in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
-export init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
+export update_1568/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
 
 """
 
@@ -448,12 +450,38 @@ fn put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out
 """
 
 
+def fixed_absorb(n):
+    """update_N and its helpers: the absorb functions again, for a message buffer of exactly N bytes.
+
+    ML-KEM hashes its keys and ciphertexts, which are buffers of a fixed size. Silica matches a buffer's size
+    by name, so a buffer declared with a literal size cannot be passed to update, whose message size is the
+    name msg_n. These copies of the absorb functions take the literal size instead.
+    """
+    start = COMMON.index("// Absorbs len bytes of msg, starting at off.")
+    end = COMMON.index("// Absorbs one byte, and permutes when a full rate block has been absorbed.")
+    text = COMMON[start:end]
+    # whole_block_bytes does not take the message, so the one in COMMON serves every size.
+    a = text.index("// The rate in bytes when a whole rate block can be absorbed at once")
+    b = text.index("// Absorbs the next bytes of the message and returns how many")
+    text = text[:a] + text[b:]
+    text = text.replace("rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)", f"rm: region(LM, normal), msg: buf(LM, normal, uint8, {n})")
+    text = text.replace("rm, msg_n, msg", "rm, msg")
+    for name in ("update", "absorb", "take", "whole_block", "xor_lanes", "xor_lane", "read_byte"):
+        text = re.sub(r"\b%s\(" % name, f"{name}_{n}(", text)
+    text = text.replace("// Absorbs len bytes of msg, starting at off.", f"// Absorbs len bytes of msg, a buffer of exactly {n} bytes, starting at off.")
+    return text
+
+
+FIXED_ABSORB = [1568, 3168]  # ML-KEM-1024: encapsulation keys and ciphertexts, and decapsulation keys
+
+
 def main():
     parts = [
         HEADER,
         COMMON,
         round_fn(),
         permute_fn(),
+        *[fixed_absorb(n) for n in FIXED_ABSORB],
         fixed_squeeze(32),
         fixed_squeeze(64),
         sha3_fns(256, 136),

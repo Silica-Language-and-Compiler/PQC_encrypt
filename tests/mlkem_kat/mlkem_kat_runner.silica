@@ -1,0 +1,339 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The actor that runs the known-answer test for pqc_mlkem1024. tests/mlkem_kat/expected.py prints the same lines
+// from a reference ML-KEM-1024 written from FIPS 203, which `expected.py --self-check` compares with OpenSSL.
+//
+// For each case: a key pair from a seed (d byte i = (s * i + 1) mod 256, z byte i = (s * i + 7) mod 256), an
+// encapsulation with the message bytes (t * i + 5) mod 256, the decapsulation of that ciphertext, and the
+// decapsulation of the same ciphertext with one bit changed, which must give the other, rejection, secret.
+//
+// Then the refusals: an encapsulation key with a coefficient that is not below q, and a decapsulation key whose
+// stored hash is wrong. Last, a key pair and an encapsulation from the system's random source, which cannot be
+// compared with a known answer: the line says only whether both sides got the same secret.
+
+use pqc_mlkem1024;
+
+export run/2;
+
+fn nibble(x: int64) -> string {
+    case x of {
+        0 -> "0";
+        1 -> "1";
+        2 -> "2";
+        3 -> "3";
+        4 -> "4";
+        5 -> "5";
+        6 -> "6";
+        7 -> "7";
+        8 -> "8";
+        9 -> "9";
+        10 -> "a";
+        11 -> "b";
+        12 -> "c";
+        13 -> "d";
+        14 -> "e";
+        _: int64 -> "f"
+    }
+}
+
+fn print_byte(b: uint8) -> int64 {
+    sequence proc[device_io]
+        print(nibble(to_int64(b) / 16));
+        print(nibble(to_int64(b) % 16))
+    produces
+        pure 1
+    end
+}
+
+fn hex_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), i: int64) -> atom {
+    case i >= 1568 of {
+        true -> :pqc_done;
+        false -> hex_1568(r, o, i + print_byte(byte_1568(r, o, i)))
+    }
+}
+
+fn byte_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+fn hex_3168(r: region(L, normal), o: buf(L, normal, uint8, 3168), i: int64) -> atom {
+    case i >= 3168 of {
+        true -> :pqc_done;
+        false -> hex_3168(r, o, i + print_byte(byte_3168(r, o, i)))
+    }
+}
+
+fn byte_3168(r: region(L, normal), o: buf(L, normal, uint8, 3168), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+fn hex_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> hex_32(r, o, i + print_byte(byte_32(r, o, i)))
+    }
+}
+
+fn byte_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+// byte i = (m * i + a) mod 256, for bytes from .. from + count - 1.
+fn fill_64(r: region(L, normal), o: buf(L, normal, uint8, 64), from: int64, count: int64, m: int64, a: int64) -> atom {
+    fill_64_from(r, o, from, 0, count, { m: m, a: a })
+}
+
+fn fill_64_from(r: region(L, normal), o: buf(L, normal, uint8, 64), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
+    case i >= count of {
+        true -> :pqc_done;
+        false -> fill_64_from(r, o, from, i + put_64(r, o, from + i, to_uint8((p.m * i + p.a) % 256)), count, p)
+    }
+}
+
+fn put_64(r: region(L, normal), o: buf(L, normal, uint8, 64), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o, i, v)
+    produces
+        pure 1
+    end
+}
+
+// byte i = (m * i + a) mod 256, for bytes from .. from + count - 1.
+fn fill_32(r: region(L, normal), o: buf(L, normal, uint8, 32), from: int64, count: int64, m: int64, a: int64) -> atom {
+    fill_32_from(r, o, from, 0, count, { m: m, a: a })
+}
+
+fn fill_32_from(r: region(L, normal), o: buf(L, normal, uint8, 32), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
+    case i >= count of {
+        true -> :pqc_done;
+        false -> fill_32_from(r, o, from, i + put_32(r, o, from + i, to_uint8((p.m * i + p.a) % 256)), count, p)
+    }
+}
+
+fn put_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn label(what: string, seed: int64, message: int64, part: string) -> atom {
+    sequence proc[device_io]
+        print(what);
+        print(" d");
+        _: atom <- print_int64(seed);
+        print(" m");
+        _: atom <- print_int64(message);
+        print(part)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn flip_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), at: int64, bits: uint8) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o, at, read_buf(o, at) bxor bits)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Sets the first 12-bit coefficient of an encapsulation key to 4095, which is not below q.
+fn make_first_coefficient_4095(r: region(L, normal), o: buf(L, normal, uint8, 1568)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o, 0, 255);
+        _: atom <- write_buf(o, 1, read_buf(o, 1) bor 15)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn flip_3168(r: region(L, normal), o: buf(L, normal, uint8, 3168), at: int64, bits: uint8) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o, at, read_buf(o, at) bxor bits)
+    produces
+        pure :pqc_done
+    end
+}
+
+// pqc_mlkem1024 names its regions LE (encapsulation key), LK (decapsulation key), LX (ciphertext), LS (shared
+// secret), LD (seed) and LM (message), and Silica matches those names across modules.
+fn one_case(seed_step: int64, message_step: int64) -> atom {
+    sequence proc[device_io, mem(normal)]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        seed: buf(LD, normal, uint8, 64) <- alloc_buf(rd, 64);
+        _: atom <- fill_64(rd, seed, 0, 32, seed_step, 1);
+        _: atom <- fill_64(rd, seed, 32, 32, seed_step, 7);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        m: buf(LM, normal, uint8, 32) <- alloc_buf(rm, 32);
+        _: atom <- fill_32(rm, m, 0, 32, message_step, 5);
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+
+        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
+        _: atom <- label("keygen", seed_step, message_step, " ek ");
+        _: atom <- hex_1568(re, ek, 0);
+        println("");
+        _: atom <- label("keygen", seed_step, message_step, " dk ");
+        _: atom <- hex_3168(rk, dk, 0);
+        println("");
+
+        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
+        _: atom <- label("encaps", seed_step, message_step, " ");
+        print(atom_name(sealed));
+        print(" ct ");
+        _: atom <- hex_1568(rx, ct, 0);
+        println("");
+        _: atom <- label("encaps", seed_step, message_step, " key ");
+        _: atom <- hex_32(rs, ss, 0);
+        println("");
+
+        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- label("decaps", seed_step, message_step, " ");
+        print(atom_name(opened));
+        print(" key ");
+        _: atom <- hex_32(rs, ss, 0);
+        println("");
+
+        _: atom <- flip_1568(rx, ct, 0, 1);
+        rejected: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- label("decaps", seed_step, message_step, " ");
+        print(atom_name(rejected));
+        print(" altered ciphertext key ");
+        _: atom <- hex_32(rs, ss, 0);
+        println("");
+
+        _: atom <- make_first_coefficient_4095(re, ek);
+        bad_ek: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
+        _: atom <- label("encaps", seed_step, message_step, " first coefficient made 4095: ");
+        println(atom_name(bad_ek));
+
+        _: atom <- flip_3168(rk, dk, 3104, 1);
+        bad_dk: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- label("decaps", seed_step, message_step, " stored hash altered: ");
+        println(atom_name(bad_dk))
+    produces
+        pure :pqc_done
+    end
+}
+
+fn each_case(cases: List[{ seed: int64, message: int64 }, mem(normal)]) -> atom {
+    case cases of {
+        []: List[{ seed: int64, message: int64 }, mem(normal)] -> :pqc_done;
+        [c: { seed: int64, message: int64 }, rest: List[{ seed: int64, message: int64 }, mem(normal)]] -> {
+            sequence
+                _: atom <- one_case(c.seed, c.message)
+            produces
+                pure each_case(rest)
+            end
+        };
+        _: List[{ seed: int64, message: int64 }, mem(normal)] -> :pqc_done
+    }
+}
+
+fn same_32(ra: region(LA, normal), a: buf(LA, normal, uint8, 32), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), i: int64, differing: int64) -> boolean {
+    case i >= 32 of {
+        true -> differing == 0;
+        false -> same_32(ra, a, rs, ss, i + 1, differing + differs(byte_32(ra, a, i), byte_32(rs, ss, i)))
+    }
+}
+
+fn differs(x: uint8, y: uint8) -> int64 {
+    case x == y of {
+        true -> 0;
+        false -> 1
+    }
+}
+
+// A key pair and an encapsulation from the system's random source, then the decapsulation.
+fn random_round_trip() -> atom {
+    sequence proc[device_io, mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        theirs: buf(LA, normal, uint8, 32) <- alloc_buf(ra, 32);
+        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
+        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps(re, ek, rx, ct, rs, ss);
+        _: atom <- copy_32(rs, ss, ra, theirs, 0);
+        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        print("random key pair: encaps ");
+        print(atom_name(sealed));
+        print(", decaps ");
+        print(atom_name(opened));
+        print(", same secret: ");
+        _: atom <- print_boolean(same_32(ra, theirs, rs, ss, 0, 0));
+        println("")
+    produces
+        pure :pqc_done
+    end
+}
+
+fn copy_32(rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), ra: region(LA, normal), a: buf(LA, normal, uint8, 32), i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> copy_32(rs, ss, ra, a, i + put_32(ra, a, i, byte_32(rs, ss, i)))
+    }
+}
+
+// The actor's behavior: one message starts the whole test, and the program is told to end when it is done.
+fn run(start: int64, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, mem(normal)]
+        cases: List[{ seed: int64, message: int64 }, mem(normal)] <- [{ seed: 1, message: 2 }, { seed: 5, message: 9 }, { seed: 11, message: 3 }];
+        _: atom <- each_case(cases);
+        _: atom <- random_round_trip();
+        _: boolean <- cast_exit(start)
+    produces
+        pure (:no_reply, state)
+    end
+}

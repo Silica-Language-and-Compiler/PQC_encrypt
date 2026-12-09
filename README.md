@@ -87,7 +87,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 | `lib/mac/pqc_hmac.silica` | HMAC-SHA-512 and HMAC-SHA-384 (FIPS 198-1), with tag verification | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Done, tested (actor: `:pqc_cipher`) |
-| ML-KEM-1024 | | Not started |
+| `lib/kem/pqc_mlkem1024.silica` | ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation, constant time | Functions done and tested; no actor yet |
 | ML-DSA-87 | | Not started |
 | LMS, XMSS | | Not started |
 
@@ -103,7 +103,7 @@ make generate   # regenerate the generated modules
 make package    # write the default hosted package (every actor) to dist/hosted/
 ```
 
-`hash_kat`, `mac_kdf_kat` and `aes_gcm_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` and `key_actor_kat` are built against the hosted package and reach everything by message. `key_actor_kat` starts the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or for AES-256-GCM from a reference written from the standards. `make` compares the two, and also fails a test whose program exits with a status other than 0.
+`hash_kat`, `mac_kdf_kat`, `aes_gcm_kat` and `mlkem_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` and `key_actor_kat` are built against the hosted package and reach everything by message. `key_actor_kat` starts the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or, for AES-256-GCM and ML-KEM-1024, from a reference written from the standards. `expected.py --self-check` compares the AES reference with the FIPS 197 example and Python's `cryptography` package, and the ML-KEM reference with OpenSSL. `make` compares the two, and also fails a test whose program exits with a status other than 0.
 
 A test program has the shape Silica asks of an application. `main.silica` only registers a failure reporter, starts a supervisor, sends the runner its one message and waits. The work is in the `*_runner.silica` module, in a supervised actor, which ends the program with status 0 when it is done. If the actor fails, the reporter prints the failure report and ends the program with status 70. The tests cover the padding edge of every block size and rate, the one-million-`a` message through the streaming interfaces, empty, short, block-sized and over-long HMAC keys, and HKDF output lengths up to 300 bytes, and an HKDF request one byte over the limit of RFC 5869.
 
