@@ -1,0 +1,17 @@
+// This program must NOT compile. It calls one of the extension's buffer functions directly, from outside the
+// hosted package. There the functions are private: the compiler has to refuse the call. `make` runs the
+// compiler on this file and fails the check if it is accepted.
+
+use Supervisor;
+use PqcEncrypt;
+
+fn main() -> int64 {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 40) <- alloc_buf(rc, 40);
+        _: atom <- PqcEncrypt@pqc_sha512_init512(rc, cx)
+    produces
+        pure 0
+    end
+}

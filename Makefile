@@ -1,23 +1,45 @@
-# PQC_encrypt: generate the modules, then build and run the known-answer tests.
+# PQC_encrypt: generate the modules, package the extension, then build and run the known-answer tests.
 #
 #   make            same as make test
 #   make generate   regenerate the generated modules from tools/gen_*.py
+#   make package    write the hosted package, dist/hosted/PqcEncrypt.silica, from the modules under lib/
 #   make test       build every test under tests/, run it, and compare its output with expected.py;
 #                   a test also fails when its program exits with a status other than 0
+#                   - hash_kat, mac_kdf_kat: the buffer functions, called directly (the separate modules,
+#                     as an application on the Nucleo uses them)
+#                   - actor_kat: the actors, by message, built against the hosted package
+#                   - hosted_private_check: a direct call into the hosted package must be refused
 #   make clean      remove build output
 #
 # SILICA_COMPILER overrides the compiler (default: ../silica/binaries/silica-compiler).
 
-TESTS := hash_kat mac_kdf_kat
+SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/silica-compiler))
 
-.PHONY: test generate clean $(TESTS)
+TESTS := hash_kat mac_kdf_kat actor_kat
 
-test: $(TESTS)
+.PHONY: test generate package clean hosted_private_check $(TESTS)
+
+test: $(TESTS) hosted_private_check
+
+actor_kat hosted_private_check: package
 
 generate:
 	python3 tools/gen_sha256.py
 	python3 tools/gen_sha512.py
 	python3 tools/gen_keccak.py
+
+package:
+	@python3 tools/package.py > /dev/null
+
+# The hosted package exports only the supervisor's entry point. This program calls a buffer function
+# directly, so the compiler must refuse it, with the error for a call outside a module's exports (E1011).
+hosted_private_check:
+	@cd tests/$@ && rm -f build.log && while true; do "$(SILICA_COMPILER_PATH)" >> build.log 2>&1; ec=$$?; [ $$ec -eq 75 ] || break; done
+	@if grep -q '^E1011$$' tests/$@/build.log; then \
+		echo "PASS $@ (the direct call is refused)"; \
+	else \
+		echo "FAIL $@: the compiler did not refuse a direct call into the hosted package"; tail -5 tests/$@/build.log; exit 1; \
+	fi
 
 $(TESTS):
 	@tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }
@@ -33,3 +55,4 @@ clean:
 	rm -f tests/*/silica.config.compiler tests/*/silica.atoms tests/*/silica.shapes tests/*/silica.link
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done
+	find dist \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete

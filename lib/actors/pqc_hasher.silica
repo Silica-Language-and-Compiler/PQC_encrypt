@@ -1,0 +1,323 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_hasher: the actor that hashes. It is a child of the extension's supervisor (PqcEncrypt) and is
+// registered as :pqc_hasher.
+//
+// A request is cast to it and the answer is cast back, both as the extension's one message record:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }
+//
+// Request fields
+//   op        the hash: :pqc_sha256, :pqc_sha384, :pqc_sha512, :pqc_sha3_256, :pqc_sha3_512, :pqc_shake128
+//             or :pqc_shake256
+//   id        any number; the answer echoes it, which is how a requester matches answers to requests
+//   reply_to  the registered name of the actor to answer
+//   data      the message to hash
+//   length    for the two SHAKEs, how many bytes to produce; not read otherwise
+//   answer, key and info are not read.
+//
+// Answer fields
+//   op, id    echoed from the request
+//   reply_to  :pqc_hasher
+//   answer    :pqc_done, :pqc_unknown_operation (op is not a hash) or :pqc_length_out_of_range (a negative
+//             SHAKE length)
+//   data      the digest when answer is :pqc_done, otherwise empty
+//
+// Messages are copied when they are sent, so this actor is for public data: a secret sent to it would be
+// left behind in copies that nothing can clear.
+//
+// The actor's state is the number of requests it has served.
+//
+// Loops. Every loop here is a function whose last act is to call itself, with a leaf function doing each
+// step, so the compiler turns the self call into a jump and the loop runs in constant stack.
+
+use pqc_sha256, pqc_sha512, pqc_keccak;
+
+export serve/2;
+
+// The behavior: one request in, one answer cast back.
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, served: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency]
+        result: { answer: atom, data: string } <- digest(request.op, request.data, request.length);
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_hasher, answer: result.answer, data: result.data, key: "", info: "", length: 0 } impl ActorMessage {})
+    produces
+        pure (:no_reply, served + 1)
+    end
+}
+
+fn digest(op: atom, message: string, length: int64) -> { answer: atom, data: string } {
+    case op of {
+        :pqc_sha256 -> sha256_of(message);
+        :pqc_sha384 -> sha384_of(message);
+        :pqc_sha512 -> sha512_of(message);
+        :pqc_sha3_256 -> sha3_256_of(message);
+        :pqc_sha3_512 -> sha3_512_of(message);
+        :pqc_shake128 -> shake128_of(message, length);
+        :pqc_shake256 -> shake256_of(message, length);
+        _: atom -> { answer: :pqc_unknown_operation, data: "" }
+    }
+}
+
+// --- from a string to a buffer, and back ----------------------------------------------------------------
+
+// Copies the bytes of text into msg, from byte i on.
+fn load(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), text: string, i: int64) -> atom {
+    case i >= msg_n of {
+        true -> :pqc_done;
+        false -> load(rm, msg_n, msg, text, i + load_byte(rm, msg_n, msg, text, i))
+    }
+}
+
+fn load_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), text: string, i: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(msg, i, to_uint8(byte_at(text, i)))
+    produces
+        pure 1
+    end
+}
+
+// text_of_N: the N bytes of a digest buffer as a string. The byte list is built from the last byte to the
+// first, because a list grows at its front.
+fn text_of_32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_32(ro, out, 31, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_32(ro, out, i - 1, before_32(ro, out, i, after))
+    }
+}
+
+fn before_32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(b), after)
+    produces
+        pure longer
+    end
+}
+
+fn text_of_48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_48(ro, out, 47, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_48(ro, out, i - 1, before_48(ro, out, i, after))
+    }
+}
+
+fn before_48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(b), after)
+    produces
+        pure longer
+    end
+}
+
+fn text_of_64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_64(ro, out, 63, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_64(ro, out, i - 1, before_64(ro, out, i, after))
+    }
+}
+
+fn before_64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(b), after)
+    produces
+        pure longer
+    end
+}
+
+fn text_of_n(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_n(ro, out_n, out, out_n - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_n(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_n(ro, out_n, out, i - 1, before_n(ro, out_n, out, i, after))
+    }
+}
+
+fn before_n(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(out, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(b), after)
+    produces
+        pure longer
+    end
+}
+
+// --- one function per hash --------------------------------------------------------------------------------
+
+fn sha256_of(message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
+        _: atom <- pqc_sha256@sha256(rm, msg_n, msg, 0, msg_n, ro, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_32(ro, out) }
+    end
+}
+
+fn sha384_of(message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
+        _: atom <- pqc_sha512@sha384(rm, msg_n, msg, 0, msg_n, ro, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_48(ro, out) }
+    end
+}
+
+fn sha512_of(message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_sha512@sha512(rm, msg_n, msg, 0, msg_n, ro, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_64(ro, out) }
+    end
+}
+
+fn sha3_256_of(message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
+        _: atom <- pqc_keccak@sha3_256(rm, msg_n, msg, 0, msg_n, ro, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_32(ro, out) }
+    end
+}
+
+fn sha3_512_of(message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_keccak@sha3_512(rm, msg_n, msg, 0, msg_n, ro, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_64(ro, out) }
+    end
+}
+
+fn shake128_of(message: string, length: int64) -> { answer: atom, data: string } {
+    case length < 0 of {
+        true -> { answer: :pqc_length_out_of_range, data: "" };
+        false -> shake128_bytes(message, length)
+    }
+}
+
+fn shake128_bytes(message: string, length: int64) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- length;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_keccak@shake128(rm, msg_n, msg, 0, msg_n, ro, out_n, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_n(ro, out_n, out) }
+    end
+}
+
+fn shake256_of(message: string, length: int64) -> { answer: atom, data: string } {
+    case length < 0 of {
+        true -> { answer: :pqc_length_out_of_range, data: "" };
+        false -> shake256_bytes(message, length)
+    }
+}
+
+fn shake256_bytes(message: string, length: int64) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- load(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- length;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_keccak@shake256(rm, msg_n, msg, 0, msg_n, ro, out_n, out)
+    produces
+        pure { answer: :pqc_done, data: text_of_n(ro, out_n, out) }
+    end
+}
