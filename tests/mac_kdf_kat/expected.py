@@ -32,6 +32,9 @@ def main():
         salt, ikm, info = pattern(sl, 11, 2), pattern(22, 3, 9), pattern(il, 13, 4)
         for bits in ("384", "512"):
             print(f"hkdf{bits} s{sl} i{il} o{ol} {hkdf('sha' + bits, salt, ikm, info, ol).hex()}")
+    # One byte more than 255 blocks: RFC 5869 forbids it, and the module must say so.
+    print("hkdf384 s13 i10 o12241 :pqc_hkdf_output_too_long")
+    print("hkdf512 s13 i10 o16321 :pqc_hkdf_output_too_long")
 
 
 if __name__ == "__main__":

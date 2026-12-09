@@ -17,6 +17,7 @@ __silica_runtime.*
 tests/*/got.txt
 tests/*/want.txt
 tests/*/d.txt
+tests/*/err.txt
 tests/*/build.log
 tests/hash_kat/hash_kat
 tests/mac_kdf_kat/mac_kdf_kat
