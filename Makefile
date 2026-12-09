@@ -5,7 +5,7 @@
 #   make package    write the hosted package, dist/hosted/PqcEncrypt.silica, from the modules under lib/
 #   make test       build every test under tests/, run it, and compare its output with expected.py;
 #                   a test also fails when its program exits with a status other than 0
-#                   - hash_kat, mac_kdf_kat: the buffer functions, called directly (the separate modules,
+#                   - hash_kat, mac_kdf_kat, aes_gcm_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat: the actors, by message, built against the hosted package
 #                   - hosted_private_check: a direct call into the hosted package must be refused
@@ -15,7 +15,7 @@
 
 SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/silica-compiler))
 
-TESTS := hash_kat mac_kdf_kat actor_kat
+TESTS := hash_kat mac_kdf_kat aes_gcm_kat actor_kat
 
 .PHONY: test generate package clean hosted_private_check $(TESTS)
 
@@ -27,6 +27,7 @@ generate:
 	python3 tools/gen_sha256.py
 	python3 tools/gen_sha512.py
 	python3 tools/gen_keccak.py
+	python3 tools/gen_aes256_gcm.py
 
 package:
 	@python3 tools/package.py > /dev/null
