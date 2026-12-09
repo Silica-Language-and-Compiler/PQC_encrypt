@@ -18,6 +18,11 @@
 // pqc_hasher: the actor that hashes. It is a child of the extension's supervisor (PqcEncrypt) and is
 // registered as :pqc_hasher.
 //
+// The next two lines tell tools/package.py about this actor: its registered name and behavior, and what the
+// supervisor's own comment says it does.
+// pqc-actor id=:pqc_hasher behavior=serve
+// pqc-actor-does SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
+//
 // A request is cast to it and the answer is cast back, both as the extension's one message record:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }
 //

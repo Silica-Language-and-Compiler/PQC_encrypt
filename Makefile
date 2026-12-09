@@ -2,13 +2,15 @@
 #
 #   make            same as make test
 #   make generate   regenerate the generated modules from tools/gen_*.py
-#   make package    write the hosted package, dist/hosted/PqcEncrypt.silica, from the modules under lib/
+#   make package    write the default hosted package (every actor) to dist/hosted/; tools/package.py builds a
+#                   package for one program, with only the actors it asks for (docs/packaging.md)
 #   make test       build every test under tests/, run it, and compare its output with expected.py;
 #                   a test also fails when its program exits with a status other than 0
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat: the actors, by message, built against the hosted package
 #                   - hosted_private_check: a direct call into the hosted package must be refused
+#                   - package_check: packages built for the Nucleo compile with its cross compiler
 #   make clean      remove build output
 #
 # SILICA_COMPILER overrides the compiler (default: ../silica/binaries/silica-compiler).
@@ -17,9 +19,9 @@ SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/sil
 
 TESTS := hash_kat mac_kdf_kat aes_gcm_kat actor_kat
 
-.PHONY: test generate package clean hosted_private_check $(TESTS)
+.PHONY: test generate package clean hosted_private_check package_check $(TESTS)
 
-test: $(TESTS) hosted_private_check
+test: $(TESTS) hosted_private_check package_check
 
 actor_kat hosted_private_check: package
 
@@ -31,6 +33,9 @@ generate:
 
 package:
 	@python3 tools/package.py > /dev/null
+
+package_check:
+	@tools/check_packages.sh
 
 # The hosted package exports only the supervisor's entry point. This program calls a buffer function
 # directly, so the compiler must refuse it, with the error for a call outside a module's exports (E1011).
@@ -56,4 +61,5 @@ clean:
 	rm -f tests/*/silica.config.compiler tests/*/silica.atoms tests/*/silica.shapes tests/*/silica.link
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done
+	rm -rf build
 	find dist \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete

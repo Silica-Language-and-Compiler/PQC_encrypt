@@ -33,28 +33,36 @@ A request names the operation in `op` (for example `:pqc_sha512`), puts the byte
 
 Messages are copied when they are sent, and nothing can clear the copies. Send only public data in a message.
 
-The extension comes in two forms, because Silica's one visibility rule is `export`:
+A program compiles a **package**, not the sources under `lib/`. `tools/package.py` writes one for the actors a program asks for, so a program carries only what it uses:
 
-- **Hosted targets (macOS, Linux): `dist/hosted/PqcEncrypt.silica`.** One module, written by `tools/package.py`, that holds the whole extension and exports only the supervisor's entry point. The buffer functions are private: the compiler refuses a direct call to one (`tests/hosted_private_check/` checks this).
-- **The Nucleo: the modules under `lib/`.** The same actors, and the buffer functions exported as well, so a program on the board may call them directly and save the memory a message costs.
+```
+python3 tools/package.py --list
+python3 tools/package.py --target hosted --actors hasher --out ../my_app/pqc
+python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gcm --out ../my_board_app/pqc
+```
+
+- **Hosted targets (macOS, Linux)** get one module that holds the supervisor, the chosen actors and their functions, and exports only the supervisor's entry point. The buffer functions are private there: the compiler refuses a direct call to one.
+- **The Nucleo** gets separate modules with the buffer functions exported, so a board program may call them directly and save the memory a message costs. It may take actors, functions or both.
+
+[docs/packaging.md](docs/packaging.md) explains why the tool is needed and how to use what it writes.
 
 ## Status
 
 | Module | What it implements | State |
 |---|---|---|
-| `lib/PqcEncrypt.silica` | The extension's supervisor | Done, tested |
+| `lib/PqcEncrypt.silica.in` | The extension's supervisor, written per package by `tools/package.py` | Done, tested |
 | `lib/actors/pqc_hasher.silica` | The hashing actor | Done, tested |
 | `lib/hash/pqc_sha512.silica` | SHA-512 and SHA-384 (FIPS 180-4), one call or streaming | Done, tested |
 | `lib/hash/pqc_sha256.silica` | SHA-256 (FIPS 180-4), for LMS and XMSS | Done, tested |
 | `lib/hash/pqc_keccak.silica` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202), for ML-KEM and ML-DSA | Done, tested |
 | `lib/mac/pqc_hmac.silica` | HMAC-SHA-512 and HMAC-SHA-384 (FIPS 198-1), with tag verification | Functions done and tested; no actor yet |
 | `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Functions done and tested; no actor yet |
-| AES-256, AES-256-GCM | | Not started |
+| `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Functions done and tested; no actor yet |
 | ML-KEM-1024 | | Not started |
 | ML-DSA-87 | | Not started |
 | LMS, XMSS | | Not started |
 
-A module is written only once every Silica feature it needs is in a published compiler. The modules above need only `bxor`, `rotl`/`rotr` and the bitwise operators on every unsigned width, all in `silica-999894`. The others wait for `con_time_fn` (constant-time code), `random_bytes` (key generation) and `zeroize` (clearing secrets), which are in the Silica source but not yet in a published binary. The Linux compilers in `binaries/` predate the new operators, so for now the modules build on macOS only. They also compile with the NUCLEO-L476RG cross compiler; they have not been run on the board yet.
+A module is written only once every Silica feature it needs is in a published compiler. Everything above builds with the compilers published in the Silica repository's `binaries/` on 2026-12-08, which have `bxor`, `rotl`/`rotr`, `con_time_fn` and the constant-time builtins, `random_bytes` and `zeroize`. It is built and tested on macOS (Apple Silicon). It has not been built on Linux yet. Packages for the Nucleo compile with its cross compiler; nothing has been run on the board.
 
 The changes Silica still needs are listed in [docs/needed-silica-changes.md](docs/needed-silica-changes.md). [docs/cnsa2-flow.html](docs/cnsa2-flow.html) is a diagram of how CNSA 2.0 intends the algorithms to be used together.
 
@@ -63,10 +71,10 @@ The changes Silica still needs are listed in [docs/needed-silica-changes.md](doc
 ```
 make            # package the extension, then build and run every test
 make generate   # regenerate the generated modules
-make package    # write dist/hosted/PqcEncrypt.silica
+make package    # write the default hosted package, dist/hosted/PqcEncrypt.silica
 ```
 
-`hash_kat` and `mac_kdf_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` is built against the hosted package and reaches everything by message. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`. `make` compares the two, and also fails a test whose program exits with a status other than 0.
+`hash_kat`, `mac_kdf_kat` and `aes_gcm_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` is built against the hosted package and reaches everything by message. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or for AES-256-GCM from a reference written from the standards. `make` compares the two, and also fails a test whose program exits with a status other than 0.
 
 A test program has the shape Silica asks of an application. `main.silica` only registers a failure reporter, starts a supervisor, sends the runner its one message and waits. The work is in the `*_runner.silica` module, in a supervised actor, which ends the program with status 0 when it is done. If the actor fails, the reporter prints the failure report and ends the program with status 70. The tests cover the padding edge of every block size and rate, the one-million-`a` message through the streaming interfaces, empty, short, block-sized and over-long HMAC keys, and HKDF output lengths up to 300 bytes, and an HKDF request one byte over the limit of RFC 5869.
 

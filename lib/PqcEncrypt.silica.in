@@ -18,15 +18,17 @@
 // PqcEncrypt: the supervisor of the PQC_encrypt extension. Its children are the extension's actors, and an
 // application reaches them by their registered names.
 //
-// To use the extension, an application makes this supervisor part of its own tree:
-//   - as a child of one of its supervisors, with a child row whose behavior is
-//     PqcEncrypt@PqcEncrypt_child_start and whose agent_type is :supervisor; or
-//   - as a root, with spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, ...).
+// WRITTEN by tools/package.py from lib/PqcEncrypt.silica.in, with the actors this package was built for. Do
+// not edit by hand: run the tool again (docs/packaging.md).
+//
+// To use the extension, an application makes this supervisor a child of one of its own supervisors, with a
+// child row whose behavior is PqcEncrypt@PqcEncrypt_child_start and whose agent_type is :supervisor
+// (docs/packaging.md; tests/actor_kat/main.silica is a complete example).
 //
 // Children
-//   :pqc_hasher   SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256 (pqc_hasher.silica)
+//@CHILDREN_DOC@
 //
-// Every child takes and answers with the extension's one message record (see pqc_hasher.silica):
+// Every child takes and answers with the extension's one message record (each actor's module describes its use of the fields):
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }
 // An actor that asks the extension for work has that record as its message type, because the answers are
 // cast back to it.
@@ -36,7 +38,7 @@
 // and its own supervisor then applies its rule.
 
 use Supervisor;
-use pqc_hasher;
+//@USES@
 
 export PqcEncrypt_child_start/1;
 
@@ -81,16 +83,7 @@ fn init(initial_state: int64) -> (
         },
         mem(normal)
     ] <- [
-            {
-                id: :pqc_hasher,
-                agent_type: :worker,
-                initial_state: initial_state,
-                behavior: pqc_hasher@serve,
-                restart: :permanent,
-                shutdown: 0,
-                flavor: :plain,
-                state_policy: state_policy(:keep_state_area)
-            }
+//@CHILD_ROWS@
         ]
     produces
         pure (flags, children)
