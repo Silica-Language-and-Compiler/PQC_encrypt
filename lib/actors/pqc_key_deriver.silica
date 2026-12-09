@@ -46,6 +46,9 @@
 //                                    Answer :pqc_done or :pqc_hmac_tag_mismatch.
 //   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
 //
+// A shared secret from :pqc_kem arrives here as a hand-over (a request whose answer field is :pqc_handoff): this
+// actor keeps it and answers :pqc_kem's requester, with the handle, in :pqc_kem's place.
+//
 // Answers other than :pqc_done
 //   :pqc_unknown_key            this actor keeps nothing under key_id
 //   :pqc_bad_key_length         the PRK is not as long as the hash's output
@@ -63,6 +66,24 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.answer == :pqc_handoff of {
+        true -> taken_over(request, state);
+        false -> served(request, state)
+    }
+}
+
+// A hand-over from another actor of the extension (:pqc_kem): the secret is in `key`, and op, id, reply_to and
+// data are the requester's. Keeps the secret and answers the requester in the other actor's place, with the
+// handle and the data.
+fn taken_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, :pqc_done, request.data, state.next)
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, request.key) })
+    end
+}
+
+fn served(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
         :pqc_keep_secret -> kept(request, state, request.key);
         :pqc_hkdf_extract_sha384 -> with_secret(request, state, :pqc_extract, :pqc_sha384);

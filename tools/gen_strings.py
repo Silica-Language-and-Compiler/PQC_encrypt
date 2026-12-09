@@ -16,10 +16,12 @@ LIST = "List[int64, mem(normal)]"
 LOADERS = [
     ("msg", "LM", "msg_n"), ("key", "LK", "key_n"), ("info", "LM", "info_n"), ("aad", "LA", "aad_n"),
     ("key32", "LK", 32), ("key48", "LK", 48), ("key64", "LK", 64), ("nonce12", "LN", 12), ("tag16", "LT", 16),
+    ("ek1568", "LE", 1568), ("ct1568", "LX", 1568), ("dk3168", "LK", 3168),
 ]
 READERS = [
     ("out", "LO", "out_n"), ("msg", "LM", "msg_n"),
     ("out32", "LO", 32), ("out48", "LO", 48), ("out64", "LO", 64), ("tag16", "LT", 16),
+    ("ek1568", "LE", 1568), ("ct1568", "LX", 1568), ("dk3168", "LK", 3168), ("ss32", "LS", 32),
 ]
 
 
@@ -94,8 +96,9 @@ def main():
 // from a string, and text_of_X gives a buffer of kind X back as a string. There is one of each per kind of
 // buffer, because Silica matches a buffer's size by name and, across modules, a region's lifetime by name:
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
-//           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)
+//           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
+//           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.

@@ -26,6 +26,7 @@
 //
 // Children
 //   :pqc_cipher        AES-256-GCM encryption and decryption under keys it keeps by handle (pqc_cipher.silica)
+//   :pqc_kem           ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver (pqc_kem.silica)
 //   :pqc_key_deriver   keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher (pqc_key_deriver.silica)
 //
 // Every actor of the extension takes and answers with the extension's one message record:
@@ -92,6 +93,16 @@ fn init(initial_state: int64) -> (
                 agent_type: :worker,
                 initial_state: { next: 1, keys: no_keys },
                 behavior: pqc_encrypt_actors@pqc_cipher_serve,
+                restart: :permanent,
+                shutdown: 0,
+                flavor: :plain,
+                state_policy: state_policy(:keep_state_area)
+            },
+            {
+                id: :pqc_kem,
+                agent_type: :worker,
+                initial_state: { next: 1, keys: no_keys },
+                behavior: pqc_encrypt_actors@pqc_kem_serve,
                 restart: :permanent,
                 shutdown: 0,
                 flavor: :plain,

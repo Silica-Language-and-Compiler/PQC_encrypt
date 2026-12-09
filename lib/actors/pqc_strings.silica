@@ -23,8 +23,9 @@
 // from a string, and text_of_X gives a buffer of kind X back as a string. There is one of each per kind of
 // buffer, because Silica matches a buffer's size by name and, across modules, a region's lifetime by name:
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
-//           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)
+//           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
+//           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
@@ -33,7 +34,7 @@
 // step, so the compiler turns the self call into a jump and the loop runs in constant stack. A byte list is
 // built from the last byte to the first, because a list grows at its front.
 
-export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2;
+export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2;
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -215,6 +216,66 @@ fn set_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, tex
     end
 }
 
+// Fills b with the 1568 bytes of text that start at byte `from`.
+fn load_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), text: string, from: int64) -> atom {
+    fill_ek1568(r, b, text, from, 0)
+}
+
+fn fill_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), text: string, from: int64, i: int64) -> atom {
+    case i >= 1568 of {
+        true -> :pqc_done;
+        false -> fill_ek1568(r, b, text, from, i + set_ek1568(r, b, i, text, from + i))
+    }
+}
+
+fn set_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 1568 bytes of text that start at byte `from`.
+fn load_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), text: string, from: int64) -> atom {
+    fill_ct1568(r, b, text, from, 0)
+}
+
+fn fill_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), text: string, from: int64, i: int64) -> atom {
+    case i >= 1568 of {
+        true -> :pqc_done;
+        false -> fill_ct1568(r, b, text, from, i + set_ct1568(r, b, i, text, from + i))
+    }
+}
+
+fn set_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 3168 bytes of text that start at byte `from`.
+fn load_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: string, from: int64) -> atom {
+    fill_dk3168(r, b, text, from, 0)
+}
+
+fn fill_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: string, from: int64, i: int64) -> atom {
+    case i >= 3168 of {
+        true -> :pqc_done;
+        false -> fill_dk3168(r, b, text, from, i + set_dk3168(r, b, i, text, from + i))
+    }
+}
+
+fn set_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
 // The out_n bytes of b as a string.
 fn text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
     sequence proc[mem(normal), transport]
@@ -363,6 +424,110 @@ fn gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, 
 }
 
 fn before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 1568 bytes of b as a string.
+fn text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_ek1568(r, b, 1568 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_ek1568(r, b, i - 1, before_ek1568(r, b, i, after))
+    }
+}
+
+fn before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 1568 bytes of b as a string.
+fn text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_ct1568(r, b, 1568 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_ct1568(r, b, i - 1, before_ct1568(r, b, i, after))
+    }
+}
+
+fn before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 3168 bytes of b as a string.
+fn text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_dk3168(r, b, 3168 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_dk3168(r, b, i - 1, before_dk3168(r, b, i, after))
+    }
+}
+
+fn before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 32 bytes of b as a string.
+fn text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_ss32(r, b, 32 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_ss32(r, b, i - 1, before_ss32(r, b, i, after))
+    }
+}
+
+fn before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)

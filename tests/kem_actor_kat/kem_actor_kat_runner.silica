@@ -1,0 +1,208 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The actor that runs the test of :pqc_kem, with :pqc_key_deriver and :pqc_cipher: two sides agree on a secret
+// with ML-KEM-1024, derive a key from it, and one seals a message that the other opens. It works through a
+// script of 20 requests, one after another: each answer is printed and then brings the next request.
+// tests/kem_actor_kat/expected.py prints the lines the script must give.
+//
+// A line is:  <request id> <operation> from <the actor that answered>: <answer> key=<handle> <data>
+//
+// The script never sees a secret. One side makes a key pair (1). The other encapsulates to its encapsulation
+// key (2), and the first decapsulates the ciphertext (3). Each side's secret is now in :pqc_key_deriver under
+// a handle. That they are the same secret is shown without revealing it: a tag made with one (4) is checked
+// with the other (5). Then each side derives an AES key (6 to 9), one seals (10) and the other opens (11), and
+// the plaintext that comes out is the one that went in.
+//
+// Requests 12 to 20 are the refusals. In 16 a ciphertext that nobody made is decapsulated: ML-KEM does not
+// refuse it, it gives a secret that no one else has, and 17 shows that this secret makes no valid tag.
+//
+// Pattern (n, m, a) is the n bytes (m * i + a) mod 256.
+
+export run/2;
+
+// The state is the id of the last answer acted on.
+fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, last: int64) -> (:no_reply, int64) {
+    case message.op == :pqc_kat_start of {
+        true -> (:no_reply, last + step_after(message));
+        false -> (:no_reply, shown_then_next(message))
+    }
+}
+
+fn shown_then_next(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+    sequence
+        _: atom <- show(answer)
+    produces
+        pure step_after(answer)
+    end
+}
+
+// Sends the request, or the two requests, that follow this answer; after the last answer, ends the program.
+// Returns the id of the answer it acted on.
+fn step_after(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+    sequence
+        _: atom <- next_request(answer)
+    produces
+        pure answer.id
+    end
+}
+
+fn next_request(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    case answer.id of {
+        0 -> ask(:pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
+        1 -> ask(:pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
+        2 -> ask(:pqc_kem, request(3, :pqc_mlkem_decaps, 1, answer.data, "", "", 0, ""));
+        3 -> ask(:pqc_key_deriver, request(4, :pqc_hmac_sha384, 1, pattern(50, 7, 3), "", "", 0, ""));
+        4 -> ask(:pqc_key_deriver, request(5, :pqc_hmac_verify_sha384, 2, pattern(50, 7, 3), answer.data, "", 0, ""));
+        5 -> ask(:pqc_key_deriver, request(6, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, ""));
+        6 -> ask(:pqc_key_deriver, request(7, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, ""));
+        7 -> ask(:pqc_key_deriver, request(8, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, ""));
+        8 -> ask(:pqc_key_deriver, request(9, :pqc_derive_cipher_key_sha384, 5, "", pattern(12, 13, 4), "", 0, ""));
+        9 -> ask(:pqc_cipher, request(10, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), pattern(20, 11, 2), pattern(12, 9, 7), 0, ""));
+        10 -> ask(:pqc_cipher, request(11, :pqc_aes256_gcm_open, 6, answer.data, pattern(20, 11, 2), pattern(12, 9, 7), 0, ""));
+        11 -> ask(:pqc_kem, request(12, :pqc_mlkem_decaps, 1, pattern(10, 7, 3), "", "", 0, ""));
+        12 -> ask(:pqc_kem, request(13, :pqc_mlkem_encaps, 0, pattern(10, 7, 3), "", "", 0, ""));
+        13 -> ask(:pqc_kem, request(14, :pqc_mlkem_encaps, 0, pattern(1568, 0, 255), "", "", 0, ""));
+        14 -> ask(:pqc_kem, request(15, :pqc_mlkem_decaps, 99, pattern(1568, 7, 3), "", "", 0, ""));
+        15 -> ask(:pqc_kem, request(16, :pqc_mlkem_decaps, 1, pattern(1568, 7, 3), "", "", 0, ""));
+        16 -> ask(:pqc_key_deriver, request(17, :pqc_hmac_verify_sha384, 7, pattern(50, 7, 3), pattern(48, 1, 0), "", 0, ""));
+        17 -> ask(:pqc_kem, request(18, :pqc_forget_key, 1, "", "", "", 0, ""));
+        18 -> ask(:pqc_kem, request(19, :pqc_mlkem_decaps, 1, pattern(1568, 7, 3), "", "", 0, ""));
+        19 -> ask(:pqc_kem, request(20, :pqc_not_an_operation, 0, "", "", "", 0, ""));
+        _: int64 -> ended()
+    }
+}
+
+fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
+    { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+}
+
+fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(to, message impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+fn ended() -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_exit(0)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pattern(n: int64, m: int64, a: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pattern_from(n - 1, m, a, none))
+    produces
+        pure text
+    end
+}
+
+fn pattern_from(i: int64, m: int64, a: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> pattern_from(i - 1, m, a, with_front((m * i + a) % 256, after))
+    }
+}
+
+fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](value, after)
+    produces
+        pure longer
+    end
+}
+
+// The line for one answer. Keys, ciphertexts and tags are different on every run, because the key pair and the
+// encapsulation are random, so for them the line gives the length. The plaintext that comes out at the end
+// (answer 11) is the same on every run, and is printed.
+fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(answer.id);
+        print(" ");
+        print(atom_name(answer.op));
+        print(" from ");
+        print(atom_name(answer.reply_to));
+        print(": ");
+        print(atom_name(answer.answer));
+        print(" key=");
+        _: atom <- print_int64(answer.key_id);
+        print(" ");
+        _: atom <- show_data(answer.id == 11, answer.data);
+        println("")
+    produces
+        pure :pqc_done
+    end
+}
+
+fn show_data(whole: boolean, data: string) -> atom {
+    case whole of {
+        true -> show_hex(data, 0);
+        false -> show_length(length_bytes(data))
+    }
+}
+
+fn show_length(n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(n);
+        print(" bytes")
+    produces
+        pure :pqc_done
+    end
+}
+
+fn show_hex(data: string, i: int64) -> atom {
+    case i >= length_bytes(data) of {
+        true -> :pqc_done;
+        false -> show_hex(data, i + show_byte(data, i))
+    }
+}
+
+fn show_byte(data: string, i: int64) -> int64 {
+    sequence proc[device_io, transport]
+        b: int64 <- byte_at(data, i);
+        print(nibble(b / 16));
+        print(nibble(b % 16))
+    produces
+        pure 1
+    end
+}
+
+fn nibble(x: int64) -> string {
+    case x of {
+        0 -> "0";
+        1 -> "1";
+        2 -> "2";
+        3 -> "3";
+        4 -> "4";
+        5 -> "5";
+        6 -> "6";
+        7 -> "7";
+        8 -> "8";
+        9 -> "9";
+        10 -> "a";
+        11 -> "b";
+        12 -> "c";
+        13 -> "d";
+        14 -> "e";
+        _: int64 -> "f"
+    }
+}

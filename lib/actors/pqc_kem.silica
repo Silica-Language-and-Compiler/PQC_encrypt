@@ -1,0 +1,254 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_kem: the actor for ML-KEM-1024 key establishment. It is in the extension's group PqcKeys and is registered
+// as :pqc_kem.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_kem behavior=serve group=PqcKeys needs=key_deriver
+// pqc-actor-does ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver
+//
+// No secret goes back to the program that asked. A decapsulation key is made here and kept here, in this actor's
+// state, under a handle. A shared secret, whether from an encapsulation or a decapsulation, is cast straight to
+// :pqc_key_deriver, which keeps it under a handle of its own and answers the requester. What the program gets
+// is public (an encapsulation key, a ciphertext) or a handle.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the one state record every actor of the extension has, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_mlkem_keygen     Makes a key pair. Answer from :pqc_kem: data: the encapsulation key (1568 bytes, public,
+//                         to give to the other side); key_id: the handle of the decapsulation key kept here.
+//   :pqc_mlkem_encaps     data: the other side's encapsulation key. Answer from :pqc_key_deriver: data: the
+//                         ciphertext (1568 bytes, to send to the other side); key_id: the handle of the shared
+//                         secret kept in :pqc_key_deriver.
+//   :pqc_mlkem_decaps     key_id: a decapsulation key kept here; data: the ciphertext received. Answer from
+//                         :pqc_key_deriver: key_id: the handle of the shared secret kept in :pqc_key_deriver.
+//   :pqc_forget_key       key_id: a handle. Removes that decapsulation key from this actor.
+//
+// The answer to encaps and decaps comes from :pqc_key_deriver (its reply_to says so), once it holds the
+// secret, so a request that names the handle cannot arrive before the secret does. The handle is one of
+// :pqc_key_deriver's: use it there, with :pqc_hkdf_extract_sha384 and the rest.
+//
+// A ciphertext that is not the one the other side made is not refused: ML-KEM then gives a secret that no one
+// else has, so the two sides fail to agree on keys, and the first message sealed by one is refused by the
+// other's :pqc_cipher.
+//
+// Answers other than :pqc_done, all from :pqc_kem
+//   :pqc_unknown_key                     this actor keeps nothing under key_id
+//   :pqc_bad_key_length                  the encapsulation key is not 1568 bytes
+//   :pqc_bad_ciphertext_length           the ciphertext is not 1568 bytes
+//   :pqc_mlkem_bad_encapsulation_key     the encapsulation key fails the check of FIPS 203 section 7.2
+//   :pqc_mlkem_bad_decapsulation_key     the decapsulation key fails the check of section 7.3 (it was made here,
+//                                        so this means the actor's memory was damaged)
+//   :pqc_unknown_operation               op is none of the above
+
+use pqc_mlkem1024, pqc_strings;
+
+export serve/2;
+
+// The behavior: one request in; one answer cast back, by this actor or by :pqc_key_deriver; and the new state.
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_mlkem_keygen -> generated(request, state, new_pair());
+        :pqc_mlkem_encaps -> encapsulate(request, state);
+        :pqc_mlkem_decaps -> with_key_of(request, state, :pqc_decaps);
+        :pqc_forget_key -> with_key_of(request, state, :pqc_forget);
+        _: atom -> refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_kem, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request that is not done, with the reason. The state does not change.
+fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, why, "", 0)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the key table ---------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
+// kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+
+fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more key at its front.
+fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the key that has this handle. The runtime clears the memory of a key that is no longer
+// part of the state (Silica clears all memory on release).
+fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// Keeps the decapsulation key of a new pair and answers with the encapsulation key and the handle.
+fn generated(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, pair: { ek: string, dk: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, :pqc_done, pair.ek, state.next)
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, pair.dk) })
+    end
+}
+
+fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_decaps | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+    case held.found of {
+        false -> refuse(request, state, :pqc_unknown_key);
+        true -> case work of {
+            :pqc_decaps -> decapsulate(request, state, held.key);
+            :pqc_forget -> forgotten(request, { next: state.next, keys: without(state.keys, request.key_id) })
+        }
+    }
+}
+
+fn forgotten(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, :pqc_done, "", request.key_id)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn encapsulate(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.data) == 1568 of {
+        false -> refuse(request, state, :pqc_bad_key_length);
+        true -> handed_or_refused(request, state, encapsulated(request.data))
+    }
+}
+
+fn decapsulate(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, dk: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.data) == 1568 of {
+        false -> refuse(request, state, :pqc_bad_ciphertext_length);
+        true -> handed_or_refused(request, state, decapsulated(dk, request.data))
+    }
+}
+
+// Hands the shared secret to :pqc_key_deriver, or answers why there is none.
+fn handed_or_refused(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, secret: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case made.answer == :pqc_done of {
+        false -> refuse(request, state, made.answer);
+        true -> handed_over(request, state, made.secret, made.data)
+    }
+}
+
+// Casts the secret straight to :pqc_key_deriver, marked as a hand-over, with the requester's op, id and
+// reply_to and the data to give back. :pqc_key_deriver keeps the secret and answers the requester itself, so
+// this actor sends no answer. :pqc_key_deriver is always in a package that has this actor (tools/package.py
+// adds it), and it is in the same group.
+fn handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: data, key: secret, info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- strings in, pqc_mlkem1024 underneath, strings out ------------------------------------------------------------
+
+fn new_pair() -> { ek: string, dk: string } {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
+        ek_text: string <- pqc_strings@text_of_ek1568(re, ek);
+        dk_text: string <- pqc_strings@text_of_dk3168(rk, dk);
+        _: atom <- zeroize(rk, dk)
+    produces
+        pure { ek: ek_text, dk: dk_text }
+    end
+}
+
+fn encapsulated(ek_text: string) -> { answer: atom, data: string, secret: string } {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_strings@load_ek1568(re, ek, ek_text, 0);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps(re, ek, rx, ct, rs, ss);
+        ct_text: string <- pqc_strings@text_of_ct1568(rx, ct);
+        secret: string <- pqc_strings@text_of_ss32(rs, ss);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure { answer: answer, data: ct_text, secret: secret }
+    end
+}
+
+fn decapsulated(dk_text: string, ct_text: string) -> { answer: atom, data: string, secret: string } {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_strings@load_dk3168(rk, dk, dk_text, 0);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- pqc_strings@load_ct1568(rx, ct, ct_text, 0);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        secret: string <- pqc_strings@text_of_ss32(rs, ss);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure { answer: answer, data: "", secret: secret }
+    end
+}

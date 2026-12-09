@@ -38,18 +38,20 @@ prints the actors and the function modules. At the time of writing:
 Actors (--actors):
   cipher         :pqc_cipher        PqcKeys     AES-256-GCM encryption and decryption under keys it keeps by handle
   hasher         :pqc_hasher        PqcDigests  SHA-384 and SHA-512, the hashes of CNSA 2.0
+  kem            :pqc_kem           PqcKeys     ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver [brings key_deriver]
   key_deriver    :pqc_key_deriver   PqcKeys     keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher [brings cipher]
 Function modules (--functions, nucleo only):
   pqc_aes256_gcm     needs nothing else
   pqc_hkdf           needs pqc_sha512, pqc_hmac
   pqc_hmac           needs pqc_sha512
   pqc_keccak         needs nothing else
+  pqc_mlkem1024      needs pqc_keccak
   pqc_sha256         needs nothing else
   pqc_sha512         needs nothing else
   pqc_strings        needs nothing else
 ```
 
-You name what your program uses. The tool adds whatever those modules need, in the right order, and any actor that a chosen actor cannot work without (`key_deriver` brings `cipher`, because it hands keys to it).
+You name what your program uses. The tool adds whatever those modules need, in the right order, and any actor that a chosen actor cannot work without (`kem` brings `key_deriver`, and `key_deriver` brings `cipher`, because each hands secrets to the next).
 
 | Option | Meaning |
 |---|---|
@@ -162,7 +164,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 
 | Check | What it shows |
 |---|---|
-| `key_actor_kat` | A program starts the extension with `start()`, reaches the key-holding actors by message and gets right answers; keys are used by handle and never leave the extension. |
+| `key_actor_kat`, `kem_actor_kat` | A program starts the extension with `start()`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |

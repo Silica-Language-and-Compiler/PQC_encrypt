@@ -22,7 +22,7 @@ The extension is a small supervision tree of its own actors. A program starts it
 ```
 PqcEncrypt                 the extension's root supervisor
  ├─ PqcDigests             :pqc_hasher
- └─ PqcKeys                :pqc_key_deriver, :pqc_cipher
+ └─ PqcKeys                :pqc_kem, :pqc_key_deriver, :pqc_cipher
 ```
 
 A program starts the tree in one of two ways:
@@ -37,6 +37,7 @@ A program's own actors keep whatever state type they like. Only the message reco
 | Actor | Does |
 |---|---|
 | `:pqc_hasher` | SHA-384 and SHA-512, the hashes CNSA 2.0 names |
+| `:pqc_kem` | ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to `:pqc_key_deriver` |
 | `:pqc_key_deriver` | Keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to `:pqc_cipher` |
 | `:pqc_cipher` | AES-256-GCM encryption and decryption under keys it keeps by handle |
 
@@ -50,14 +51,15 @@ A request names the operation in `op` (for example `:pqc_sha512`), puts the byte
 
 ### Keys stay inside the extension
 
-A program never holds a key that the extension made. `:pqc_key_deriver` and `:pqc_cipher` keep keys in their own state and answer with a **handle**, a number that names the key:
+A program never holds a secret that the extension made. `:pqc_kem`, `:pqc_key_deriver` and `:pqc_cipher` keep secrets in their own state and answer with a **handle**, a number that names the secret in the actor that keeps it:
 
-1. The program gives `:pqc_key_deriver` a secret once (`:pqc_keep_secret`) and gets handle 1.
-2. It asks for a key to be derived from handle 1 (`:pqc_hkdf_extract_sha384`, then `:pqc_derive_cipher_key_sha384`). The deriver casts the new key straight to `:pqc_cipher` and answers only "it is handle 4".
-3. It asks `:pqc_cipher` to seal or open data under handle 4, and gets the ciphertext or the plaintext.
-4. It asks each actor to forget the handles it no longer needs (`:pqc_forget_key`).
+1. One side asks `:pqc_kem` for a key pair (`:pqc_mlkem_keygen`). It gets the encapsulation key, which is public, and a handle for the decapsulation key, which stays in `:pqc_kem`.
+2. The other side asks `:pqc_kem` to encapsulate to that key (`:pqc_mlkem_encaps`). `:pqc_kem` casts the shared secret straight to `:pqc_key_deriver`, which answers with the ciphertext and a handle. The first side decapsulates the ciphertext (`:pqc_mlkem_decaps`) and gets a handle the same way.
+3. Each side asks `:pqc_key_deriver` to derive a key from its handle (`:pqc_hkdf_extract_sha384`, then `:pqc_derive_cipher_key_sha384`). The deriver casts the new key straight to `:pqc_cipher` and answers only with its handle.
+4. Each side asks `:pqc_cipher` to seal or open data under that handle, and gets the ciphertext or the plaintext.
+5. A program asks each actor to forget the handles it no longer needs (`:pqc_forget_key`).
 
-Only handles, public data and answers cross between the program and the extension. The one secret that travels in a message from outside is the one the program hands in at step 1. Silica clears a message's memory when the message is released, and a key's when it leaves an actor's state. `tests/key_actor_kat/` runs this exchange.
+Only handles, public data and answers cross between a program and the extension. The answer to a request is cast back by the actor that ends up holding the secret, after it holds it, so a request that names a handle cannot arrive before the secret does. Silica clears a message's memory when the message is released, and a secret's when it leaves an actor's state. `tests/kem_actor_kat/` runs this exchange from end to end, and `tests/key_actor_kat/` the derivation and encryption with known answers. A program that already holds a secret can give it to `:pqc_key_deriver` once (`:pqc_keep_secret`) and work by handle from there.
 
 A program compiles a **package**, not the sources under `lib/`. `tools/package.py` writes one for the actors a program asks for, so a program carries only what it uses:
 
@@ -78,6 +80,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 |---|---|---|
 | `lib/PqcEncrypt.silica.in`, `lib/groups/*.silica.in` | The extension's root supervisor and its groups, written per package by `tools/package.py` | Done, tested |
 | `lib/actors/pqc_hasher.silica` | The hashing actor | Done, tested |
+| `lib/actors/pqc_kem.silica` | The ML-KEM-1024 actor, with decapsulation keys by handle | Done, tested |
 | `lib/actors/pqc_key_deriver.silica` | The actor that keeps secrets and derives keys (HKDF, HMAC) | Done, tested |
 | `lib/actors/pqc_cipher.silica` | The AES-256-GCM actor, with keys by handle | Done, tested |
 | `lib/actors/pqc_strings.silica` | Copies between message strings and buffers, for the actors | Done |
@@ -87,7 +90,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 | `lib/mac/pqc_hmac.silica` | HMAC-SHA-512 and HMAC-SHA-384 (FIPS 198-1), with tag verification | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Done, tested (actor: `:pqc_cipher`) |
-| `lib/kem/pqc_mlkem1024.silica` | ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation, constant time | Functions done and tested; no actor yet |
+| `lib/kem/pqc_mlkem1024.silica` | ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation, constant time | Done, tested (actor: `:pqc_kem`) |
 | ML-DSA-87 | | Not started |
 | LMS, XMSS | | Not started |
 
@@ -103,7 +106,7 @@ make generate   # regenerate the generated modules
 make package    # write the default hosted package (every actor) to dist/hosted/
 ```
 
-`hash_kat`, `mac_kdf_kat`, `aes_gcm_kat` and `mlkem_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` and `key_actor_kat` are built against the hosted package and reach everything by message. `key_actor_kat` starts the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or, for AES-256-GCM and ML-KEM-1024, from a reference written from the standards. `expected.py --self-check` compares the AES reference with the FIPS 197 example and Python's `cryptography` package, and the ML-KEM reference with OpenSSL. `make` compares the two, and also fails a test whose program exits with a status other than 0.
+`hash_kat`, `mac_kdf_kat`, `aes_gcm_kat` and `mlkem_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat`, `key_actor_kat` and `kem_actor_kat` are built against the hosted package and reach everything by message. `key_actor_kat` and `kem_actor_kat` start the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or, for AES-256-GCM and ML-KEM-1024, from a reference written from the standards. `expected.py --self-check` compares the AES reference with the FIPS 197 example and Python's `cryptography` package, and the ML-KEM reference with OpenSSL. `make` compares the two, and also fails a test whose program exits with a status other than 0.
 
 A test program has the shape Silica asks of an application. `main.silica` only registers a failure reporter, starts a supervisor, sends the runner its one message and waits. The work is in the `*_runner.silica` module, in a supervised actor, which ends the program with status 0 when it is done. If the actor fails, the reporter prints the failure report and ends the program with status 70. The tests cover the padding edge of every block size and rate, the one-million-`a` message through the streaming interfaces, empty, short, block-sized and over-long HMAC keys, and HKDF output lengths up to 300 bytes, and an HKDF request one byte over the limit of RFC 5869.
 

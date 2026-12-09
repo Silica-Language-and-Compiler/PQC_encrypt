@@ -10,7 +10,7 @@ This document lists the changes to Silica that would make that work fast and saf
 
 "Tested" means the behaviour was checked on the compiler named above. Every other item comes from the specification or from what the algorithms need.
 
-Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS and both boards contain them (PR #108); the Linux x86-64 compiler follows in a separate PR, and the Linux AArch64 one is still to be built. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Item 19 is done in branch pqc-ct-buf-eq, awaiting merge. Item 9 is done in branch pqc-byte-order, awaiting merge; hash and packing code can replace its `read_buf`-plus-shift word loads with these calls. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
+Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS and both boards contain them (PR #108); the Linux x86-64 compiler follows in a separate PR, and the Linux AArch64 one is still to be built. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113): the Mac, ESP32-S3 and STM32 compilers on main contain them, together with main's foreign-call change; the rebuilt Linux x86-64 compiler is one commit behind on branch pqc-byte-order, awaiting a second merge. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. Items 11 and 18 are implemented in branch pqc-bulk-buffer, verified on macOS only so far, with the spec being written and no PR yet; the bulk built-ins take whole buffers only, so item 10 (buffer views) is next after them, and until views exist, code that works on part of a buffer keeps its own loop. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
 
 ## Summary
 
@@ -24,17 +24,17 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 6 | `rotl` / `rotr` operators | Should have | Done — merged (PR #107) |
 | 7 | Bitwise operators on every unsigned width | Should have | Done — merged (PR #107); spec §7.3.1 updated, trials for every width |
 | 8 | Read-only constant tables in flash | Should have | Planned (not started) |
-| 9 | Byte-order loads and stores | Should have | Done, in PR (branch pqc-byte-order), awaiting merge, as `read_buf_le16/32/64`, `read_buf_be16/32/64` and the matching `write_buf_*` |
-| 10 | Buffer views | Should have | Planned (not started) |
-| 11 | Bulk copy and fill | Should have | Planned (not started) |
+| 9 | Byte-order loads and stores | Should have | Done — merged (PR #113), as `read_buf_le16/32/64`, `read_buf_be16/32/64` and the matching `write_buf_*` |
+| 10 | Buffer views | Should have | Planned, next after items 11 and 18 (moved up 2026-12-09) |
+| 11 | Bulk copy and fill | Should have | Implemented on branch pqc-bulk-buffer, as `copy_buf`, `fill_buf` (item 11); macOS verified |
 | 12 | Bounds-check hoisting | Should have | Planned (not started) |
 | 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Planned (not started) |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
-| 18 | Buffer XOR builtin | Should have | Planned, as part of item 11 |
-| 19 | Constant-time buffer equality builtin | Must have | Done, in PR (branch pqc-ct-buf-eq), awaiting merge, as `con_time_buf_eq` |
+| 18 | Buffer XOR builtin | Should have | Implemented on branch pqc-bulk-buffer, as `xor_buf` (item 18); macOS verified |
+| 19 | Constant-time buffer equality builtin | Must have | Done — merged (PR #113), as `con_time_buf_eq` |
 
 ## Completeness
 
@@ -50,17 +50,17 @@ As of 2026-12-09.
 | 6 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 7 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 8 | — | — | — | — | — | — | — | — | — | — |
-| 9 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — |
+| 9 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 10 | — | — | — | — | — | — | — | — | — | — |
-| 11 | — | — | — | — | — | — | — | — | — | — |
+| 11 | ✅ | ◐ | ✅ | ✅ | — | — | — | — | — | — |
 | 12 | — | — | — | — | — | — | — | — | — | — |
 | 13 | — | — | — | — | — | — | — | — | — | — |
 | 14 | — | — | — | — | — | — | — | — | — | — |
 | 15 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 16 | — | — | — | — | — | — | — | — | — | — |
 | 17 | ✅ | n/a | — | ◐ | n/a | n/a | n/a | n/a | ✅ | — |
-| 18 | — | — | — | — | — | — | — | — | — | — |
-| 19 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — |
+| 18 | ✅ | ◐ | ✅ | ✅ | — | — | — | — | — | — |
+| 19 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -69,7 +69,7 @@ Notes:
 - Item 17: macOS is partial because the trials do not exercise the project Makefile.
 - Items 2, 3, 4 and 19: Linux x86-64 verified on 2026-12-08 with the compiler built from branch pqc-ct-buf-eq (con_time, entropy and inline_fn suites pass). The ESP32-S3 and STM32 outputs, runtime included, assemble with each board's assembler.
 - Items 2 and 3 are merged in PR #109. Item 4 is merged in PR #110.
-- Item 19 is in branch pqc-ct-buf-eq (commits 115dd9c338 and 1f48b52ef7), awaiting merge. The second commit publishes the Mac, linux_x86_64, ESP32-S3 and STM32 compilers that contain it.
+- Items 9 and 19 are merged in PR #113, with the Mac, ESP32-S3 and STM32 compilers that contain them. The rebuilt Linux x86-64 compiler is one commit behind on branch pqc-byte-order.
 - "Boards run" means executed in QEMU or on hardware. That is not yet possible from the Mac used. The CI emulator run after merge will be the first.
 - The published compilers for macOS and both boards are merged (PR #108); the Linux x86-64 compiler follows in a separate PR.
 
@@ -188,7 +188,7 @@ These give large speed and memory gains, mostly on the board.
 
 ### 9. Byte-order loads and stores
 
-**Status:** Done, in PR (branch pqc-byte-order); awaiting merge.
+**Status:** Done — merged in Silica main (PR #113). The Linux x86-64 compiler is one commit behind on branch pqc-byte-order, awaiting a second merge.
 
 **Why:** Hashes read and write their message words as big-endian (SHA-2) or little-endian (Keccak) 32- and 64-bit words. ML-KEM and ML-DSA pack and unpack coefficients to and from bytes all the time.
 
@@ -200,7 +200,7 @@ These give large speed and memory gains, mostly on the board.
 
 ### 10. Buffer views
 
-**Status:** From the spec. Missing.
+**Status:** Planned, next after items 11 and 18 (moved up 2026-12-09): the bulk built-ins take whole buffers only, so views are how a sub-range is named.
 
 **Why:** ML-DSA works one polynomial at a time inside larger key and signature buffers. Hash functions absorb parts of larger messages.
 
@@ -210,13 +210,15 @@ These give large speed and memory gains, mostly on the board.
 
 ### 11. Bulk copy and fill
 
-**Status:** From the spec. Missing.
+**Status:** Implemented on Silica branch pqc-bulk-buffer (commits d5bf04f80d code, 4b5acb36b8 trials); verified on macOS only so far (Linux x86-64 and board builds in progress); spec being written; not yet in a PR.
 
 **Why:** Copying keys and seeds, absorbing blocks into a hash state, and wiping secrets.
 
-**Today:** A recursive function that copies one element per call.
+**Before:** A recursive function that copies one element per call.
 
 **Asked for:** `buf_copy(dst, dst_off, src, src_off, n)` and `buf_fill(b, off, n, value)`, emitted as tight loops with one bounds check per call.
+
+**Silica (2026-12-09):** `copy_buf(dst, src)` and `fill_buf(b, value)`. The offset-and-count forms asked for (`buf_copy(dst, dst_off, src, src_off, n)`, `buf_fill(b, off, n, value)`) were NOT adopted: Lee chose whole buffers only, for safety. An offset or count that is in range but wrong gives a silently partial copy or fill, so sub-ranges are to come from buffer views (item 10). There is no region argument, as with `read_buf` / `write_buf`. `dst` and `src` may be in different regions and spaces; the sequence declares `mem(Space)` for each buffer's space, and a missing one is E3002. The lengths must be equal: two different literal lengths are E2313, and lengths that differ only at run time end the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The length is checked once per call. Both buffers have exactly the same element type, one of `uint8` to `uint64` or `int8` to `int64`; otherwise E2003. The value of `fill_buf` has exactly the buffer's element type, so nothing is truncated silently. A non-buffer argument is E2010 and a wrong argument count is E2005. The same buffer as `dst` and `src` is allowed (`copy_buf` then changes nothing), and a zero-length buffer is valid and does nothing. The running time depends only on the length. `fill_buf(b, 0)` is an ordinary write that an optimiser may remove if the buffer is not read again; `zeroize` is the call for wiping secrets. The calls may not be used inside a `con_time_fn` (E4056). It is in Silica branch pqc-bulk-buffer.
 
 ### 12. Bounds-check hoisting
 
@@ -256,17 +258,19 @@ These give large speed and memory gains, mostly on the board.
 
 ### 18. Buffer XOR
 
-**Status:** Planned (part of item 11).
+**Status:** Implemented on Silica branch pqc-bulk-buffer (commits d5bf04f80d code, 4b5acb36b8 trials); verified on macOS only so far (Linux x86-64 and board builds in progress); spec being written; not yet in a PR.
 
 **Why:** Block XOR is on hot paths. Keccak absorb XORs each 136- or 168-byte block into the 200-byte state, so it is in SHAKE and through it ML-KEM and ML-DSA. AES-256 CTR and GCM use it for the keystream and AddRoundKey. GHASH accumulates with it. XMSS bitmasks need thousands per signature. HMAC and HKDF use it for pads.
 
-**Today:** A recursive function with one bounds-checked `read_buf` / `write_buf` per element.
+**Before:** A recursive function with one bounds-checked `read_buf` / `write_buf` per element.
 
 **Asked for:** An element-wise XOR builtin over buffers of any unsigned element type, so Keccak and AES can work on `uint64` or `uint32` words, not bytes. One bounds check per call, emitted as a tight loop. Name and signature to be decided, for example `buf_xor(region, dst, src, n)`.
 
+**Silica (2026-12-09):** `xor_buf(dst, src)` sets `dst[i]` to `dst[i] bxor src[i]`. The form asked for, `buf_xor(region, dst, src, n)` with a count, was NOT adopted: Lee chose whole buffers only, for safety, because a count that is in range but wrong gives a silently partial XOR; sub-ranges are to come from buffer views (item 10). There is no region argument, as with `read_buf` / `write_buf`. `dst` and `src` may be in different regions and spaces; the sequence declares `mem(Space)` for each buffer's space, and a missing one is E3002. The lengths must be equal: two different literal lengths are E2313, and lengths that differ only at run time end the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The length is checked once per call. Both buffers have exactly the same element type, `uint8`, `uint16`, `uint32` or `uint64` only (the rule of `bxor`), so Keccak and AES can work on words; otherwise E2003. A non-buffer argument is E2010 and a wrong argument count is E2005. The same buffer as `dst` and `src` is allowed (`xor_buf` then clears it), and a zero-length buffer is valid and does nothing. The running time depends only on the length. The calls may not be used inside a `con_time_fn` (E4056). It is in Silica branch pqc-bulk-buffer.
+
 ### 19. Constant-time buffer equality
 
-**Status:** Done, in PR (branch pqc-ct-buf-eq); awaiting merge.
+**Status:** Done — merged in Silica main (PR #113). The Linux x86-64 compiler is one commit behind on branch pqc-byte-order, awaiting a second merge.
 
 **Why:** ML-KEM decapsulation compares the re-encrypted ciphertext with the received one, and must do so in constant time. MAC and tag checks need the same.
 

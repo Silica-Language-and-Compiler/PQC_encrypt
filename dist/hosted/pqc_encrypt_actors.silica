@@ -25,10 +25,10 @@
 // private to this module, so a program reaches the extension through its actors and cannot call the
 // buffer functions directly. A function of source module M named F is M_F here.
 //
-// Actors: :pqc_cipher, :pqc_hasher, :pqc_key_deriver.
-// Merged, dependencies first: pqc_aes256_gcm, pqc_strings, pqc_cipher, pqc_sha512, pqc_hasher, pqc_hmac, pqc_hkdf, pqc_key_deriver.
+// Actors: :pqc_cipher, :pqc_hasher, :pqc_kem, :pqc_key_deriver.
+// Merged, dependencies first: pqc_aes256_gcm, pqc_strings, pqc_cipher, pqc_sha512, pqc_hasher, pqc_keccak, pqc_mlkem1024, pqc_kem, pqc_hmac, pqc_hkdf, pqc_key_deriver.
 
-export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_key_deriver_serve/2;
+export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_kem_serve/2, pqc_key_deriver_serve/2;
 
 // ====================================================================================================
 // From lib/cipher/pqc_aes256_gcm.silica
@@ -889,8 +889,9 @@ fn pqc_aes256_gcm_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), 
 // from a string, and text_of_X gives a buffer of kind X back as a string. There is one of each per kind of
 // buffer, because Silica matches a buffer's size by name and, across modules, a region's lifetime by name:
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
-//           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)
+//           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
+//           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
@@ -1079,6 +1080,66 @@ fn pqc_strings_set_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i
     end
 }
 
+// Fills b with the 1568 bytes of text that start at byte `from`.
+fn pqc_strings_load_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), text: string, from: int64) -> atom {
+    pqc_strings_fill_ek1568(r, b, text, from, 0)
+}
+
+fn pqc_strings_fill_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), text: string, from: int64, i: int64) -> atom {
+    case i >= 1568 of {
+        true -> :pqc_done;
+        false -> pqc_strings_fill_ek1568(r, b, text, from, i + pqc_strings_set_ek1568(r, b, i, text, from + i))
+    }
+}
+
+fn pqc_strings_set_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 1568 bytes of text that start at byte `from`.
+fn pqc_strings_load_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), text: string, from: int64) -> atom {
+    pqc_strings_fill_ct1568(r, b, text, from, 0)
+}
+
+fn pqc_strings_fill_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), text: string, from: int64, i: int64) -> atom {
+    case i >= 1568 of {
+        true -> :pqc_done;
+        false -> pqc_strings_fill_ct1568(r, b, text, from, i + pqc_strings_set_ct1568(r, b, i, text, from + i))
+    }
+}
+
+fn pqc_strings_set_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 3168 bytes of text that start at byte `from`.
+fn pqc_strings_load_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: string, from: int64) -> atom {
+    pqc_strings_fill_dk3168(r, b, text, from, 0)
+}
+
+fn pqc_strings_fill_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: string, from: int64, i: int64) -> atom {
+    case i >= 3168 of {
+        true -> :pqc_done;
+        false -> pqc_strings_fill_dk3168(r, b, text, from, i + pqc_strings_set_dk3168(r, b, i, text, from + i))
+    }
+}
+
+fn pqc_strings_set_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
 // The out_n bytes of b as a string.
 fn pqc_strings_text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
     sequence proc[mem(normal), transport]
@@ -1227,6 +1288,110 @@ fn pqc_strings_gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)
 }
 
 fn pqc_strings_before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 1568 bytes of b as a string.
+fn pqc_strings_text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_ek1568(r, b, 1568 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> pqc_strings_gather_ek1568(r, b, i - 1, pqc_strings_before_ek1568(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 1568 bytes of b as a string.
+fn pqc_strings_text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_ct1568(r, b, 1568 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> pqc_strings_gather_ct1568(r, b, i - 1, pqc_strings_before_ct1568(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 3168 bytes of b as a string.
+fn pqc_strings_text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_dk3168(r, b, 3168 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> pqc_strings_gather_dk3168(r, b, i - 1, pqc_strings_before_dk3168(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 32 bytes of b as a string.
+fn pqc_strings_text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_ss32(r, b, 32 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> pqc_strings_gather_ss32(r, b, i - 1, pqc_strings_before_ss32(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
@@ -2091,6 +2256,2625 @@ fn pqc_hasher_sha512_of(message: string) -> { answer: atom, data: string } {
 }
 
 // ====================================================================================================
+// From lib/hash/pqc_keccak.silica
+// ====================================================================================================
+
+// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, as FIPS 202 defines them.
+//
+// GENERATED by tools/gen_keccak.py. Do not edit by hand: change the generator and run it again.
+//
+// Use
+//   One call:  pqc_keccak_sha3_256(rm, msg_n, msg, off, len, ro, out32)    pqc_keccak_sha3_512(rm, msg_n, msg, off, len, ro, out64)
+//              pqc_keccak_shake128(rm, msg_n, msg, off, len, ro, out_n, out)    pqc_keccak_shake256(... the same ...)
+//   Streaming: init_sha3_256 / init_sha3_512 / init_shake128 / init_shake256 (rc, cx), then
+//              pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568 / update_3168,
+//              without msg_n, for a message buffer of exactly that many bytes), then
+//              - for SHA3: pqc_keccak_final_sha3_256(rc, cx, ro, out32) or pqc_keccak_final_sha3_512(rc, cx, ro, out64);
+//              - for SHAKE: pqc_keccak_finish_shake(rc, cx) once, then pqc_keccak_squeeze(rc, cx, ro, out_n, out, off, len) any
+//                number of times (each call continues the output stream), then pqc_keccak_clear(rc, cx).
+//
+// The context cx is a buf(LC, normal, uint64, 32) that the caller allocates. A message buffer's size must be
+// bound to a variable named msg_n, and a variable-size output buffer's to out_n (Silica matches buffer
+// sizes by name). The message, the context and the output must each be in a region of their own.
+//
+// Context layout (uint64 words)
+//   0..24   the state lanes, lane (x, y) at word x + 5y
+//   25      rate in bytes (168 SHAKE128, 136 SHAKE256 and SHA3-256, 72 SHA3-512)
+//   26      byte position within the rate, while absorbing and while squeezing
+//   27..31  unused
+//
+// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
+// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
+// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
+// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
+
+fn pqc_keccak_init(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rate: uint64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- pqc_keccak_clear(rc, cx);
+        _: atom <- write_buf(cx, 25, rate)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Writes 0 to every word of cx.
+fn pqc_keccak_clear(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    pqc_keccak_zero_words(rc, cx, 0)
+}
+
+fn pqc_keccak_zero_words(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_keccak_zero_words(rc, cx, i + pqc_keccak_zero_word(rc, cx, i))
+    }
+}
+
+fn pqc_keccak_zero_word(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, i, 0)
+    produces
+        pure 1
+    end
+}
+
+// XORs byte b into the state at byte position p (lanes are little-endian).
+fn pqc_keccak_xor_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), p: int64, b: uint64) -> atom {
+    sequence proc[mem(normal)]
+        w: uint64 <- read_buf(cx, p / 8);
+        _: atom <- write_buf(cx, p / 8, w bxor (b shl (8 * (p % 8))))
+    produces
+        pure :pqc_done
+    end
+}
+
+// Absorbs len bytes of msg, starting at off.
+fn pqc_keccak_update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64) -> atom {
+    pqc_keccak_absorb(rc, cx, rm, msg_n, msg, off, off + len)
+}
+
+fn pqc_keccak_absorb(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_keccak_absorb(rc, cx, rm, msg_n, msg, i + pqc_keccak_take(rc, cx, rm, msg_n, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
+    }
+}
+
+// The rate in bytes when a whole rate block can be absorbed at once: the position is at the start of a block
+// and at least that many bytes are left. Otherwise 0.
+fn pqc_keccak_whole_block_bytes(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), left: int64) -> int64 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos: uint64 <- read_buf(cx, 26)
+    produces
+        pure case pos == 0 and left >= to_int64(rate) of {
+            true -> to_int64(rate);
+            false -> 0
+        }
+    end
+}
+
+// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
+fn pqc_keccak_take(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, whole: int64) -> int64 {
+    case whole of {
+        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte(rm, msg_n, msg, i));
+        n: int64 -> pqc_keccak_whole_block(rc, cx, rm, msg_n, msg, i, n)
+    }
+}
+
+// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
+fn pqc_keccak_whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, rate: int64) -> int64 {
+    sequence
+        _: atom <- pqc_keccak_xor_lanes(rc, cx, rm, msg_n, msg, i, 0, rate / 8);
+        _: atom <- pqc_keccak_permute(rc, cx)
+    produces
+        pure rate
+    end
+}
+
+fn pqc_keccak_xor_lanes(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, k: int64, lanes: int64) -> atom {
+    case k >= lanes of {
+        true -> :pqc_done;
+        false -> pqc_keccak_xor_lanes(rc, cx, rm, msg_n, msg, i, k + pqc_keccak_xor_lane(rc, cx, rm, msg_n, msg, i, k), lanes)
+    }
+}
+
+fn pqc_keccak_xor_lane(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, k: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+    produces
+        pure 1
+    end
+}
+
+fn pqc_keccak_read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(msg, i)
+    produces
+        pure to_uint64(b)
+    end
+}
+
+// Absorbs one byte, and permutes when a full rate block has been absorbed. Returns 1.
+fn pqc_keccak_put_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), b: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos: uint64 <- read_buf(cx, 26);
+        _: atom <- pqc_keccak_xor_byte(rc, cx, to_int64(pos), b);
+        _: atom <- write_buf(cx, 26, pos + 1);
+        _: atom <- pqc_keccak_permute_if_full(rc, cx, pos + 1 == rate)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_keccak_permute_if_full(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), full: boolean) -> atom {
+    case full of {
+        true -> pqc_keccak_permute_and_restart(rc, cx);
+        false -> :pqc_done
+    }
+}
+
+fn pqc_keccak_permute_and_restart(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- pqc_keccak_permute(rc, cx);
+        _: atom <- write_buf(cx, 26, 0)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Ends absorbing: adds the domain separation bits ds and the pad10*1 padding, permutes, and starts
+// squeezing at byte 0. ds is 6 for SHA3 and 31 (0x1F) for SHAKE.
+fn pqc_keccak_finish(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ds: uint64) -> atom {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos: uint64 <- read_buf(cx, 26);
+        _: atom <- pqc_keccak_xor_byte(rc, cx, to_int64(pos), ds);
+        _: atom <- pqc_keccak_xor_byte(rc, cx, to_int64(rate) - 1, 128);
+        _: atom <- pqc_keccak_permute_and_restart(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Ends absorbing for SHAKE128 or SHAKE256.
+fn pqc_keccak_finish_shake(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    pqc_keccak_finish(rc, cx, 31)
+}
+
+// Returns the next output byte, permuting first when the rate block is used up.
+fn pqc_keccak_take_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> uint8 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos0: uint64 <- read_buf(cx, 26);
+        _: atom <- pqc_keccak_permute_if_full(rc, cx, pos0 == rate);
+        pos: uint64 <- read_buf(cx, 26);
+        p: int64 <- to_int64(pos);
+        w: uint64 <- read_buf(cx, p / 8);
+        _: atom <- write_buf(cx, 26, pos + 1)
+    produces
+        pure to_uint8(to_int64((w shr (8 * (p % 8))) band 255))
+    end
+}
+
+// Squeezes len bytes into out, starting at off. Each call continues where the last one ended.
+fn pqc_keccak_squeeze(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), off: int64, len: int64) -> atom {
+    pqc_keccak_squeeze_range(rc, cx, ro, out_n, out, off, off + len)
+}
+
+fn pqc_keccak_squeeze_range(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_keccak_squeeze_range(rc, cx, ro, out_n, out, i + pqc_keccak_give(rc, cx, ro, out_n, out, i, stop - i), stop)
+    }
+}
+
+// Writes the next output and returns how many bytes: a whole lane of 8 when the position is at the start of a
+// lane and 8 bytes are wanted, otherwise one byte. Permutes first when the rate block is used up.
+fn pqc_keccak_give(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, left: int64) -> int64 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos0: uint64 <- read_buf(cx, 26);
+        _: atom <- pqc_keccak_permute_if_full(rc, cx, pos0 == rate);
+        pos: uint64 <- read_buf(cx, 26);
+        p: int64 <- to_int64(pos)
+    produces
+        pure case p % 8 == 0 and left >= 8 of {
+            true -> pqc_keccak_give_lane(rc, cx, ro, out_n, out, i, p);
+            false -> pqc_keccak_put_out(ro, out_n, out, i, pqc_keccak_take_byte(rc, cx))
+        }
+    end
+}
+
+fn pqc_keccak_give_lane(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, p: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_le64(out, i, read_buf(cx, p / 8));
+        _: atom <- write_buf(cx, 26, to_uint64(p + 8))
+    produces
+        pure 8
+    end
+}
+
+fn pqc_keccak_put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, b: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(out, i, b)
+    produces
+        pure 1
+    end
+}
+
+// One round of Keccak-f[1600] on lanes 0..24 of cx, with round constant rcon.
+fn pqc_keccak_round(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rcon: uint64) -> atom {
+    sequence proc[mem(normal)]
+        a00: uint64 <- read_buf(cx, 0);
+        a10: uint64 <- read_buf(cx, 1);
+        a20: uint64 <- read_buf(cx, 2);
+        a30: uint64 <- read_buf(cx, 3);
+        a40: uint64 <- read_buf(cx, 4);
+        a01: uint64 <- read_buf(cx, 5);
+        a11: uint64 <- read_buf(cx, 6);
+        a21: uint64 <- read_buf(cx, 7);
+        a31: uint64 <- read_buf(cx, 8);
+        a41: uint64 <- read_buf(cx, 9);
+        a02: uint64 <- read_buf(cx, 10);
+        a12: uint64 <- read_buf(cx, 11);
+        a22: uint64 <- read_buf(cx, 12);
+        a32: uint64 <- read_buf(cx, 13);
+        a42: uint64 <- read_buf(cx, 14);
+        a03: uint64 <- read_buf(cx, 15);
+        a13: uint64 <- read_buf(cx, 16);
+        a23: uint64 <- read_buf(cx, 17);
+        a33: uint64 <- read_buf(cx, 18);
+        a43: uint64 <- read_buf(cx, 19);
+        a04: uint64 <- read_buf(cx, 20);
+        a14: uint64 <- read_buf(cx, 21);
+        a24: uint64 <- read_buf(cx, 22);
+        a34: uint64 <- read_buf(cx, 23);
+        a44: uint64 <- read_buf(cx, 24);
+        c0: uint64 <- (((a00 bxor a01) bxor a02) bxor a03) bxor a04;
+        c1: uint64 <- (((a10 bxor a11) bxor a12) bxor a13) bxor a14;
+        c2: uint64 <- (((a20 bxor a21) bxor a22) bxor a23) bxor a24;
+        c3: uint64 <- (((a30 bxor a31) bxor a32) bxor a33) bxor a34;
+        c4: uint64 <- (((a40 bxor a41) bxor a42) bxor a43) bxor a44;
+        d0: uint64 <- c4 bxor (c1 rotl 1);
+        d1: uint64 <- c0 bxor (c2 rotl 1);
+        d2: uint64 <- c1 bxor (c3 rotl 1);
+        d3: uint64 <- c2 bxor (c4 rotl 1);
+        d4: uint64 <- c3 bxor (c0 rotl 1);
+        b00: uint64 <- a00 bxor d0;
+        b02: uint64 <- (a10 bxor d1) rotl 1;
+        b04: uint64 <- (a20 bxor d2) rotl 62;
+        b01: uint64 <- (a30 bxor d3) rotl 28;
+        b03: uint64 <- (a40 bxor d4) rotl 27;
+        b13: uint64 <- (a01 bxor d0) rotl 36;
+        b10: uint64 <- (a11 bxor d1) rotl 44;
+        b12: uint64 <- (a21 bxor d2) rotl 6;
+        b14: uint64 <- (a31 bxor d3) rotl 55;
+        b11: uint64 <- (a41 bxor d4) rotl 20;
+        b21: uint64 <- (a02 bxor d0) rotl 3;
+        b23: uint64 <- (a12 bxor d1) rotl 10;
+        b20: uint64 <- (a22 bxor d2) rotl 43;
+        b22: uint64 <- (a32 bxor d3) rotl 25;
+        b24: uint64 <- (a42 bxor d4) rotl 39;
+        b34: uint64 <- (a03 bxor d0) rotl 41;
+        b31: uint64 <- (a13 bxor d1) rotl 45;
+        b33: uint64 <- (a23 bxor d2) rotl 15;
+        b30: uint64 <- (a33 bxor d3) rotl 21;
+        b32: uint64 <- (a43 bxor d4) rotl 8;
+        b42: uint64 <- (a04 bxor d0) rotl 18;
+        b44: uint64 <- (a14 bxor d1) rotl 2;
+        b41: uint64 <- (a24 bxor d2) rotl 61;
+        b43: uint64 <- (a34 bxor d3) rotl 56;
+        b40: uint64 <- (a44 bxor d4) rotl 14;
+        _: atom <- write_buf(cx, 0, (b00 bxor ((bnot b10) band b20)) bxor rcon);
+        _: atom <- write_buf(cx, 1, b10 bxor ((bnot b20) band b30));
+        _: atom <- write_buf(cx, 2, b20 bxor ((bnot b30) band b40));
+        _: atom <- write_buf(cx, 3, b30 bxor ((bnot b40) band b00));
+        _: atom <- write_buf(cx, 4, b40 bxor ((bnot b00) band b10));
+        _: atom <- write_buf(cx, 5, b01 bxor ((bnot b11) band b21));
+        _: atom <- write_buf(cx, 6, b11 bxor ((bnot b21) band b31));
+        _: atom <- write_buf(cx, 7, b21 bxor ((bnot b31) band b41));
+        _: atom <- write_buf(cx, 8, b31 bxor ((bnot b41) band b01));
+        _: atom <- write_buf(cx, 9, b41 bxor ((bnot b01) band b11));
+        _: atom <- write_buf(cx, 10, b02 bxor ((bnot b12) band b22));
+        _: atom <- write_buf(cx, 11, b12 bxor ((bnot b22) band b32));
+        _: atom <- write_buf(cx, 12, b22 bxor ((bnot b32) band b42));
+        _: atom <- write_buf(cx, 13, b32 bxor ((bnot b42) band b02));
+        _: atom <- write_buf(cx, 14, b42 bxor ((bnot b02) band b12));
+        _: atom <- write_buf(cx, 15, b03 bxor ((bnot b13) band b23));
+        _: atom <- write_buf(cx, 16, b13 bxor ((bnot b23) band b33));
+        _: atom <- write_buf(cx, 17, b23 bxor ((bnot b33) band b43));
+        _: atom <- write_buf(cx, 18, b33 bxor ((bnot b43) band b03));
+        _: atom <- write_buf(cx, 19, b43 bxor ((bnot b03) band b13));
+        _: atom <- write_buf(cx, 20, b04 bxor ((bnot b14) band b24));
+        _: atom <- write_buf(cx, 21, b14 bxor ((bnot b24) band b34));
+        _: atom <- write_buf(cx, 22, b24 bxor ((bnot b34) band b44));
+        _: atom <- write_buf(cx, 23, b34 bxor ((bnot b44) band b04));
+        _: atom <- write_buf(cx, 24, b44 bxor ((bnot b04) band b14))
+    produces
+        pure :pqc_done
+    end
+}
+
+// Keccak-f[1600]: the 24 rounds.
+fn pqc_keccak_permute(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    sequence
+        _: atom <- pqc_keccak_round(rc, cx, 0x0000000000000001);
+        _: atom <- pqc_keccak_round(rc, cx, 0x0000000000008082);
+        _: atom <- pqc_keccak_round(rc, cx, 0x800000000000808a);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000080008000);
+        _: atom <- pqc_keccak_round(rc, cx, 0x000000000000808b);
+        _: atom <- pqc_keccak_round(rc, cx, 0x0000000080000001);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000080008081);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000000008009);
+        _: atom <- pqc_keccak_round(rc, cx, 0x000000000000008a);
+        _: atom <- pqc_keccak_round(rc, cx, 0x0000000000000088);
+        _: atom <- pqc_keccak_round(rc, cx, 0x0000000080008009);
+        _: atom <- pqc_keccak_round(rc, cx, 0x000000008000000a);
+        _: atom <- pqc_keccak_round(rc, cx, 0x000000008000808b);
+        _: atom <- pqc_keccak_round(rc, cx, 0x800000000000008b);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000000008089);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000000008003);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000000008002);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000000000080);
+        _: atom <- pqc_keccak_round(rc, cx, 0x000000000000800a);
+        _: atom <- pqc_keccak_round(rc, cx, 0x800000008000000a);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000080008081);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000000008080);
+        _: atom <- pqc_keccak_round(rc, cx, 0x0000000080000001);
+        _: atom <- pqc_keccak_round(rc, cx, 0x8000000080008008)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Absorbs len bytes of msg, a buffer of exactly 1568 bytes, starting at off.
+fn pqc_keccak_update_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), off: int64, len: int64) -> atom {
+    pqc_keccak_absorb_1568(rc, cx, rm, msg, off, off + len)
+}
+
+fn pqc_keccak_absorb_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_keccak_absorb_1568(rc, cx, rm, msg, i + pqc_keccak_take_1568(rc, cx, rm, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
+    }
+}
+
+// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
+fn pqc_keccak_take_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, whole: int64) -> int64 {
+    case whole of {
+        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte_1568(rm, msg, i));
+        n: int64 -> pqc_keccak_whole_block_1568(rc, cx, rm, msg, i, n)
+    }
+}
+
+// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
+fn pqc_keccak_whole_block_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, rate: int64) -> int64 {
+    sequence
+        _: atom <- pqc_keccak_xor_lanes_1568(rc, cx, rm, msg, i, 0, rate / 8);
+        _: atom <- pqc_keccak_permute(rc, cx)
+    produces
+        pure rate
+    end
+}
+
+fn pqc_keccak_xor_lanes_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, k: int64, lanes: int64) -> atom {
+    case k >= lanes of {
+        true -> :pqc_done;
+        false -> pqc_keccak_xor_lanes_1568(rc, cx, rm, msg, i, k + pqc_keccak_xor_lane_1568(rc, cx, rm, msg, i, k), lanes)
+    }
+}
+
+fn pqc_keccak_xor_lane_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, k: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+    produces
+        pure 1
+    end
+}
+
+fn pqc_keccak_read_byte_1568(rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(msg, i)
+    produces
+        pure to_uint64(b)
+    end
+}
+
+// Absorbs len bytes of msg, a buffer of exactly 3168 bytes, starting at off.
+fn pqc_keccak_update_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), off: int64, len: int64) -> atom {
+    pqc_keccak_absorb_3168(rc, cx, rm, msg, off, off + len)
+}
+
+fn pqc_keccak_absorb_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_keccak_absorb_3168(rc, cx, rm, msg, i + pqc_keccak_take_3168(rc, cx, rm, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
+    }
+}
+
+// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
+fn pqc_keccak_take_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, whole: int64) -> int64 {
+    case whole of {
+        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte_3168(rm, msg, i));
+        n: int64 -> pqc_keccak_whole_block_3168(rc, cx, rm, msg, i, n)
+    }
+}
+
+// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
+fn pqc_keccak_whole_block_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, rate: int64) -> int64 {
+    sequence
+        _: atom <- pqc_keccak_xor_lanes_3168(rc, cx, rm, msg, i, 0, rate / 8);
+        _: atom <- pqc_keccak_permute(rc, cx)
+    produces
+        pure rate
+    end
+}
+
+fn pqc_keccak_xor_lanes_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, k: int64, lanes: int64) -> atom {
+    case k >= lanes of {
+        true -> :pqc_done;
+        false -> pqc_keccak_xor_lanes_3168(rc, cx, rm, msg, i, k + pqc_keccak_xor_lane_3168(rc, cx, rm, msg, i, k), lanes)
+    }
+}
+
+fn pqc_keccak_xor_lane_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, k: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+    produces
+        pure 1
+    end
+}
+
+fn pqc_keccak_read_byte_3168(rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(msg, i)
+    produces
+        pure to_uint64(b)
+    end
+}
+
+// Writes the first 32 bytes of output to out (a buf of 32 bytes): 4 little-endian lanes. It is called
+// once, right after finish, when the output starts at lane 0.
+fn pqc_keccak_squeeze_32(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_le64(out, 0, read_buf(cx, 0));
+        _: atom <- write_buf_le64(out, 8, read_buf(cx, 1));
+        _: atom <- write_buf_le64(out, 16, read_buf(cx, 2));
+        _: atom <- write_buf_le64(out, 24, read_buf(cx, 3))
+    produces
+        pure :pqc_done
+    end
+}
+
+// Writes the first 64 bytes of output to out (a buf of 64 bytes): 8 little-endian lanes. It is called
+// once, right after finish, when the output starts at lane 0.
+fn pqc_keccak_squeeze_64(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_le64(out, 0, read_buf(cx, 0));
+        _: atom <- write_buf_le64(out, 8, read_buf(cx, 1));
+        _: atom <- write_buf_le64(out, 16, read_buf(cx, 2));
+        _: atom <- write_buf_le64(out, 24, read_buf(cx, 3));
+        _: atom <- write_buf_le64(out, 32, read_buf(cx, 4));
+        _: atom <- write_buf_le64(out, 40, read_buf(cx, 5));
+        _: atom <- write_buf_le64(out, 48, read_buf(cx, 6));
+        _: atom <- write_buf_le64(out, 56, read_buf(cx, 7))
+    produces
+        pure :pqc_done
+    end
+}
+
+// Starts a SHA3-256 computation in cx.
+fn pqc_keccak_init_sha3_256(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    pqc_keccak_init(rc, cx, 136)
+}
+
+// Finishes a SHA3-256 computation and writes the 32-byte digest to out. The context is cleared.
+fn pqc_keccak_final_sha3_256(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
+    sequence
+        _: atom <- pqc_keccak_finish(rc, cx, 6);
+        _: atom <- pqc_keccak_squeeze_32(rc, cx, ro, out);
+        _: atom <- pqc_keccak_clear(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// SHA3-256 of len bytes of msg starting at off, in one call.
+fn pqc_keccak_sha3_256(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64, ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- pqc_keccak_init(rc, cx, 136);
+        _: atom <- pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len);
+        _: atom <- pqc_keccak_final_sha3_256(rc, cx, ro, out)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Starts a SHA3-512 computation in cx.
+fn pqc_keccak_init_sha3_512(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    pqc_keccak_init(rc, cx, 72)
+}
+
+// Finishes a SHA3-512 computation and writes the 64-byte digest to out. The context is cleared.
+fn pqc_keccak_final_sha3_512(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
+    sequence
+        _: atom <- pqc_keccak_finish(rc, cx, 6);
+        _: atom <- pqc_keccak_squeeze_64(rc, cx, ro, out);
+        _: atom <- pqc_keccak_clear(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// SHA3-512 of len bytes of msg starting at off, in one call.
+fn pqc_keccak_sha3_512(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64, ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- pqc_keccak_init(rc, cx, 72);
+        _: atom <- pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len);
+        _: atom <- pqc_keccak_final_sha3_512(rc, cx, ro, out)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Starts a SHAKE128 computation in cx.
+fn pqc_keccak_init_shake128(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    pqc_keccak_init(rc, cx, 168)
+}
+
+// SHAKE128 of len bytes of msg starting at off, in one call: fills all of out (out_n bytes).
+fn pqc_keccak_shake128(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- pqc_keccak_init(rc, cx, 168);
+        _: atom <- pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len);
+        _: atom <- pqc_keccak_finish_shake(rc, cx);
+        _: atom <- pqc_keccak_squeeze(rc, cx, ro, out_n, out, 0, out_n);
+        _: atom <- pqc_keccak_clear(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Starts a SHAKE256 computation in cx.
+fn pqc_keccak_init_shake256(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom {
+    pqc_keccak_init(rc, cx, 136)
+}
+
+// SHAKE256 of len bytes of msg starting at off, in one call: fills all of out (out_n bytes).
+fn pqc_keccak_shake256(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- pqc_keccak_init(rc, cx, 136);
+        _: atom <- pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len);
+        _: atom <- pqc_keccak_finish_shake(rc, cx);
+        _: atom <- pqc_keccak_squeeze(rc, cx, ro, out_n, out, 0, out_n);
+        _: atom <- pqc_keccak_clear(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// ====================================================================================================
+// From lib/kem/pqc_mlkem1024.silica
+// ====================================================================================================
+
+// pqc_mlkem1024: ML-KEM-1024, the module-lattice key-encapsulation mechanism of FIPS 203, at the parameter set
+// CNSA 2.0 names (k = 4, eta1 = eta2 = 2, du = 11, dv = 5).
+//
+// GENERATED by tools/gen_mlkem1024.py. Do not edit by hand: change the generator and run it again.
+//
+// Use
+//   pqc_mlkem1024_keygen(re, ek, rk, dk)                       a new key pair, from the system's random source
+//   pqc_mlkem1024_encaps(re, ek, rx, ct, rs, ss)               a shared secret and its ciphertext, for the holder of dk
+//   pqc_mlkem1024_decaps(rk, dk, rx, ct, rs, ss)               the shared secret, from the ciphertext
+//
+//   ek   the encapsulation key (public): a buf of 1568 bytes       dk   the decapsulation key (secret): 3168 bytes
+//   ct   the ciphertext: 1568 bytes                                 ss   the shared secret: 32 bytes
+//
+// encaps first checks ek as FIPS 203 section 7.2 requires (every coefficient below q) and answers
+// :pqc_mlkem_bad_encapsulation_key, writing nothing, for a key that fails. decaps first checks dk as section 7.3
+// requires (the hash of the encapsulation key it holds) and answers :pqc_mlkem_bad_decapsulation_key for one that
+// fails. A ciphertext that is not the one encaps made is not an error: decaps then gives a shared secret that
+// no one else can compute (implicit rejection), in the same time as for a valid one.
+//
+// keygen_from_seed and encaps_from_seed take the random bytes as an argument (FIPS 203's KeyGen_internal and
+// Encaps_internal). They exist for known-answer tests: FIPS 203 does not allow them to be offered to programs.
+//
+// Each buffer is in a region of its own. Across modules, lifetimes are matched by name: LE the encapsulation
+// key, LK the decapsulation key, LX the ciphertext, LS the shared secret, LD the seed.
+//
+// Constant time. Everything computed from a secret (s, e, y, the message, the shared secret) is done by
+// con_time_fn functions, which the compiler checks hold no branch: arithmetic mod q, the centered binomial
+// samples, compression, and the choice between the two secrets in decaps. There is no division: reduction and
+// compression multiply by a constant and shift. The ciphertexts are compared with con_time_buf_eq. The
+// branches that remain are on positions and lengths, and on the public matrix A, whose rejection sampling
+// FIPS 203 defines on public bytes.
+//
+// Memory. An operation allocates one working buffer of 3328 16-bit words (6.5 KB) and 256 bytes of scratch,
+// plus what SHA-3 needs. decaps also holds two copies of a ciphertext and one of an encapsulation key (4.7 KB).
+// The matrix A is never held: each entry is sampled when it is needed and multiplied in.
+//
+// The working buffer w: polynomials of 256 coefficients, each coefficient in 0 .. q-1
+//   0 .. 1023      four polynomials: s (keygen), y (encaps), u (decaps)
+//   1024 .. 2047   four polynomials: e, then t (keygen); e1, then u (encaps)
+//   2048 .. 2303   one polynomial: the matrix entry or key polynomial being used
+//   2304 .. 2559   one polynomial: e2 (encaps), v (decaps)
+//   2560 .. 2815   one polynomial: the sum being built
+//   3072 .. 3199   the zetas       3200 .. 3327   the gammas
+// The scratch b
+//   0 .. 31 rho    32 .. 63 the seed of the noise (sigma or r)    64 .. 127 the output of G
+//   128 .. 159 the message    160 .. 191 a hash    192 .. 255 the input of G
+//
+// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
+// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
+// constant stack.
+
+// --- arithmetic mod q = 3329 ---------------------------------------------------------------------------------------
+
+// x - q when x >= q, for x < 2q.
+con_time_fn pqc_mlkem1024_csubq(x: uint64) -> uint64 {
+    x - (3329 band (bnot con_time_lt(x, 3329)))
+}
+
+con_time_fn pqc_mlkem1024_addq(a: uint64, c: uint64) -> uint64 {
+    pqc_mlkem1024_csubq(a + c)
+}
+
+con_time_fn pqc_mlkem1024_subq(a: uint64, c: uint64) -> uint64 {
+    pqc_mlkem1024_csubq((a + 3329) - c)
+}
+
+// a * c mod q, without a division: the quotient is estimated as (p * floor(2^36 / q)) >> 36, which is
+// the true quotient or one less, so one conditional subtraction finishes it.
+con_time_fn pqc_mlkem1024_mulq(a: uint64, c: uint64) -> uint64 {
+    p: uint64 <- a * c;
+    pqc_mlkem1024_csubq(p - (((p * 20642678) shr 36) * 3329))
+}
+
+// One coefficient of the centered binomial distribution with eta = 2, from four bits: (bit 0 + bit 1) minus
+// (bit 2 + bit 3), mod q.
+con_time_fn pqc_mlkem1024_cbd2(n: uint64) -> uint64 {
+    pqc_mlkem1024_subq((n band 1) + ((n shr 1) band 1), ((n shr 2) band 1) + ((n shr 3) band 1))
+}
+
+// Compress_1: round(2^1 x / q) mod 2^1, as a multiplication and a shift (checked for every x).
+con_time_fn pqc_mlkem1024_compress1(x: uint64) -> uint64 {
+    ((((x shl 2) + 3329) * 161271) shr 30) band 1
+}
+
+// Decompress_1: round(q y / 2^1).
+con_time_fn pqc_mlkem1024_decompress1(y: uint64) -> uint64 {
+    ((y * 3329) + 1) shr 1
+}
+
+// Compress_5: round(2^5 x / q) mod 2^5, as a multiplication and a shift (checked for every x).
+con_time_fn pqc_mlkem1024_compress5(x: uint64) -> uint64 {
+    ((((x shl 6) + 3329) * 161271) shr 30) band 31
+}
+
+// Decompress_5: round(q y / 2^5).
+con_time_fn pqc_mlkem1024_decompress5(y: uint64) -> uint64 {
+    ((y * 3329) + 16) shr 5
+}
+
+// Compress_11: round(2^11 x / q) mod 2^11, as a multiplication and a shift (checked for every x).
+con_time_fn pqc_mlkem1024_compress11(x: uint64) -> uint64 {
+    ((((x shl 12) + 3329) * 2580335) shr 34) band 2047
+}
+
+// Decompress_11: round(q y / 2^11).
+con_time_fn pqc_mlkem1024_decompress11(y: uint64) -> uint64 {
+    ((y * 3329) + 1024) shr 11
+}
+
+// --- the tables ------------------------------------------------------------------------------------------------------
+
+// Writes the 128 zetas, 17^BitRev7(i) mod q, the roots of unity the NTT uses.
+fn pqc_mlkem1024_fill_zetas(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, 3072, 1);
+        _: atom <- write_buf(w, 3073, 1729);
+        _: atom <- write_buf(w, 3074, 2580);
+        _: atom <- write_buf(w, 3075, 3289);
+        _: atom <- write_buf(w, 3076, 2642);
+        _: atom <- write_buf(w, 3077, 630);
+        _: atom <- write_buf(w, 3078, 1897);
+        _: atom <- write_buf(w, 3079, 848);
+        _: atom <- write_buf(w, 3080, 1062);
+        _: atom <- write_buf(w, 3081, 1919);
+        _: atom <- write_buf(w, 3082, 193);
+        _: atom <- write_buf(w, 3083, 797);
+        _: atom <- write_buf(w, 3084, 2786);
+        _: atom <- write_buf(w, 3085, 3260);
+        _: atom <- write_buf(w, 3086, 569);
+        _: atom <- write_buf(w, 3087, 1746);
+        _: atom <- write_buf(w, 3088, 296);
+        _: atom <- write_buf(w, 3089, 2447);
+        _: atom <- write_buf(w, 3090, 1339);
+        _: atom <- write_buf(w, 3091, 1476);
+        _: atom <- write_buf(w, 3092, 3046);
+        _: atom <- write_buf(w, 3093, 56);
+        _: atom <- write_buf(w, 3094, 2240);
+        _: atom <- write_buf(w, 3095, 1333);
+        _: atom <- write_buf(w, 3096, 1426);
+        _: atom <- write_buf(w, 3097, 2094);
+        _: atom <- write_buf(w, 3098, 535);
+        _: atom <- write_buf(w, 3099, 2882);
+        _: atom <- write_buf(w, 3100, 2393);
+        _: atom <- write_buf(w, 3101, 2879);
+        _: atom <- write_buf(w, 3102, 1974);
+        _: atom <- write_buf(w, 3103, 821);
+        _: atom <- write_buf(w, 3104, 289);
+        _: atom <- write_buf(w, 3105, 331);
+        _: atom <- write_buf(w, 3106, 3253);
+        _: atom <- write_buf(w, 3107, 1756);
+        _: atom <- write_buf(w, 3108, 1197);
+        _: atom <- write_buf(w, 3109, 2304);
+        _: atom <- write_buf(w, 3110, 2277);
+        _: atom <- write_buf(w, 3111, 2055);
+        _: atom <- write_buf(w, 3112, 650);
+        _: atom <- write_buf(w, 3113, 1977);
+        _: atom <- write_buf(w, 3114, 2513);
+        _: atom <- write_buf(w, 3115, 632);
+        _: atom <- write_buf(w, 3116, 2865);
+        _: atom <- write_buf(w, 3117, 33);
+        _: atom <- write_buf(w, 3118, 1320);
+        _: atom <- write_buf(w, 3119, 1915);
+        _: atom <- write_buf(w, 3120, 2319);
+        _: atom <- write_buf(w, 3121, 1435);
+        _: atom <- write_buf(w, 3122, 807);
+        _: atom <- write_buf(w, 3123, 452);
+        _: atom <- write_buf(w, 3124, 1438);
+        _: atom <- write_buf(w, 3125, 2868);
+        _: atom <- write_buf(w, 3126, 1534);
+        _: atom <- write_buf(w, 3127, 2402);
+        _: atom <- write_buf(w, 3128, 2647);
+        _: atom <- write_buf(w, 3129, 2617);
+        _: atom <- write_buf(w, 3130, 1481);
+        _: atom <- write_buf(w, 3131, 648);
+        _: atom <- write_buf(w, 3132, 2474);
+        _: atom <- write_buf(w, 3133, 3110);
+        _: atom <- write_buf(w, 3134, 1227);
+        _: atom <- write_buf(w, 3135, 910);
+        _: atom <- write_buf(w, 3136, 17);
+        _: atom <- write_buf(w, 3137, 2761);
+        _: atom <- write_buf(w, 3138, 583);
+        _: atom <- write_buf(w, 3139, 2649);
+        _: atom <- write_buf(w, 3140, 1637);
+        _: atom <- write_buf(w, 3141, 723);
+        _: atom <- write_buf(w, 3142, 2288);
+        _: atom <- write_buf(w, 3143, 1100);
+        _: atom <- write_buf(w, 3144, 1409);
+        _: atom <- write_buf(w, 3145, 2662);
+        _: atom <- write_buf(w, 3146, 3281);
+        _: atom <- write_buf(w, 3147, 233);
+        _: atom <- write_buf(w, 3148, 756);
+        _: atom <- write_buf(w, 3149, 2156);
+        _: atom <- write_buf(w, 3150, 3015);
+        _: atom <- write_buf(w, 3151, 3050);
+        _: atom <- write_buf(w, 3152, 1703);
+        _: atom <- write_buf(w, 3153, 1651);
+        _: atom <- write_buf(w, 3154, 2789);
+        _: atom <- write_buf(w, 3155, 1789);
+        _: atom <- write_buf(w, 3156, 1847);
+        _: atom <- write_buf(w, 3157, 952);
+        _: atom <- write_buf(w, 3158, 1461);
+        _: atom <- write_buf(w, 3159, 2687);
+        _: atom <- write_buf(w, 3160, 939);
+        _: atom <- write_buf(w, 3161, 2308);
+        _: atom <- write_buf(w, 3162, 2437);
+        _: atom <- write_buf(w, 3163, 2388);
+        _: atom <- write_buf(w, 3164, 733);
+        _: atom <- write_buf(w, 3165, 2337);
+        _: atom <- write_buf(w, 3166, 268);
+        _: atom <- write_buf(w, 3167, 641);
+        _: atom <- write_buf(w, 3168, 1584);
+        _: atom <- write_buf(w, 3169, 2298);
+        _: atom <- write_buf(w, 3170, 2037);
+        _: atom <- write_buf(w, 3171, 3220);
+        _: atom <- write_buf(w, 3172, 375);
+        _: atom <- write_buf(w, 3173, 2549);
+        _: atom <- write_buf(w, 3174, 2090);
+        _: atom <- write_buf(w, 3175, 1645);
+        _: atom <- write_buf(w, 3176, 1063);
+        _: atom <- write_buf(w, 3177, 319);
+        _: atom <- write_buf(w, 3178, 2773);
+        _: atom <- write_buf(w, 3179, 757);
+        _: atom <- write_buf(w, 3180, 2099);
+        _: atom <- write_buf(w, 3181, 561);
+        _: atom <- write_buf(w, 3182, 2466);
+        _: atom <- write_buf(w, 3183, 2594);
+        _: atom <- write_buf(w, 3184, 2804);
+        _: atom <- write_buf(w, 3185, 1092);
+        _: atom <- write_buf(w, 3186, 403);
+        _: atom <- write_buf(w, 3187, 1026);
+        _: atom <- write_buf(w, 3188, 1143);
+        _: atom <- write_buf(w, 3189, 2150);
+        _: atom <- write_buf(w, 3190, 2775);
+        _: atom <- write_buf(w, 3191, 886);
+        _: atom <- write_buf(w, 3192, 1722);
+        _: atom <- write_buf(w, 3193, 1212);
+        _: atom <- write_buf(w, 3194, 1874);
+        _: atom <- write_buf(w, 3195, 1029);
+        _: atom <- write_buf(w, 3196, 2110);
+        _: atom <- write_buf(w, 3197, 2935);
+        _: atom <- write_buf(w, 3198, 885);
+        _: atom <- write_buf(w, 3199, 2154)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Writes the 128 gammas, 17^(2 BitRev7(i) + 1) mod q, which multiply two degree-one polynomials.
+fn pqc_mlkem1024_fill_gammas(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, 3200, 17);
+        _: atom <- write_buf(w, 3201, 3312);
+        _: atom <- write_buf(w, 3202, 2761);
+        _: atom <- write_buf(w, 3203, 568);
+        _: atom <- write_buf(w, 3204, 583);
+        _: atom <- write_buf(w, 3205, 2746);
+        _: atom <- write_buf(w, 3206, 2649);
+        _: atom <- write_buf(w, 3207, 680);
+        _: atom <- write_buf(w, 3208, 1637);
+        _: atom <- write_buf(w, 3209, 1692);
+        _: atom <- write_buf(w, 3210, 723);
+        _: atom <- write_buf(w, 3211, 2606);
+        _: atom <- write_buf(w, 3212, 2288);
+        _: atom <- write_buf(w, 3213, 1041);
+        _: atom <- write_buf(w, 3214, 1100);
+        _: atom <- write_buf(w, 3215, 2229);
+        _: atom <- write_buf(w, 3216, 1409);
+        _: atom <- write_buf(w, 3217, 1920);
+        _: atom <- write_buf(w, 3218, 2662);
+        _: atom <- write_buf(w, 3219, 667);
+        _: atom <- write_buf(w, 3220, 3281);
+        _: atom <- write_buf(w, 3221, 48);
+        _: atom <- write_buf(w, 3222, 233);
+        _: atom <- write_buf(w, 3223, 3096);
+        _: atom <- write_buf(w, 3224, 756);
+        _: atom <- write_buf(w, 3225, 2573);
+        _: atom <- write_buf(w, 3226, 2156);
+        _: atom <- write_buf(w, 3227, 1173);
+        _: atom <- write_buf(w, 3228, 3015);
+        _: atom <- write_buf(w, 3229, 314);
+        _: atom <- write_buf(w, 3230, 3050);
+        _: atom <- write_buf(w, 3231, 279);
+        _: atom <- write_buf(w, 3232, 1703);
+        _: atom <- write_buf(w, 3233, 1626);
+        _: atom <- write_buf(w, 3234, 1651);
+        _: atom <- write_buf(w, 3235, 1678);
+        _: atom <- write_buf(w, 3236, 2789);
+        _: atom <- write_buf(w, 3237, 540);
+        _: atom <- write_buf(w, 3238, 1789);
+        _: atom <- write_buf(w, 3239, 1540);
+        _: atom <- write_buf(w, 3240, 1847);
+        _: atom <- write_buf(w, 3241, 1482);
+        _: atom <- write_buf(w, 3242, 952);
+        _: atom <- write_buf(w, 3243, 2377);
+        _: atom <- write_buf(w, 3244, 1461);
+        _: atom <- write_buf(w, 3245, 1868);
+        _: atom <- write_buf(w, 3246, 2687);
+        _: atom <- write_buf(w, 3247, 642);
+        _: atom <- write_buf(w, 3248, 939);
+        _: atom <- write_buf(w, 3249, 2390);
+        _: atom <- write_buf(w, 3250, 2308);
+        _: atom <- write_buf(w, 3251, 1021);
+        _: atom <- write_buf(w, 3252, 2437);
+        _: atom <- write_buf(w, 3253, 892);
+        _: atom <- write_buf(w, 3254, 2388);
+        _: atom <- write_buf(w, 3255, 941);
+        _: atom <- write_buf(w, 3256, 733);
+        _: atom <- write_buf(w, 3257, 2596);
+        _: atom <- write_buf(w, 3258, 2337);
+        _: atom <- write_buf(w, 3259, 992);
+        _: atom <- write_buf(w, 3260, 268);
+        _: atom <- write_buf(w, 3261, 3061);
+        _: atom <- write_buf(w, 3262, 641);
+        _: atom <- write_buf(w, 3263, 2688);
+        _: atom <- write_buf(w, 3264, 1584);
+        _: atom <- write_buf(w, 3265, 1745);
+        _: atom <- write_buf(w, 3266, 2298);
+        _: atom <- write_buf(w, 3267, 1031);
+        _: atom <- write_buf(w, 3268, 2037);
+        _: atom <- write_buf(w, 3269, 1292);
+        _: atom <- write_buf(w, 3270, 3220);
+        _: atom <- write_buf(w, 3271, 109);
+        _: atom <- write_buf(w, 3272, 375);
+        _: atom <- write_buf(w, 3273, 2954);
+        _: atom <- write_buf(w, 3274, 2549);
+        _: atom <- write_buf(w, 3275, 780);
+        _: atom <- write_buf(w, 3276, 2090);
+        _: atom <- write_buf(w, 3277, 1239);
+        _: atom <- write_buf(w, 3278, 1645);
+        _: atom <- write_buf(w, 3279, 1684);
+        _: atom <- write_buf(w, 3280, 1063);
+        _: atom <- write_buf(w, 3281, 2266);
+        _: atom <- write_buf(w, 3282, 319);
+        _: atom <- write_buf(w, 3283, 3010);
+        _: atom <- write_buf(w, 3284, 2773);
+        _: atom <- write_buf(w, 3285, 556);
+        _: atom <- write_buf(w, 3286, 757);
+        _: atom <- write_buf(w, 3287, 2572);
+        _: atom <- write_buf(w, 3288, 2099);
+        _: atom <- write_buf(w, 3289, 1230);
+        _: atom <- write_buf(w, 3290, 561);
+        _: atom <- write_buf(w, 3291, 2768);
+        _: atom <- write_buf(w, 3292, 2466);
+        _: atom <- write_buf(w, 3293, 863);
+        _: atom <- write_buf(w, 3294, 2594);
+        _: atom <- write_buf(w, 3295, 735);
+        _: atom <- write_buf(w, 3296, 2804);
+        _: atom <- write_buf(w, 3297, 525);
+        _: atom <- write_buf(w, 3298, 1092);
+        _: atom <- write_buf(w, 3299, 2237);
+        _: atom <- write_buf(w, 3300, 403);
+        _: atom <- write_buf(w, 3301, 2926);
+        _: atom <- write_buf(w, 3302, 1026);
+        _: atom <- write_buf(w, 3303, 2303);
+        _: atom <- write_buf(w, 3304, 1143);
+        _: atom <- write_buf(w, 3305, 2186);
+        _: atom <- write_buf(w, 3306, 2150);
+        _: atom <- write_buf(w, 3307, 1179);
+        _: atom <- write_buf(w, 3308, 2775);
+        _: atom <- write_buf(w, 3309, 554);
+        _: atom <- write_buf(w, 3310, 886);
+        _: atom <- write_buf(w, 3311, 2443);
+        _: atom <- write_buf(w, 3312, 1722);
+        _: atom <- write_buf(w, 3313, 1607);
+        _: atom <- write_buf(w, 3314, 1212);
+        _: atom <- write_buf(w, 3315, 2117);
+        _: atom <- write_buf(w, 3316, 1874);
+        _: atom <- write_buf(w, 3317, 1455);
+        _: atom <- write_buf(w, 3318, 1029);
+        _: atom <- write_buf(w, 3319, 2300);
+        _: atom <- write_buf(w, 3320, 2110);
+        _: atom <- write_buf(w, 3321, 1219);
+        _: atom <- write_buf(w, 3322, 2935);
+        _: atom <- write_buf(w, 3323, 394);
+        _: atom <- write_buf(w, 3324, 885);
+        _: atom <- write_buf(w, 3325, 2444);
+        _: atom <- write_buf(w, 3326, 2154);
+        _: atom <- write_buf(w, 3327, 1175)
+    produces
+        pure :pqc_done
+    end
+}
+
+// --- coefficients and polynomials ----------------------------------------------------------------------------------
+
+fn pqc_mlkem1024_coef(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        x: uint16 <- read_buf(w, i)
+    produces
+        pure to_uint64(x)
+    end
+}
+
+// Writes one coefficient. Returns 1, the number written.
+fn pqc_mlkem1024_set(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, v: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, i, to_uint16(to_int64(v)))
+    produces
+        pure 1
+    end
+}
+
+// Sets the coefficients i .. stop-1 to 0.
+fn pqc_mlkem1024_zero(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_zero(rw, w, i + pqc_mlkem1024_set(rw, w, i, 0), stop)
+    }
+}
+
+// dst = dst + src, two polynomials at those places in w.
+fn pqc_mlkem1024_add_into(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), dst: int64, src: int64, i: int64) -> atom {
+    case i >= 256 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_add_into(rw, w, dst, src, i + pqc_mlkem1024_set(rw, w, dst + i, pqc_mlkem1024_addq(pqc_mlkem1024_coef(rw, w, dst + i), pqc_mlkem1024_coef(rw, w, src + i))))
+    }
+}
+
+// dst = dst - src.
+fn pqc_mlkem1024_sub_into(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), dst: int64, src: int64, i: int64) -> atom {
+    case i >= 256 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_sub_into(rw, w, dst, src, i + pqc_mlkem1024_set(rw, w, dst + i, pqc_mlkem1024_subq(pqc_mlkem1024_coef(rw, w, dst + i), pqc_mlkem1024_coef(rw, w, src + i))))
+    }
+}
+
+// --- the number-theoretic transform (FIPS 203 algorithms 9 and 10) -------------------------------------------------
+
+// The NTT of the polynomial at `base`, in place. Seven layers, of lengths 128 down to 2.
+fn pqc_mlkem1024_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64) -> atom {
+    pqc_mlkem1024_ntt_layers(rw, w, base, 128)
+}
+
+fn pqc_mlkem1024_ntt_layers(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> atom {
+    case len < 2 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_ntt_layers(rw, w, base, pqc_mlkem1024_ntt_layer(rw, w, base, len))
+    }
+}
+
+// One layer. Returns the length of the next one.
+fn pqc_mlkem1024_ntt_layer(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> int64 {
+    sequence
+        _: atom <- pqc_mlkem1024_ntt_blocks(rw, w, base, len, 0)
+    produces
+        pure len / 2
+    end
+}
+
+fn pqc_mlkem1024_ntt_blocks(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> atom {
+    case start >= 256 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_ntt_blocks(rw, w, base, len, start + pqc_mlkem1024_ntt_block(rw, w, base, len, start))
+    }
+}
+
+// One block of 2 * len coefficients, with its zeta: the layer of length len uses zetas 128/len onward, one per
+// block. Returns the block's size.
+fn pqc_mlkem1024_ntt_block(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> int64 {
+    sequence
+        _: atom <- pqc_mlkem1024_ntt_pairs(rw, w, base + start, base + start + len, len, pqc_mlkem1024_coef(rw, w, 3072 + 128 / len + start / (2 * len)))
+    produces
+        pure 2 * len
+    end
+}
+
+fn pqc_mlkem1024_ntt_pairs(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
+    case j >= stop of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_ntt_pairs(rw, w, j + pqc_mlkem1024_butterfly(rw, w, j, j + len, zeta), stop, len, zeta)
+    }
+}
+
+// (f[i], f[k]) becomes (f[i] + zeta f[k], f[i] - zeta f[k]). Returns 1.
+fn pqc_mlkem1024_butterfly(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, k: int64, zeta: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        x: uint16 <- read_buf(w, i);
+        y: uint16 <- read_buf(w, k);
+        t: uint64 <- pqc_mlkem1024_mulq(zeta, to_uint64(y));
+        _: atom <- write_buf(w, k, to_uint16(to_int64(pqc_mlkem1024_subq(to_uint64(x), t))));
+        _: atom <- write_buf(w, i, to_uint16(to_int64(pqc_mlkem1024_addq(to_uint64(x), t))))
+    produces
+        pure 1
+    end
+}
+
+// The inverse NTT of the polynomial at `base`, in place: seven layers, of lengths 2 up to 128, then every
+// coefficient times 3303, the inverse of 128 mod q.
+fn pqc_mlkem1024_inv_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64) -> atom {
+    sequence
+        _: atom <- pqc_mlkem1024_inv_layers(rw, w, base, 2);
+        _: atom <- pqc_mlkem1024_scale(rw, w, base, base + 256)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_mlkem1024_inv_layers(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> atom {
+    case len > 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_inv_layers(rw, w, base, pqc_mlkem1024_inv_layer(rw, w, base, len))
+    }
+}
+
+fn pqc_mlkem1024_inv_layer(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> int64 {
+    sequence
+        _: atom <- pqc_mlkem1024_inv_blocks(rw, w, base, len, 0)
+    produces
+        pure len * 2
+    end
+}
+
+fn pqc_mlkem1024_inv_blocks(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> atom {
+    case start >= 256 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_inv_blocks(rw, w, base, len, start + pqc_mlkem1024_inv_block(rw, w, base, len, start))
+    }
+}
+
+// The layer of length len uses the zetas from 256/len - 1 downward, one per block.
+fn pqc_mlkem1024_inv_block(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> int64 {
+    sequence
+        _: atom <- pqc_mlkem1024_inv_pairs(rw, w, base + start, base + start + len, len, pqc_mlkem1024_coef(rw, w, 3072 + 256 / len - 1 - start / (2 * len)))
+    produces
+        pure 2 * len
+    end
+}
+
+fn pqc_mlkem1024_inv_pairs(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
+    case j >= stop of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_inv_pairs(rw, w, j + pqc_mlkem1024_inv_butterfly(rw, w, j, j + len, zeta), stop, len, zeta)
+    }
+}
+
+// (f[i], f[k]) becomes (f[i] + f[k], zeta (f[k] - f[i])). Returns 1.
+fn pqc_mlkem1024_inv_butterfly(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, k: int64, zeta: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        x: uint16 <- read_buf(w, i);
+        y: uint16 <- read_buf(w, k);
+        _: atom <- write_buf(w, i, to_uint16(to_int64(pqc_mlkem1024_addq(to_uint64(x), to_uint64(y)))));
+        _: atom <- write_buf(w, k, to_uint16(to_int64(pqc_mlkem1024_mulq(zeta, pqc_mlkem1024_subq(to_uint64(y), to_uint64(x))))))
+    produces
+        pure 1
+    end
+}
+
+fn pqc_mlkem1024_scale(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_scale(rw, w, i + pqc_mlkem1024_set(rw, w, i, pqc_mlkem1024_mulq(pqc_mlkem1024_coef(rw, w, i), 3303)), stop)
+    }
+}
+
+// acc = acc + f * g for three polynomials in the NTT domain (MultiplyNTTs, algorithm 11): 128 products of
+// degree-one polynomials, the i-th modulo X^2 - gamma_i.
+fn pqc_mlkem1024_multiply_add(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), acc: int64, f: int64, g: int64, i: int64) -> atom {
+    case i >= 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_multiply_add(rw, w, acc, f, g, i + pqc_mlkem1024_base_case(rw, w, acc + 2 * i, f + 2 * i, g + 2 * i, pqc_mlkem1024_coef(rw, w, 3200 + i)))
+    }
+}
+
+// (a0 + a1 X)(b0 + b1 X) mod X^2 - gamma, added to the two coefficients at `to` (algorithm 12). Returns 1.
+fn pqc_mlkem1024_base_case(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), to: int64, fa: int64, ga: int64, gamma: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        x0: uint16 <- read_buf(w, fa);
+        x1: uint16 <- read_buf(w, fa + 1);
+        y0: uint16 <- read_buf(w, ga);
+        y1: uint16 <- read_buf(w, ga + 1);
+        a0: uint64 <- to_uint64(x0);
+        a1: uint64 <- to_uint64(x1);
+        b0: uint64 <- to_uint64(y0);
+        b1: uint64 <- to_uint64(y1);
+        c0: uint64 <- pqc_mlkem1024_addq(pqc_mlkem1024_mulq(a0, b0), pqc_mlkem1024_mulq(pqc_mlkem1024_mulq(a1, b1), gamma));
+        c1: uint64 <- pqc_mlkem1024_addq(pqc_mlkem1024_mulq(a0, b1), pqc_mlkem1024_mulq(a1, b0));
+        _: int64 <- pqc_mlkem1024_set(rw, w, to, pqc_mlkem1024_addq(pqc_mlkem1024_coef(rw, w, to), c0));
+        _: int64 <- pqc_mlkem1024_set(rw, w, to + 1, pqc_mlkem1024_addq(pqc_mlkem1024_coef(rw, w, to + 1), c1))
+    produces
+        pure 1
+    end
+}
+
+// --- bytes of the scratch buffer -----------------------------------------------------------------------------------
+
+fn pqc_mlkem1024_byte_b(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i)
+    produces
+        pure v
+    end
+}
+
+fn pqc_mlkem1024_put_b(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(b, i, v)
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes inside b.
+fn pqc_mlkem1024_move_b(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_move_b(rb, b, from + 1, to + pqc_mlkem1024_put_b(rb, b, to, pqc_mlkem1024_byte_b(rb, b, from)), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(msg, i, v)
+    produces
+        pure 1
+    end
+}
+
+// Copies b[from ..] to msg[i ..] up to msg[stop - 1].
+fn pqc_mlkem1024_b_to_msg(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_b_to_msg(rb, b, from, rm, msg_n, msg, i + pqc_mlkem1024_put_msg(rm, msg_n, msg, i, pqc_mlkem1024_byte_b(rb, b, from + i)), stop)
+    }
+}
+
+fn pqc_mlkem1024_byte_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(out, i)
+    produces
+        pure v
+    end
+}
+
+// --- sampling (FIPS 203 algorithms 7 and 8) ------------------------------------------------------------------------
+
+// SampleNTT: the matrix entry made from rho (b[0 .. 31]) and the two index bytes, written at `base`. SHAKE128
+// of rho, first, second gives a stream; every three bytes give two 12-bit numbers, and those below q are
+// taken until there are 256. All of this is public.
+fn pqc_mlkem1024_sample_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), first: int64, second: int64) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 34;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_mlkem1024_b_to_msg(rb, b, 0, rm, msg_n, msg, 0, 32);
+        _: atom <- write_buf(msg, 32, to_uint8(first));
+        _: atom <- write_buf(msg, 33, to_uint8(second));
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        _: atom <- pqc_keccak_init_shake128(rc, cx);
+        _: atom <- pqc_keccak_update(rc, cx, rm, msg_n, msg, 0, 34);
+        _: atom <- pqc_keccak_finish_shake(rc, cx);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- 168;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_mlkem1024_xof_fill(rw, w, rc, cx, ro, out_n, out, base)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Squeezes 168 bytes and takes coefficients from them, from position `at` of w, until the polynomial that
+// `at` is in is full. A polynomial starts at a multiple of 256, and `at` is always inside one that is not full.
+fn pqc_mlkem1024_xof_fill(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), at: int64) -> atom {
+    sequence
+        _: atom <- pqc_keccak_squeeze(rc, cx, ro, out_n, out, 0, 168);
+        stop: int64 <- (at / 256 + 1) * 256;
+        reached: int64 <- pqc_mlkem1024_parse(rw, w, ro, out_n, out, 0, at, stop)
+    produces
+        pure case reached == stop of {
+            true -> :pqc_done;
+            false -> pqc_mlkem1024_xof_fill(rw, w, rc, cx, ro, out_n, out, reached)
+        }
+    end
+}
+
+// Takes coefficients from the 56 triples of out. Returns the position after the last one written.
+fn pqc_mlkem1024_parse(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), pos: int64, at: int64, stop: int64) -> int64 {
+    case pos >= 168 or at >= stop of {
+        true -> at;
+        false -> pqc_mlkem1024_parse(rw, w, ro, out_n, out, pos + 3, pqc_mlkem1024_triple(rw, w, ro, out_n, out, pos, at, stop), stop)
+    }
+}
+
+fn pqc_mlkem1024_triple(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), pos: int64, at: int64, stop: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(out, pos);
+        y1: uint8 <- read_buf(out, pos + 1);
+        y2: uint8 <- read_buf(out, pos + 2);
+        x0: int64 <- to_int64(y0);
+        x1: int64 <- to_int64(y1);
+        x2: int64 <- to_int64(y2)
+    produces
+        pure pqc_mlkem1024_accept(rw, w, pqc_mlkem1024_accept(rw, w, at, x0 + 256 * (x1 % 16), stop), x1 / 16 + 16 * x2, stop)
+    end
+}
+
+// Writes d at `at` when it is below q and the polynomial is not full. Returns the next position.
+fn pqc_mlkem1024_accept(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), at: int64, d: int64, stop: int64) -> int64 {
+    case d < 3329 and at < stop of {
+        true -> at + pqc_mlkem1024_set(rw, w, at, to_uint64(d));
+        false -> at
+    }
+}
+
+// SamplePolyCBD with eta = 2: the noise polynomial made from the seed at b[seed ..] and a counter byte,
+// written at `base`. SHAKE256 of seed, counter gives 128 bytes, and each half byte gives one coefficient.
+fn pqc_mlkem1024_sample_cbd(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), seed: int64, counter: int64) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 33;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_mlkem1024_b_to_msg(rb, b, seed, rm, msg_n, msg, 0, 32);
+        _: atom <- write_buf(msg, 32, to_uint8(counter));
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- 128;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_keccak_shake256(rm, msg_n, msg, 0, 33, ro, out_n, out);
+        _: atom <- pqc_mlkem1024_cbd_fill(rw, w, base, ro, out_n, out, 0);
+        _: atom <- zeroize(ro, out);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_mlkem1024_cbd_fill(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> atom {
+    case i >= 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_cbd_fill(rw, w, base, ro, out_n, out, i + pqc_mlkem1024_cbd_byte(rw, w, base + 2 * i, to_uint64(pqc_mlkem1024_byte_out(ro, out_n, out, i))))
+    }
+}
+
+// Two coefficients from one byte. Returns 1.
+fn pqc_mlkem1024_cbd_byte(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), at: int64, v: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, at, to_uint16(to_int64(pqc_mlkem1024_cbd2(v band 15))));
+        _: atom <- write_buf(w, at + 1, to_uint16(to_int64(pqc_mlkem1024_cbd2(v shr 4))))
+    produces
+        pure 1
+    end
+}
+
+// --- hashes --------------------------------------------------------------------------------------------------------
+// pqc_keccak names its regions LC (the working state), LM (the message) and LO (the output), and Silica matches
+// those names across modules. These wrappers carry the names; inside this module lifetimes are matched by
+// position, so the functions below pass their own regions to them.
+
+fn pqc_mlkem1024_absorb_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), off: int64, len: int64) -> atom {
+    pqc_keccak_update_1568(rc, cx, rm, msg, off, len)
+}
+
+fn pqc_mlkem1024_absorb_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), off: int64, len: int64) -> atom {
+    pqc_keccak_update_3168(rc, cx, rm, msg, off, len)
+}
+
+fn pqc_mlkem1024_out32_to_b(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_out32_to_b(ro, out, rb, b, to, i + pqc_mlkem1024_put_b(rb, b, to + i, pqc_mlkem1024_digest_byte32(ro, out, i)))
+    }
+}
+
+fn pqc_mlkem1024_digest_byte32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(out, i)
+    produces
+        pure v
+    end
+}
+
+fn pqc_mlkem1024_out64_to_b(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, i: int64) -> atom {
+    case i >= 64 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_out64_to_b(ro, out, rb, b, to, i + pqc_mlkem1024_put_b(rb, b, to + i, pqc_mlkem1024_digest_byte64(ro, out, i)))
+    }
+}
+
+fn pqc_mlkem1024_digest_byte64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(out, i)
+    produces
+        pure v
+    end
+}
+
+// G: SHA3-512 of the len bytes staged at b[192 ..], written to b[64 .. 127].
+fn pqc_mlkem1024_hash_g(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), len: int64) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- len;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_mlkem1024_b_to_msg(rb, b, 192, rm, msg_n, msg, 0, len);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_keccak_sha3_512(rm, msg_n, msg, 0, len, ro, out);
+        _: atom <- pqc_mlkem1024_out64_to_b(ro, out, rb, b, 64, 0);
+        _: atom <- zeroize(rm, msg);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure :pqc_done
+    end
+}
+
+// H of an encapsulation key: SHA3-256 of the 1568 bytes of ek, written to b[to .. to + 31].
+fn pqc_mlkem1024_hash_ek(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
+        _: atom <- pqc_keccak_init_sha3_256(rc, cx);
+        _: atom <- pqc_mlkem1024_absorb_1568(rc, cx, re, ek, 0, 1568);
+        _: atom <- pqc_keccak_final_sha3_256(rc, cx, ro, out);
+        _: atom <- pqc_mlkem1024_out32_to_b(ro, out, rb, b, to, 0)
+    produces
+        pure :pqc_done
+    end
+}
+
+// H of the encapsulation key held inside a decapsulation key, dk[1536 .. 3103], written to b[to .. to + 31].
+fn pqc_mlkem1024_hash_ek_in_dk(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
+        _: atom <- pqc_keccak_init_sha3_256(rc, cx);
+        _: atom <- pqc_mlkem1024_absorb_3168(rc, cx, rk, dk, 1536, 1568);
+        _: atom <- pqc_keccak_final_sha3_256(rc, cx, ro, out);
+        _: atom <- pqc_mlkem1024_out32_to_b(ro, out, rb, b, to, 0)
+    produces
+        pure :pqc_done
+    end
+}
+
+// J: SHAKE256 of z (dk[3136 .. 3167]) followed by the ciphertext, 32 bytes, written to b[160 .. 191]. This is
+// the shared secret decaps gives for a ciphertext it rejects.
+fn pqc_mlkem1024_hash_j(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rb: region(LB, normal), b: buf(LB, normal, uint8, 256)) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- 32;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_keccak_init_shake256(rc, cx);
+        _: atom <- pqc_mlkem1024_absorb_3168(rc, cx, rk, dk, 3136, 32);
+        _: atom <- pqc_mlkem1024_absorb_1568(rc, cx, rx, ct, 0, 1568);
+        _: atom <- pqc_keccak_finish_shake(rc, cx);
+        _: atom <- pqc_keccak_squeeze(rc, cx, ro, out_n, out, 0, 32);
+        _: atom <- pqc_keccak_clear(rc, cx);
+        _: atom <- pqc_mlkem1024_out_to_b(ro, out_n, out, rb, b, 160, 0);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_mlkem1024_out_to_b(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, i: int64) -> atom {
+    case i >= out_n of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_out_to_b(ro, out_n, out, rb, b, to, i + pqc_mlkem1024_put_b(rb, b, to + i, pqc_mlkem1024_byte_out(ro, out_n, out, i)))
+    }
+}
+
+// --- copies between the kinds of buffer ----------------------------------------------------------------------------
+
+// Copies n bytes from the scratch to a buffer of 1568 bytes.
+fn pqc_mlkem1024_b_to_1568(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_to_1568(rb, b, from + 1, r1568, o1568, to + pqc_mlkem1024_b_to_1568_byte(rb, b, from, r1568, o1568, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_to_1568_byte(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o1568, to, read_buf(b, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from a buffer of 1568 bytes to the scratch.
+fn pqc_mlkem1024_b_from_1568(r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_from_1568(r1568, o1568, from + 1, rb, b, to + pqc_mlkem1024_b_from_1568_byte(r1568, o1568, from, rb, b, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_from_1568_byte(r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(b, to, read_buf(o1568, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from the scratch to a buffer of 3168 bytes.
+fn pqc_mlkem1024_b_to_3168(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_to_3168(rb, b, from + 1, r3168, o3168, to + pqc_mlkem1024_b_to_3168_byte(rb, b, from, r3168, o3168, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_to_3168_byte(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o3168, to, read_buf(b, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from a buffer of 3168 bytes to the scratch.
+fn pqc_mlkem1024_b_from_3168(r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_from_3168(r3168, o3168, from + 1, rb, b, to + pqc_mlkem1024_b_from_3168_byte(r3168, o3168, from, rb, b, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_from_3168_byte(r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(b, to, read_buf(o3168, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from the scratch to a buffer of 32 bytes.
+fn pqc_mlkem1024_b_to_32(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r32: region(L32, normal), o32: buf(L32, normal, uint8, 32), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_to_32(rb, b, from + 1, r32, o32, to + pqc_mlkem1024_b_to_32_byte(rb, b, from, r32, o32, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_to_32_byte(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r32: region(L32, normal), o32: buf(L32, normal, uint8, 32), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o32, to, read_buf(b, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from a buffer of 32 bytes to the scratch.
+fn pqc_mlkem1024_b_from_32(r32: region(L32, normal), o32: buf(L32, normal, uint8, 32), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_from_32(r32, o32, from + 1, rb, b, to + pqc_mlkem1024_b_from_32_byte(r32, o32, from, rb, b, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_from_32_byte(r32: region(L32, normal), o32: buf(L32, normal, uint8, 32), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(b, to, read_buf(o32, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from the scratch to a buffer of 64 bytes.
+fn pqc_mlkem1024_b_to_64(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r64: region(L64, normal), o64: buf(L64, normal, uint8, 64), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_to_64(rb, b, from + 1, r64, o64, to + pqc_mlkem1024_b_to_64_byte(rb, b, from, r64, o64, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_to_64_byte(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), from: int64, r64: region(L64, normal), o64: buf(L64, normal, uint8, 64), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o64, to, read_buf(b, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from a buffer of 64 bytes to the scratch.
+fn pqc_mlkem1024_b_from_64(r64: region(L64, normal), o64: buf(L64, normal, uint8, 64), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_b_from_64(r64, o64, from + 1, rb, b, to + pqc_mlkem1024_b_from_64_byte(r64, o64, from, rb, b, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_b_from_64_byte(r64: region(L64, normal), o64: buf(L64, normal, uint8, 64), from: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(b, to, read_buf(o64, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from a buffer of 1568 bytes to one of 3168: the encapsulation key into the decapsulation key.
+fn pqc_mlkem1024_from_1568_to_3168(r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), from: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_from_1568_to_3168(r1568, o1568, from + 1, r3168, o3168, to + pqc_mlkem1024_from_1568_to_3168_byte(r1568, o1568, from, r3168, o3168, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_from_1568_to_3168_byte(r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), from: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o3168, to, read_buf(o1568, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes from a buffer of 3168 bytes to one of 1568: the encapsulation key out of the decapsulation key.
+fn pqc_mlkem1024_from_3168_to_1568(r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), from: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_from_3168_to_1568(r3168, o3168, from + 1, r1568, o1568, to + pqc_mlkem1024_from_3168_to_1568_byte(r3168, o3168, from, r1568, o1568, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_from_3168_to_1568_byte(r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), from: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o1568, to, read_buf(o3168, from))
+    produces
+        pure 1
+    end
+}
+
+// Copies n bytes between two buffers of 1568 bytes.
+fn pqc_mlkem1024_from_1568_to_1568(ra: region(LA, normal), a1568: buf(LA, normal, uint8, 1568), from: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), to: int64, n: int64) -> atom {
+    case n of {
+        0 -> :pqc_done;
+        left: int64 -> pqc_mlkem1024_from_1568_to_1568(ra, a1568, from + 1, r1568, o1568, to + pqc_mlkem1024_from_1568_to_1568_byte(ra, a1568, from, r1568, o1568, to), left - 1)
+    }
+}
+
+fn pqc_mlkem1024_from_1568_to_1568_byte(ra: region(LA, normal), a1568: buf(LA, normal, uint8, 1568), from: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o1568, to, read_buf(a1568, from))
+    produces
+        pure 1
+    end
+}
+
+// --- ByteEncode and ByteDecode (FIPS 203 algorithms 5 and 6), with Compress and Decompress -------------------------
+
+// ByteEncode_12 of the polynomial at `base` into 384 bytes of a 1568-byte buffer (t into the encapsulation key).
+fn pqc_mlkem1024_pack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+    case g >= 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_pack12_1568(rw, w, base, r1568, o1568, at, g + pqc_mlkem1024_pack12_1568_group(rw, w, base + 2 * g, r1568, o1568, at + 3 * g))
+    }
+}
+
+// 2 coefficients into 3 bytes. Returns 1.
+fn pqc_mlkem1024_pack12_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        x0: uint16 <- read_buf(w, ci);
+        x1: uint16 <- read_buf(w, ci + 1);
+        t0: uint64 <- to_uint64(x0);
+        t1: uint64 <- to_uint64(x1);
+        _: atom <- write_buf(o1568, bi, to_uint8(to_int64((t0 band 255))));
+        _: atom <- write_buf(o1568, bi + 1, to_uint8(to_int64(((t0 shr 8)) bor ((t1 band 15) shl 4))));
+        _: atom <- write_buf(o1568, bi + 2, to_uint8(to_int64((t1 shr 4))))
+    produces
+        pure 1
+    end
+}
+
+// ByteEncode_12 of the polynomial at `base` into 384 bytes of a 3168-byte buffer (s into the decapsulation key).
+fn pqc_mlkem1024_pack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), at: int64, g: int64) -> atom {
+    case g >= 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_pack12_3168(rw, w, base, r3168, o3168, at, g + pqc_mlkem1024_pack12_3168_group(rw, w, base + 2 * g, r3168, o3168, at + 3 * g))
+    }
+}
+
+// 2 coefficients into 3 bytes. Returns 1.
+fn pqc_mlkem1024_pack12_3168_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        x0: uint16 <- read_buf(w, ci);
+        x1: uint16 <- read_buf(w, ci + 1);
+        t0: uint64 <- to_uint64(x0);
+        t1: uint64 <- to_uint64(x1);
+        _: atom <- write_buf(o3168, bi, to_uint8(to_int64((t0 band 255))));
+        _: atom <- write_buf(o3168, bi + 1, to_uint8(to_int64(((t0 shr 8)) bor ((t1 band 15) shl 4))));
+        _: atom <- write_buf(o3168, bi + 2, to_uint8(to_int64((t1 shr 4))))
+    produces
+        pure 1
+    end
+}
+
+// ByteDecode_12 from an encapsulation key, which has been checked: every coefficient is below q.
+fn pqc_mlkem1024_unpack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+    case g >= 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_unpack12_1568(rw, w, base, r1568, o1568, at, g + pqc_mlkem1024_unpack12_1568_group(rw, w, base + 2 * g, r1568, o1568, at + 3 * g))
+    }
+}
+
+// 3 bytes into 2 coefficients. Returns 1.
+fn pqc_mlkem1024_unpack12_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(o1568, bi);
+        y1: uint8 <- read_buf(o1568, bi + 1);
+        y2: uint8 <- read_buf(o1568, bi + 2);
+        c0: uint64 <- to_uint64(y0);
+        c1: uint64 <- to_uint64(y1);
+        c2: uint64 <- to_uint64(y2);
+        _: atom <- write_buf(w, ci, to_uint16(to_int64((c0) bor ((c1 band 15) shl 8))));
+        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(((c1 shr 4)) bor (c2 shl 4))))
+    produces
+        pure 1
+    end
+}
+
+// ByteDecode_12 from a decapsulation key, reduced mod q as FIPS 203 says.
+fn pqc_mlkem1024_unpack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), at: int64, g: int64) -> atom {
+    case g >= 128 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_unpack12_3168(rw, w, base, r3168, o3168, at, g + pqc_mlkem1024_unpack12_3168_group(rw, w, base + 2 * g, r3168, o3168, at + 3 * g))
+    }
+}
+
+// 3 bytes into 2 coefficients. Returns 1.
+fn pqc_mlkem1024_unpack12_3168_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(o3168, bi);
+        y1: uint8 <- read_buf(o3168, bi + 1);
+        y2: uint8 <- read_buf(o3168, bi + 2);
+        c0: uint64 <- to_uint64(y0);
+        c1: uint64 <- to_uint64(y1);
+        c2: uint64 <- to_uint64(y2);
+        _: atom <- write_buf(w, ci, to_uint16(to_int64(pqc_mlkem1024_csubq((c0) bor ((c1 band 15) shl 8)))));
+        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(pqc_mlkem1024_csubq(((c1 shr 4)) bor (c2 shl 4)))))
+    produces
+        pure 1
+    end
+}
+
+// Compress_11 then ByteEncode_11: a polynomial of u into 352 bytes of the ciphertext.
+fn pqc_mlkem1024_pack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+    case g >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_pack11_1568(rw, w, base, r1568, o1568, at, g + pqc_mlkem1024_pack11_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 11 * g))
+    }
+}
+
+// 8 coefficients into 11 bytes. Returns 1.
+fn pqc_mlkem1024_pack11_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        x0: uint16 <- read_buf(w, ci);
+        x1: uint16 <- read_buf(w, ci + 1);
+        x2: uint16 <- read_buf(w, ci + 2);
+        x3: uint16 <- read_buf(w, ci + 3);
+        x4: uint16 <- read_buf(w, ci + 4);
+        x5: uint16 <- read_buf(w, ci + 5);
+        x6: uint16 <- read_buf(w, ci + 6);
+        x7: uint16 <- read_buf(w, ci + 7);
+        t0: uint64 <- pqc_mlkem1024_compress11(to_uint64(x0));
+        t1: uint64 <- pqc_mlkem1024_compress11(to_uint64(x1));
+        t2: uint64 <- pqc_mlkem1024_compress11(to_uint64(x2));
+        t3: uint64 <- pqc_mlkem1024_compress11(to_uint64(x3));
+        t4: uint64 <- pqc_mlkem1024_compress11(to_uint64(x4));
+        t5: uint64 <- pqc_mlkem1024_compress11(to_uint64(x5));
+        t6: uint64 <- pqc_mlkem1024_compress11(to_uint64(x6));
+        t7: uint64 <- pqc_mlkem1024_compress11(to_uint64(x7));
+        _: atom <- write_buf(o1568, bi, to_uint8(to_int64((t0 band 255))));
+        _: atom <- write_buf(o1568, bi + 1, to_uint8(to_int64(((t0 shr 8)) bor ((t1 band 31) shl 3))));
+        _: atom <- write_buf(o1568, bi + 2, to_uint8(to_int64(((t1 shr 5)) bor ((t2 band 3) shl 6))));
+        _: atom <- write_buf(o1568, bi + 3, to_uint8(to_int64(((t2 shr 2) band 255))));
+        _: atom <- write_buf(o1568, bi + 4, to_uint8(to_int64(((t2 shr 10)) bor ((t3 band 127) shl 1))));
+        _: atom <- write_buf(o1568, bi + 5, to_uint8(to_int64(((t3 shr 7)) bor ((t4 band 15) shl 4))));
+        _: atom <- write_buf(o1568, bi + 6, to_uint8(to_int64(((t4 shr 4)) bor ((t5 band 1) shl 7))));
+        _: atom <- write_buf(o1568, bi + 7, to_uint8(to_int64(((t5 shr 1) band 255))));
+        _: atom <- write_buf(o1568, bi + 8, to_uint8(to_int64(((t5 shr 9)) bor ((t6 band 63) shl 2))));
+        _: atom <- write_buf(o1568, bi + 9, to_uint8(to_int64(((t6 shr 6)) bor ((t7 band 7) shl 5))));
+        _: atom <- write_buf(o1568, bi + 10, to_uint8(to_int64((t7 shr 3))))
+    produces
+        pure 1
+    end
+}
+
+// ByteDecode_11 then Decompress_11: a polynomial of u from the ciphertext.
+fn pqc_mlkem1024_unpack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+    case g >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_unpack11_1568(rw, w, base, r1568, o1568, at, g + pqc_mlkem1024_unpack11_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 11 * g))
+    }
+}
+
+// 11 bytes into 8 coefficients. Returns 1.
+fn pqc_mlkem1024_unpack11_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(o1568, bi);
+        y1: uint8 <- read_buf(o1568, bi + 1);
+        y2: uint8 <- read_buf(o1568, bi + 2);
+        y3: uint8 <- read_buf(o1568, bi + 3);
+        y4: uint8 <- read_buf(o1568, bi + 4);
+        y5: uint8 <- read_buf(o1568, bi + 5);
+        y6: uint8 <- read_buf(o1568, bi + 6);
+        y7: uint8 <- read_buf(o1568, bi + 7);
+        y8: uint8 <- read_buf(o1568, bi + 8);
+        y9: uint8 <- read_buf(o1568, bi + 9);
+        y10: uint8 <- read_buf(o1568, bi + 10);
+        c0: uint64 <- to_uint64(y0);
+        c1: uint64 <- to_uint64(y1);
+        c2: uint64 <- to_uint64(y2);
+        c3: uint64 <- to_uint64(y3);
+        c4: uint64 <- to_uint64(y4);
+        c5: uint64 <- to_uint64(y5);
+        c6: uint64 <- to_uint64(y6);
+        c7: uint64 <- to_uint64(y7);
+        c8: uint64 <- to_uint64(y8);
+        c9: uint64 <- to_uint64(y9);
+        c10: uint64 <- to_uint64(y10);
+        _: atom <- write_buf(w, ci, to_uint16(to_int64(pqc_mlkem1024_decompress11((c0) bor ((c1 band 7) shl 8)))));
+        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(pqc_mlkem1024_decompress11(((c1 shr 3)) bor ((c2 band 63) shl 5)))));
+        _: atom <- write_buf(w, ci + 2, to_uint16(to_int64(pqc_mlkem1024_decompress11((((c2 shr 6)) bor (c3 shl 2)) bor ((c4 band 1) shl 10)))));
+        _: atom <- write_buf(w, ci + 3, to_uint16(to_int64(pqc_mlkem1024_decompress11(((c4 shr 1)) bor ((c5 band 15) shl 7)))));
+        _: atom <- write_buf(w, ci + 4, to_uint16(to_int64(pqc_mlkem1024_decompress11(((c5 shr 4)) bor ((c6 band 127) shl 4)))));
+        _: atom <- write_buf(w, ci + 5, to_uint16(to_int64(pqc_mlkem1024_decompress11((((c6 shr 7)) bor (c7 shl 1)) bor ((c8 band 3) shl 9)))));
+        _: atom <- write_buf(w, ci + 6, to_uint16(to_int64(pqc_mlkem1024_decompress11(((c8 shr 2)) bor ((c9 band 31) shl 6)))));
+        _: atom <- write_buf(w, ci + 7, to_uint16(to_int64(pqc_mlkem1024_decompress11(((c9 shr 5)) bor (c10 shl 3)))))
+    produces
+        pure 1
+    end
+}
+
+// Compress_5 then ByteEncode_5: v into the last 160 bytes of the ciphertext.
+fn pqc_mlkem1024_pack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+    case g >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_pack5_1568(rw, w, base, r1568, o1568, at, g + pqc_mlkem1024_pack5_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 5 * g))
+    }
+}
+
+// 8 coefficients into 5 bytes. Returns 1.
+fn pqc_mlkem1024_pack5_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        x0: uint16 <- read_buf(w, ci);
+        x1: uint16 <- read_buf(w, ci + 1);
+        x2: uint16 <- read_buf(w, ci + 2);
+        x3: uint16 <- read_buf(w, ci + 3);
+        x4: uint16 <- read_buf(w, ci + 4);
+        x5: uint16 <- read_buf(w, ci + 5);
+        x6: uint16 <- read_buf(w, ci + 6);
+        x7: uint16 <- read_buf(w, ci + 7);
+        t0: uint64 <- pqc_mlkem1024_compress5(to_uint64(x0));
+        t1: uint64 <- pqc_mlkem1024_compress5(to_uint64(x1));
+        t2: uint64 <- pqc_mlkem1024_compress5(to_uint64(x2));
+        t3: uint64 <- pqc_mlkem1024_compress5(to_uint64(x3));
+        t4: uint64 <- pqc_mlkem1024_compress5(to_uint64(x4));
+        t5: uint64 <- pqc_mlkem1024_compress5(to_uint64(x5));
+        t6: uint64 <- pqc_mlkem1024_compress5(to_uint64(x6));
+        t7: uint64 <- pqc_mlkem1024_compress5(to_uint64(x7));
+        _: atom <- write_buf(o1568, bi, to_uint8(to_int64((t0) bor ((t1 band 7) shl 5))));
+        _: atom <- write_buf(o1568, bi + 1, to_uint8(to_int64((((t1 shr 3)) bor (t2 shl 2)) bor ((t3 band 1) shl 7))));
+        _: atom <- write_buf(o1568, bi + 2, to_uint8(to_int64(((t3 shr 1)) bor ((t4 band 15) shl 4))));
+        _: atom <- write_buf(o1568, bi + 3, to_uint8(to_int64((((t4 shr 4)) bor (t5 shl 1)) bor ((t6 band 3) shl 6))));
+        _: atom <- write_buf(o1568, bi + 4, to_uint8(to_int64(((t6 shr 2)) bor (t7 shl 3))))
+    produces
+        pure 1
+    end
+}
+
+// ByteDecode_5 then Decompress_5: v from the ciphertext.
+fn pqc_mlkem1024_unpack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+    case g >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_unpack5_1568(rw, w, base, r1568, o1568, at, g + pqc_mlkem1024_unpack5_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 5 * g))
+    }
+}
+
+// 5 bytes into 8 coefficients. Returns 1.
+fn pqc_mlkem1024_unpack5_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(o1568, bi);
+        y1: uint8 <- read_buf(o1568, bi + 1);
+        y2: uint8 <- read_buf(o1568, bi + 2);
+        y3: uint8 <- read_buf(o1568, bi + 3);
+        y4: uint8 <- read_buf(o1568, bi + 4);
+        c0: uint64 <- to_uint64(y0);
+        c1: uint64 <- to_uint64(y1);
+        c2: uint64 <- to_uint64(y2);
+        c3: uint64 <- to_uint64(y3);
+        c4: uint64 <- to_uint64(y4);
+        _: atom <- write_buf(w, ci, to_uint16(to_int64(pqc_mlkem1024_decompress5((c0 band 31)))));
+        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(pqc_mlkem1024_decompress5(((c0 shr 5)) bor ((c1 band 3) shl 3)))));
+        _: atom <- write_buf(w, ci + 2, to_uint16(to_int64(pqc_mlkem1024_decompress5(((c1 shr 2) band 31)))));
+        _: atom <- write_buf(w, ci + 3, to_uint16(to_int64(pqc_mlkem1024_decompress5(((c1 shr 7)) bor ((c2 band 15) shl 1)))));
+        _: atom <- write_buf(w, ci + 4, to_uint16(to_int64(pqc_mlkem1024_decompress5(((c2 shr 4)) bor ((c3 band 1) shl 4)))));
+        _: atom <- write_buf(w, ci + 5, to_uint16(to_int64(pqc_mlkem1024_decompress5(((c3 shr 1) band 31)))));
+        _: atom <- write_buf(w, ci + 6, to_uint16(to_int64(pqc_mlkem1024_decompress5(((c3 shr 6)) bor ((c4 band 7) shl 2)))));
+        _: atom <- write_buf(w, ci + 7, to_uint16(to_int64(pqc_mlkem1024_decompress5((c4 shr 3)))))
+    produces
+        pure 1
+    end
+}
+
+// Compress_1 then ByteEncode_1: a polynomial into the 32 bytes of a message, in the scratch.
+fn pqc_mlkem1024_pack1_b(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), at: int64, g: int64) -> atom {
+    case g >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_pack1_b(rw, w, base, rb, b, at, g + pqc_mlkem1024_pack1_b_group(rw, w, base + 8 * g, rb, b, at + 1 * g))
+    }
+}
+
+// 8 coefficients into 1 byte. Returns 1.
+fn pqc_mlkem1024_pack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        x0: uint16 <- read_buf(w, ci);
+        x1: uint16 <- read_buf(w, ci + 1);
+        x2: uint16 <- read_buf(w, ci + 2);
+        x3: uint16 <- read_buf(w, ci + 3);
+        x4: uint16 <- read_buf(w, ci + 4);
+        x5: uint16 <- read_buf(w, ci + 5);
+        x6: uint16 <- read_buf(w, ci + 6);
+        x7: uint16 <- read_buf(w, ci + 7);
+        t0: uint64 <- pqc_mlkem1024_compress1(to_uint64(x0));
+        t1: uint64 <- pqc_mlkem1024_compress1(to_uint64(x1));
+        t2: uint64 <- pqc_mlkem1024_compress1(to_uint64(x2));
+        t3: uint64 <- pqc_mlkem1024_compress1(to_uint64(x3));
+        t4: uint64 <- pqc_mlkem1024_compress1(to_uint64(x4));
+        t5: uint64 <- pqc_mlkem1024_compress1(to_uint64(x5));
+        t6: uint64 <- pqc_mlkem1024_compress1(to_uint64(x6));
+        t7: uint64 <- pqc_mlkem1024_compress1(to_uint64(x7));
+        _: atom <- write_buf(b, bi, to_uint8(to_int64((((((((t0) bor (t1 shl 1)) bor (t2 shl 2)) bor (t3 shl 3)) bor (t4 shl 4)) bor (t5 shl 5)) bor (t6 shl 6)) bor (t7 shl 7))))
+    produces
+        pure 1
+    end
+}
+
+// ByteDecode_1 then Decompress_1: the 32 bytes of a message, in the scratch, into a polynomial.
+fn pqc_mlkem1024_unpack1_b(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), at: int64, g: int64) -> atom {
+    case g >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_unpack1_b(rw, w, base, rb, b, at, g + pqc_mlkem1024_unpack1_b_group(rw, w, base + 8 * g, rb, b, at + 1 * g))
+    }
+}
+
+// 1 byte into 8 coefficients. Returns 1.
+fn pqc_mlkem1024_unpack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(b, bi);
+        c0: uint64 <- to_uint64(y0);
+        _: atom <- write_buf(w, ci, to_uint16(to_int64(pqc_mlkem1024_decompress1((c0 band 1)))));
+        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(pqc_mlkem1024_decompress1(((c0 shr 1) band 1)))));
+        _: atom <- write_buf(w, ci + 2, to_uint16(to_int64(pqc_mlkem1024_decompress1(((c0 shr 2) band 1)))));
+        _: atom <- write_buf(w, ci + 3, to_uint16(to_int64(pqc_mlkem1024_decompress1(((c0 shr 3) band 1)))));
+        _: atom <- write_buf(w, ci + 4, to_uint16(to_int64(pqc_mlkem1024_decompress1(((c0 shr 4) band 1)))));
+        _: atom <- write_buf(w, ci + 5, to_uint16(to_int64(pqc_mlkem1024_decompress1(((c0 shr 5) band 1)))));
+        _: atom <- write_buf(w, ci + 6, to_uint16(to_int64(pqc_mlkem1024_decompress1(((c0 shr 6) band 1)))));
+        _: atom <- write_buf(w, ci + 7, to_uint16(to_int64(pqc_mlkem1024_decompress1((c0 shr 7)))))
+    produces
+        pure 1
+    end
+}
+
+// --- K-PKE, the public-key encryption inside ML-KEM (FIPS 203 algorithms 13, 14 and 15) ----------------------------
+
+// K-PKE.KeyGen. rho is at b[0 .. 31] and sigma at b[32 .. 63]. s and e are sampled and transformed; t = A s + e,
+// each entry of A sampled as it is used (A[i][j] from rho, j, i); t and rho go to ek, and s to the front of dk.
+fn pqc_mlkem1024_pke_keygen(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> atom {
+    sequence
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 0, rb, b, 32, 0);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 0);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 256, rb, b, 32, 1);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 256);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 512, rb, b, 32, 2);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 512);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 768, rb, b, 32, 3);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 768);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1024, rb, b, 32, 4);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 1024);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1280, rb, b, 32, 5);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 1280);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1536, rb, b, 32, 6);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 1536);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1792, rb, b, 32, 7);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 1792);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1024, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1024, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1024, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1024, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1280, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1280, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1280, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1280, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1536, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1536, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1536, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1536, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1792, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1792, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1792, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 1792, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_pack12_1568(rw, w, 1024, re, ek, 0, 0);
+        _: atom <- pqc_mlkem1024_pack12_1568(rw, w, 1280, re, ek, 384, 0);
+        _: atom <- pqc_mlkem1024_pack12_1568(rw, w, 1536, re, ek, 768, 0);
+        _: atom <- pqc_mlkem1024_pack12_1568(rw, w, 1792, re, ek, 1152, 0);
+        _: atom <- pqc_mlkem1024_b_to_1568(rb, b, 0, re, ek, 1536, 32);
+        _: atom <- pqc_mlkem1024_pack12_3168(rw, w, 0, rk, dk, 0, 0);
+        _: atom <- pqc_mlkem1024_pack12_3168(rw, w, 256, rk, dk, 384, 0);
+        _: atom <- pqc_mlkem1024_pack12_3168(rw, w, 512, rk, dk, 768, 0);
+        _: atom <- pqc_mlkem1024_pack12_3168(rw, w, 768, rk, dk, 1152, 0)
+    produces
+        pure :pqc_done
+    end
+}
+
+// K-PKE.Encrypt of the message at b[128 .. 159] under ek, with the noise seed r at b[32 .. 63] and rho at
+// b[0 .. 31], into ct. y, e1 and e2 are sampled; u = InvNTT(A^T y) + e1, compressed to 11 bits; v =
+// InvNTT(t y) + e2 + the message, compressed to 5 bits.
+fn pqc_mlkem1024_pke_encrypt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568)) -> atom {
+    sequence
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 0, rb, b, 32, 0);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 0);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 256, rb, b, 32, 1);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 256);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 512, rb, b, 32, 2);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 512);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 768, rb, b, 32, 3);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 768);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1024, rb, b, 32, 4);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1280, rb, b, 32, 5);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1536, rb, b, 32, 6);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 1792, rb, b, 32, 7);
+        _: atom <- pqc_mlkem1024_sample_cbd(rw, w, 2304, rb, b, 32, 8);
+        _: atom <- pqc_mlkem1024_zero(rw, w, 2560, 2816);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 0, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_inv_ntt(rw, w, 2560);
+        _: atom <- pqc_mlkem1024_add_into(rw, w, 1024, 2560, 0);
+        _: atom <- pqc_mlkem1024_pack11_1568(rw, w, 1024, rx, ct, 0, 0);
+        _: atom <- pqc_mlkem1024_zero(rw, w, 2560, 2816);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 1, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_inv_ntt(rw, w, 2560);
+        _: atom <- pqc_mlkem1024_add_into(rw, w, 1280, 2560, 0);
+        _: atom <- pqc_mlkem1024_pack11_1568(rw, w, 1280, rx, ct, 352, 0);
+        _: atom <- pqc_mlkem1024_zero(rw, w, 2560, 2816);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 2, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_inv_ntt(rw, w, 2560);
+        _: atom <- pqc_mlkem1024_add_into(rw, w, 1536, 2560, 0);
+        _: atom <- pqc_mlkem1024_pack11_1568(rw, w, 1536, rx, ct, 704, 0);
+        _: atom <- pqc_mlkem1024_zero(rw, w, 2560, 2816);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 1);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 2);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_sample_ntt(rw, w, 2048, rb, b, 3, 3);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_inv_ntt(rw, w, 2560);
+        _: atom <- pqc_mlkem1024_add_into(rw, w, 1792, 2560, 0);
+        _: atom <- pqc_mlkem1024_pack11_1568(rw, w, 1792, rx, ct, 1056, 0);
+        _: atom <- pqc_mlkem1024_zero(rw, w, 2560, 2816);
+        _: atom <- pqc_mlkem1024_unpack12_1568(rw, w, 2048, re, ek, 0, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_unpack12_1568(rw, w, 2048, re, ek, 384, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_unpack12_1568(rw, w, 2048, re, ek, 768, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_unpack12_1568(rw, w, 2048, re, ek, 1152, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_inv_ntt(rw, w, 2560);
+        _: atom <- pqc_mlkem1024_add_into(rw, w, 2560, 2304, 0);
+        _: atom <- pqc_mlkem1024_unpack1_b(rw, w, 2048, rb, b, 128, 0);
+        _: atom <- pqc_mlkem1024_add_into(rw, w, 2560, 2048, 0);
+        _: atom <- pqc_mlkem1024_pack5_1568(rw, w, 2560, rx, ct, 1408, 0)
+    produces
+        pure :pqc_done
+    end
+}
+
+// K-PKE.Decrypt of ct with the s at the front of dk: the message v - InvNTT(s NTT(u)), rounded to bits, written
+// to b[128 .. 159].
+fn pqc_mlkem1024_pke_decrypt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568)) -> atom {
+    sequence
+        _: atom <- pqc_mlkem1024_unpack11_1568(rw, w, 0, rx, ct, 0, 0);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 0);
+        _: atom <- pqc_mlkem1024_unpack11_1568(rw, w, 256, rx, ct, 352, 0);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 256);
+        _: atom <- pqc_mlkem1024_unpack11_1568(rw, w, 512, rx, ct, 704, 0);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 512);
+        _: atom <- pqc_mlkem1024_unpack11_1568(rw, w, 768, rx, ct, 1056, 0);
+        _: atom <- pqc_mlkem1024_ntt(rw, w, 768);
+        _: atom <- pqc_mlkem1024_unpack5_1568(rw, w, 2304, rx, ct, 1408, 0);
+        _: atom <- pqc_mlkem1024_zero(rw, w, 2560, 2816);
+        _: atom <- pqc_mlkem1024_unpack12_3168(rw, w, 2048, rk, dk, 0, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 0, 0);
+        _: atom <- pqc_mlkem1024_unpack12_3168(rw, w, 2048, rk, dk, 384, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 256, 0);
+        _: atom <- pqc_mlkem1024_unpack12_3168(rw, w, 2048, rk, dk, 768, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 512, 0);
+        _: atom <- pqc_mlkem1024_unpack12_3168(rw, w, 2048, rk, dk, 1152, 0);
+        _: atom <- pqc_mlkem1024_multiply_add(rw, w, 2560, 2048, 768, 0);
+        _: atom <- pqc_mlkem1024_inv_ntt(rw, w, 2560);
+        _: atom <- pqc_mlkem1024_sub_into(rw, w, 2304, 2560, 0);
+        _: atom <- pqc_mlkem1024_pack1_b(rw, w, 2304, rb, b, 128, 0)
+    produces
+        pure :pqc_done
+    end
+}
+
+// --- ML-KEM (FIPS 203 algorithms 16 to 21) -------------------------------------------------------------------------
+
+// ML-KEM.KeyGen_internal. The seed is d followed by z, 32 bytes each.
+fn pqc_mlkem1024_keygen_from_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 64), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> atom {
+    sequence proc[mem(normal)]
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        w: buf(LW, normal, uint16, 3328) <- alloc_buf(rw, 3328);
+        LB: lifetime <- fresh_lifetime();
+        rb: region(LB, normal) <- alloc_region(normal);
+        b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
+        _: atom <- pqc_mlkem1024_fill_zetas(rw, w);
+        _: atom <- pqc_mlkem1024_fill_gammas(rw, w);
+        _: atom <- pqc_mlkem1024_b_from_64(rd, seed, 0, rb, b, 192, 32);
+        _: atom <- write_buf(b, 224, 4);
+        _: atom <- pqc_mlkem1024_hash_g(rb, b, 33);
+        _: atom <- pqc_mlkem1024_move_b(rb, b, 64, 0, 64);
+        _: atom <- pqc_mlkem1024_pke_keygen(rw, w, rb, b, re, ek, rk, dk);
+        _: atom <- pqc_mlkem1024_from_1568_to_3168(re, ek, 0, rk, dk, 1536, 1568);
+        _: atom <- pqc_mlkem1024_hash_ek(re, ek, rb, b, 160);
+        _: atom <- pqc_mlkem1024_b_to_3168(rb, b, 160, rk, dk, 3104, 32);
+        _: atom <- pqc_mlkem1024_b_from_64(rd, seed, 32, rb, b, 192, 32);
+        _: atom <- pqc_mlkem1024_b_to_3168(rb, b, 192, rk, dk, 3136, 32);
+        _: atom <- zeroize(rw, w);
+        _: atom <- zeroize(rb, b)
+    produces
+        pure :pqc_done
+    end
+}
+
+// ML-KEM.KeyGen: a new key pair from 64 bytes of the system's random source.
+fn pqc_mlkem1024_keygen(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> atom {
+    sequence proc[mem(normal), entropy]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        seed: buf(LD, normal, uint8, 64) <- alloc_buf(rd, 64);
+        _: atom <- random_bytes(rd, seed, 64);
+        _: atom <- pqc_mlkem1024_keygen_from_seed(rd, seed, re, ek, rk, dk);
+        _: atom <- zeroize(rd, seed)
+    produces
+        pure :pqc_done
+    end
+}
+
+// How many of the 1024 coefficients of an encapsulation key are not below q (the modulus check of section 7.2).
+fn pqc_mlkem1024_bad_coefficients(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), g: int64, bad: int64) -> int64 {
+    case g >= 512 of {
+        true -> bad;
+        false -> pqc_mlkem1024_bad_coefficients(re, ek, g + 1, bad + pqc_mlkem1024_bad_pair(re, ek, 3 * g))
+    }
+}
+
+fn pqc_mlkem1024_bad_pair(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), at: int64) -> int64 {
+    sequence proc[mem(normal)]
+        y0: uint8 <- read_buf(ek, at);
+        y1: uint8 <- read_buf(ek, at + 1);
+        y2: uint8 <- read_buf(ek, at + 2);
+        x0: int64 <- to_int64(y0);
+        x1: int64 <- to_int64(y1);
+        x2: int64 <- to_int64(y2)
+    produces
+        pure pqc_mlkem1024_not_below_q(x0 + 256 * (x1 % 16)) + pqc_mlkem1024_not_below_q(x1 / 16 + 16 * x2)
+    end
+}
+
+fn pqc_mlkem1024_not_below_q(c: int64) -> int64 {
+    case c < 3329 of {
+        true -> 0;
+        false -> 1
+    }
+}
+
+// ML-KEM.Encaps_internal, after the check of ek. The 32 random bytes are m.
+fn pqc_mlkem1024_encaps_from_seed(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rm: region(LM, normal), m: buf(LM, normal, uint8, 32), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> :pqc_done | :pqc_mlkem_bad_encapsulation_key {
+    case pqc_mlkem1024_bad_coefficients(re, ek, 0, 0) of {
+        0 -> pqc_mlkem1024_encapsulated(re, ek, rm, m, rx, ct, rs, ss);
+        _: int64 -> :pqc_mlkem_bad_encapsulation_key
+    }
+}
+
+fn pqc_mlkem1024_encapsulated(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rm: region(LM, normal), m: buf(LM, normal, uint8, 32), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> :pqc_done | :pqc_mlkem_bad_encapsulation_key {
+    sequence proc[mem(normal)]
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        w: buf(LW, normal, uint16, 3328) <- alloc_buf(rw, 3328);
+        LB: lifetime <- fresh_lifetime();
+        rb: region(LB, normal) <- alloc_region(normal);
+        b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
+        _: atom <- pqc_mlkem1024_fill_zetas(rw, w);
+        _: atom <- pqc_mlkem1024_fill_gammas(rw, w);
+        _: atom <- pqc_mlkem1024_b_from_32(rm, m, 0, rb, b, 128, 32);
+        _: atom <- pqc_mlkem1024_move_b(rb, b, 128, 192, 32);
+        _: atom <- pqc_mlkem1024_hash_ek(re, ek, rb, b, 224);
+        _: atom <- pqc_mlkem1024_hash_g(rb, b, 64);
+        _: atom <- pqc_mlkem1024_move_b(rb, b, 96, 32, 32);
+        _: atom <- pqc_mlkem1024_b_from_1568(re, ek, 1536, rb, b, 0, 32);
+        _: atom <- pqc_mlkem1024_pke_encrypt(rw, w, rb, b, re, ek, rx, ct);
+        _: atom <- pqc_mlkem1024_b_to_32(rb, b, 64, rs, ss, 0, 32);
+        _: atom <- zeroize(rw, w);
+        _: atom <- zeroize(rb, b)
+    produces
+        pure :pqc_done
+    end
+}
+
+// ML-KEM.Encaps: a shared secret and its ciphertext, from 32 bytes of the system's random source.
+fn pqc_mlkem1024_encaps(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> :pqc_done | :pqc_mlkem_bad_encapsulation_key {
+    sequence proc[mem(normal), entropy]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        m: buf(LM, normal, uint8, 32) <- alloc_buf(rm, 32);
+        _: atom <- random_bytes(rm, m, 32);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024_encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
+        _: atom <- zeroize(rm, m)
+    produces
+        pure answer
+    end
+}
+
+// The hash check of section 7.3: the hash of the encapsulation key inside dk is the hash dk holds.
+fn pqc_mlkem1024_dk_is_consistent(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> boolean {
+    sequence proc[mem(normal)]
+        LB: lifetime <- fresh_lifetime();
+        rb: region(LB, normal) <- alloc_region(normal);
+        b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
+        _: atom <- pqc_mlkem1024_hash_ek_in_dk(rk, dk, rb, b, 160);
+        _: atom <- pqc_mlkem1024_b_from_3168(rk, dk, 3104, rb, b, 192, 32);
+        differing: int64 <- pqc_mlkem1024_differences(rb, b, 0, 0)
+    produces
+        pure differing == 0
+    end
+}
+
+// How many of the 32 bytes at b[160 ..] differ from those at b[192 ..]. Both are public hashes.
+fn pqc_mlkem1024_differences(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64, count: int64) -> int64 {
+    case i >= 32 of {
+        true -> count;
+        false -> pqc_mlkem1024_differences(rb, b, i + 1, count + pqc_mlkem1024_differs(pqc_mlkem1024_byte_b(rb, b, 160 + i), pqc_mlkem1024_byte_b(rb, b, 192 + i)))
+    }
+}
+
+fn pqc_mlkem1024_differs(x: uint8, y: uint8) -> int64 {
+    case x == y of {
+        true -> 0;
+        false -> 1
+    }
+}
+
+// ML-KEM.Decaps, with the check of dk first.
+fn pqc_mlkem1024_decaps(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> :pqc_done | :pqc_mlkem_bad_decapsulation_key {
+    case pqc_mlkem1024_dk_is_consistent(rk, dk) of {
+        true -> pqc_mlkem1024_decapsulated(rk, dk, rx, ct, rs, ss);
+        false -> :pqc_mlkem_bad_decapsulation_key
+    }
+}
+
+// ML-KEM.Decaps_internal. The message is decrypted and encrypted again with the randomness it gives. If that
+// makes the ciphertext that was received, the shared secret is the one G gave; if not, it is J(z, ct). Both are
+// computed every time, the two ciphertexts are compared in constant time, and the choice is made with a mask.
+fn pqc_mlkem1024_decapsulated(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> :pqc_done | :pqc_mlkem_bad_decapsulation_key {
+    sequence proc[mem(normal)]
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        w: buf(LW, normal, uint16, 3328) <- alloc_buf(rw, 3328);
+        LB: lifetime <- fresh_lifetime();
+        rb: region(LB, normal) <- alloc_region(normal);
+        b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        LU: lifetime <- fresh_lifetime();
+        ru: region(LU, normal) <- alloc_region(normal);
+        ek_copy: buf(LU, normal, uint8, 1568) <- alloc_buf(ru, 1568);
+        received: buf(LT, normal, uint8, 1568) <- alloc_buf(rt, 1568);
+        again: buf(LT, normal, uint8, 1568) <- alloc_buf(rt, 1568);
+        _: atom <- pqc_mlkem1024_fill_zetas(rw, w);
+        _: atom <- pqc_mlkem1024_fill_gammas(rw, w);
+        _: atom <- pqc_mlkem1024_pke_decrypt(rw, w, rb, b, rk, dk, rx, ct);
+        _: atom <- pqc_mlkem1024_move_b(rb, b, 128, 192, 32);
+        _: atom <- pqc_mlkem1024_b_from_3168(rk, dk, 3104, rb, b, 224, 32);
+        _: atom <- pqc_mlkem1024_hash_g(rb, b, 64);
+        _: atom <- pqc_mlkem1024_move_b(rb, b, 96, 32, 32);
+        _: atom <- pqc_mlkem1024_b_from_3168(rk, dk, 3072, rb, b, 0, 32);
+        _: atom <- pqc_mlkem1024_from_3168_to_1568(rk, dk, 1536, ru, ek_copy, 0, 1568);
+        _: atom <- pqc_mlkem1024_pke_encrypt(rw, w, rb, b, ru, ek_copy, rt, again);
+        _: atom <- pqc_mlkem1024_hash_j(rk, dk, rx, ct, rb, b);
+        _: atom <- pqc_mlkem1024_from_1568_to_1568(rx, ct, 0, rt, received, 0, 1568);
+        same: uint64 <- con_time_buf_eq(rt, received, again);
+        _: atom <- pqc_mlkem1024_choose(rb, b, rs, ss, to_uint8(to_int64(same band 255)), 0);
+        _: atom <- zeroize(rw, w);
+        _: atom <- zeroize(rb, b);
+        _: atom <- zeroize(rt, again)
+    produces
+        pure :pqc_done
+    end
+}
+
+// ss[i] = b[64 + i] where the mask is all ones (the ciphertexts matched), b[160 + i] where it is zero.
+fn pqc_mlkem1024_choose(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), mask: uint8, i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> pqc_mlkem1024_choose(rb, b, rs, ss, mask, i + pqc_mlkem1024_choose_byte(rb, b, rs, ss, mask, i))
+    }
+}
+
+fn pqc_mlkem1024_choose_byte(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), mask: uint8, i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(ss, i, con_time_select(mask, read_buf(b, 64 + i), read_buf(b, 160 + i)))
+    produces
+        pure 1
+    end
+}
+
+// ====================================================================================================
+// From lib/actors/pqc_kem.silica
+// ====================================================================================================
+
+// pqc_kem: the actor for ML-KEM-1024 key establishment. It is in the extension's group PqcKeys and is registered
+// as :pqc_kem.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_kem behavior=serve group=PqcKeys needs=key_deriver
+// pqc-actor-does ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver
+//
+// No secret goes back to the program that asked. A decapsulation key is made here and kept here, in this actor's
+// state, under a handle. A shared secret, whether from an encapsulation or a decapsulation, is cast straight to
+// :pqc_key_deriver, which keeps it under a handle of its own and answers the requester. What the program gets
+// is public (an encapsulation key, a ciphertext) or a handle.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the one state record every actor of the extension has, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_mlkem_keygen     Makes a key pair. Answer from :pqc_kem: data: the encapsulation key (1568 bytes, public,
+//                         to give to the other side); key_id: the handle of the decapsulation key kept here.
+//   :pqc_mlkem_encaps     data: the other side's encapsulation key. Answer from :pqc_key_deriver: data: the
+//                         ciphertext (1568 bytes, to send to the other side); key_id: the handle of the shared
+//                         secret kept in :pqc_key_deriver.
+//   :pqc_mlkem_decaps     key_id: a decapsulation key kept here; data: the ciphertext received. Answer from
+//                         :pqc_key_deriver: key_id: the handle of the shared secret kept in :pqc_key_deriver.
+//   :pqc_forget_key       key_id: a handle. Removes that decapsulation key from this actor.
+//
+// The answer to encaps and decaps comes from :pqc_key_deriver (its reply_to says so), once it holds the
+// secret, so a request that names the handle cannot arrive before the secret does. The handle is one of
+// :pqc_key_deriver's: use it there, with :pqc_hkdf_extract_sha384 and the rest.
+//
+// A ciphertext that is not the one the other side made is not refused: ML-KEM then gives a secret that no one
+// else has, so the two sides fail to agree on keys, and the first message sealed by one is refused by the
+// other's :pqc_cipher.
+//
+// Answers other than :pqc_done, all from :pqc_kem
+//   :pqc_unknown_key                     this actor keeps nothing under key_id
+//   :pqc_bad_key_length                  the encapsulation key is not 1568 bytes
+//   :pqc_bad_ciphertext_length           the ciphertext is not 1568 bytes
+//   :pqc_mlkem_bad_encapsulation_key     the encapsulation key fails the check of FIPS 203 section 7.2
+//   :pqc_mlkem_bad_decapsulation_key     the decapsulation key fails the check of section 7.3 (it was made here,
+//                                        so this means the actor's memory was damaged)
+//   :pqc_unknown_operation               op is none of the above
+
+// The behavior: one request in; one answer cast back, by this actor or by :pqc_key_deriver; and the new state.
+fn pqc_kem_serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_mlkem_keygen -> pqc_kem_generated(request, state, pqc_kem_new_pair());
+        :pqc_mlkem_encaps -> pqc_kem_encapsulate(request, state);
+        :pqc_mlkem_decaps -> pqc_kem_with_key_of(request, state, :pqc_decaps);
+        :pqc_forget_key -> pqc_kem_with_key_of(request, state, :pqc_forget);
+        _: atom -> pqc_kem_refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn pqc_kem_reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_kem, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request that is not done, with the reason. The state does not change.
+fn pqc_kem_refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_kem_reply(request, why, "", 0)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the key table ---------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
+// kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+
+fn pqc_kem_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> pqc_kem_find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more key at its front.
+fn pqc_kem_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the key that has this handle. The runtime clears the memory of a key that is no longer
+// part of the state (Silica clears all memory on release).
+fn pqc_kem_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> pqc_kem_with_key(pqc_kem_without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// Keeps the decapsulation key of a new pair and answers with the encapsulation key and the handle.
+fn pqc_kem_generated(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, pair: { ek: string, dk: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_kem_reply(request, :pqc_done, pair.ek, state.next)
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: pqc_kem_with_key(state.keys, state.next, pair.dk) })
+    end
+}
+
+fn pqc_kem_with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_decaps | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- pqc_kem_find(state.keys, request.key_id);
+    case held.found of {
+        false -> pqc_kem_refuse(request, state, :pqc_unknown_key);
+        true -> case work of {
+            :pqc_decaps -> pqc_kem_decapsulate(request, state, held.key);
+            :pqc_forget -> pqc_kem_forgotten(request, { next: state.next, keys: pqc_kem_without(state.keys, request.key_id) })
+        }
+    }
+}
+
+fn pqc_kem_forgotten(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_kem_reply(request, :pqc_done, "", request.key_id)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn pqc_kem_encapsulate(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.data) == 1568 of {
+        false -> pqc_kem_refuse(request, state, :pqc_bad_key_length);
+        true -> pqc_kem_handed_or_refused(request, state, pqc_kem_encapsulated(request.data))
+    }
+}
+
+fn pqc_kem_decapsulate(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, dk: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.data) == 1568 of {
+        false -> pqc_kem_refuse(request, state, :pqc_bad_ciphertext_length);
+        true -> pqc_kem_handed_or_refused(request, state, pqc_kem_decapsulated(dk, request.data))
+    }
+}
+
+// Hands the shared secret to :pqc_key_deriver, or answers why there is none.
+fn pqc_kem_handed_or_refused(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, secret: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case made.answer == :pqc_done of {
+        false -> pqc_kem_refuse(request, state, made.answer);
+        true -> pqc_kem_handed_over(request, state, made.secret, made.data)
+    }
+}
+
+// Casts the secret straight to :pqc_key_deriver, marked as a hand-over, with the requester's op, id and
+// reply_to and the data to give back. :pqc_key_deriver keeps the secret and answers the requester itself, so
+// this actor sends no answer. :pqc_key_deriver is always in a package that has this actor (tools/package.py
+// adds it), and it is in the same group.
+fn pqc_kem_handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: data, key: secret, info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- strings in, pqc_mlkem1024 underneath, strings out ------------------------------------------------------------
+
+fn pqc_kem_new_pair() -> { ek: string, dk: string } {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_mlkem1024_keygen(re, ek, rk, dk);
+        ek_text: string <- pqc_strings_text_of_ek1568(re, ek);
+        dk_text: string <- pqc_strings_text_of_dk3168(rk, dk);
+        _: atom <- zeroize(rk, dk)
+    produces
+        pure { ek: ek_text, dk: dk_text }
+    end
+}
+
+fn pqc_kem_encapsulated(ek_text: string) -> { answer: atom, data: string, secret: string } {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_strings_load_ek1568(re, ek, ek_text, 0);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024_encaps(re, ek, rx, ct, rs, ss);
+        ct_text: string <- pqc_strings_text_of_ct1568(rx, ct);
+        secret: string <- pqc_strings_text_of_ss32(rs, ss);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure { answer: answer, data: ct_text, secret: secret }
+    end
+}
+
+fn pqc_kem_decapsulated(dk_text: string, ct_text: string) -> { answer: atom, data: string, secret: string } {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_strings_load_dk3168(rk, dk, dk_text, 0);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- pqc_strings_load_ct1568(rx, ct, ct_text, 0);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024_decaps(rk, dk, rx, ct, rs, ss);
+        secret: string <- pqc_strings_text_of_ss32(rs, ss);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure { answer: answer, data: "", secret: secret }
+    end
+}
+
+// ====================================================================================================
 // From lib/mac/pqc_hmac.silica
 // ====================================================================================================
 
@@ -2902,6 +5686,9 @@ fn pqc_hkdf_expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), r
 //                                    Answer :pqc_done or :pqc_hmac_tag_mismatch.
 //   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
 //
+// A shared secret from :pqc_kem arrives here as a hand-over (a request whose answer field is :pqc_handoff): this
+// actor keeps it and answers :pqc_kem's requester, with the handle, in :pqc_kem's place.
+//
 // Answers other than :pqc_done
 //   :pqc_unknown_key            this actor keeps nothing under key_id
 //   :pqc_bad_key_length         the PRK is not as long as the hash's output
@@ -2915,6 +5702,24 @@ fn pqc_hkdf_expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), r
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn pqc_key_deriver_serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.answer == :pqc_handoff of {
+        true -> pqc_key_deriver_taken_over(request, state);
+        false -> pqc_key_deriver_served(request, state)
+    }
+}
+
+// A hand-over from another actor of the extension (:pqc_kem): the secret is in `key`, and op, id, reply_to and
+// data are the requester's. Keeps the secret and answers the requester in the other actor's place, with the
+// handle and the data.
+fn pqc_key_deriver_taken_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_key_deriver_reply(request, :pqc_done, request.data, state.next)
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: pqc_key_deriver_with_key(state.keys, state.next, request.key) })
+    end
+}
+
+fn pqc_key_deriver_served(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
         :pqc_keep_secret -> pqc_key_deriver_kept(request, state, request.key);
         :pqc_hkdf_extract_sha384 -> pqc_key_deriver_with_secret(request, state, :pqc_extract, :pqc_sha384);
