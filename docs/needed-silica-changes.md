@@ -10,21 +10,21 @@ This document lists the changes to Silica that would make that work fast and saf
 
 "Tested" means the behaviour was checked on the compiler named above. Every other item comes from the specification or from what the algorithms need.
 
-Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS and both boards contain them (PR #108); the Linux x86-64 compiler follows in a separate PR, and the Linux AArch64 one is still to be built. Items 2 and 3 are done on branch pqc-entropy-inline and item 4 on branch pqc-constant-time, awaiting merge. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Once items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
+Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS and both boards contain them (PR #108); the Linux x86-64 compiler follows in a separate PR, and the Linux AArch64 one is still to be built. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Item 19 is done in branch pqc-ct-buf-eq, awaiting merge. Item 9 is done in branch pqc-byte-order, awaiting merge; hash and packing code can replace its `read_buf`-plus-shift word loads with these calls. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
 
 ## Summary
 
 | # | Change | Priority | Status |
 |---|---|---|---|
 | 1 | `bxor` operator | Must have | Done — merged (PR #107) |
-| 2 | Inline small pure functions | Must have | Done on branch pqc-entropy-inline (`inline_fn`), awaiting PR |
-| 3 | CSPRNG built-in | Must have | Done on branch pqc-entropy-inline (`random_bytes`, `entropy` effect), awaiting PR |
-| 4 | Constant-time guarantees | Must have | Done on branch pqc-constant-time (`con_time_fn`, `con_time_eq/lt/select`, `zeroize`), trials on other targets in progress |
+| 2 | Inline small pure functions | Must have | Done — merged (PR #109), as `inline_fn` |
+| 3 | CSPRNG built-in | Must have | Done — merged (PR #109), as `random_bytes` and the `entropy` effect |
+| 4 | Constant-time guarantees | Must have | Done — merged (PR #110), as `con_time_fn`, `con_time_eq/lt/select` and `zeroize` |
 | 5 | Arithmetic shift right for signed integers | Must have | Done — merged (PR #107), as the `sar` operator |
 | 6 | `rotl` / `rotr` operators | Should have | Done — merged (PR #107) |
 | 7 | Bitwise operators on every unsigned width | Should have | Done — merged (PR #107); spec §7.3.1 updated, trials for every width |
 | 8 | Read-only constant tables in flash | Should have | Planned (not started) |
-| 9 | Byte-order loads and stores | Should have | Planned (not started) |
+| 9 | Byte-order loads and stores | Should have | Done, in PR (branch pqc-byte-order), awaiting merge, as `read_buf_le16/32/64`, `read_buf_be16/32/64` and the matching `write_buf_*` |
 | 10 | Buffer views | Should have | Planned (not started) |
 | 11 | Bulk copy and fill | Should have | Planned (not started) |
 | 12 | Bounds-check hoisting | Should have | Planned (not started) |
@@ -34,23 +34,23 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
 | 18 | Buffer XOR builtin | Should have | Planned, as part of item 11 |
-| 19 | Constant-time buffer equality builtin | Must have | Planned, follow-up to item 4; needed by ML-KEM decapsulation |
+| 19 | Constant-time buffer equality builtin | Must have | Done, in PR (branch pqc-ct-buf-eq), awaiting merge, as `con_time_buf_eq` |
 
 ## Completeness
 
-As of 2026-12-08.
+As of 2026-12-09.
 
 | # | Implemented | Spec | Trials | macOS verified | Linux x86-64 verified | Linux AArch64 verified | Boards compiled | Boards run | Merged to main | In a release |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 2 | ✅ | ✅ | ✅ | ✅ | ◐ | — | ✅ | — | — | — |
-| 3 | ✅ | ✅ | ✅ | ✅ | ◐ | — | ✅ | — | — | — |
-| 4 | ✅ | ✅ | ✅ | ✅ | — | — | ◐ | — | — | — |
+| 2 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 3 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 4 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 5 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 6 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 7 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 8 | — | — | — | — | — | — | — | — | — | — |
-| 9 | — | — | — | — | — | — | — | — | — | — |
+| 9 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — |
 | 10 | — | — | — | — | — | — | — | — | — | — |
 | 11 | — | — | — | — | — | — | — | — | — | — |
 | 12 | — | — | — | — | — | — | — | — | — | — |
@@ -60,16 +60,16 @@ As of 2026-12-08.
 | 16 | — | — | — | — | — | — | — | — | — | — |
 | 17 | ✅ | n/a | — | ◐ | n/a | n/a | n/a | n/a | ✅ | — |
 | 18 | — | — | — | — | — | — | — | — | — | — |
-| 19 | — | — | — | — | — | — | — | — | — | — |
+| 19 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
 Notes:
 
 - Item 17: macOS is partial because the trials do not exercise the project Makefile.
-- Items 2 and 3: Linux x86-64 is partial because the suites are still running. The ESP32-S3 runtime is also assembled. The STM32 runtime is not assembled yet.
-- Item 4: boards compiled is partial because that work is in progress.
-- Items 2 and 3 are on branch pqc-entropy-inline. Item 4 is on branch pqc-constant-time.
+- Items 2, 3, 4 and 19: Linux x86-64 verified on 2026-12-08 with the compiler built from branch pqc-ct-buf-eq (con_time, entropy and inline_fn suites pass). The ESP32-S3 and STM32 outputs, runtime included, assemble with each board's assembler.
+- Items 2 and 3 are merged in PR #109. Item 4 is merged in PR #110.
+- Item 19 is in branch pqc-ct-buf-eq (commits 115dd9c338 and 1f48b52ef7), awaiting merge. The second commit publishes the Mac, linux_x86_64, ESP32-S3 and STM32 compilers that contain it.
 - "Boards run" means executed in QEMU or on hardware. That is not yet possible from the Mac used. The CI emulator run after merge will be the first.
 - The published compilers for macOS and both boards are merged (PR #108); the Linux x86-64 compiler follows in a separate PR.
 
@@ -93,7 +93,7 @@ Without these the code is very slow or cannot be made safe.
 
 ### 2. Inline small pure functions
 
-**Status:** Done on branch pqc-entropy-inline; awaiting merge.
+**Status:** Done — merged in Silica main (PR #109).
 
 **Why:** A pure helper of four operations compiled to a full call: ADRP/ADD/BLR at the call site, then a frame push, four pairs of callee-saved registers stored and reloaded, and a return. That is about 12 instructions of overhead around 4 instructions of work. Every bit helper (rotate, mask, constant-time select) pays it on every use, and crypto inner loops are made of such helpers.
 
@@ -103,7 +103,7 @@ Without these the code is very slow or cannot be made safe.
 
 ### 3. A CSPRNG built-in
 
-**Status:** Done on branch pqc-entropy-inline; awaiting merge.
+**Status:** Done — merged in Silica main (PR #109).
 
 **Why:** Every key generation, ML-KEM encapsulation and hedged ML-DSA signature needs fresh random seeds from an approved source.
 
@@ -116,7 +116,7 @@ Without these the code is very slow or cannot be made safe.
 
 ### 4. Constant-time guarantees
 
-**Status:** Done on branch pqc-constant-time; trials on the other targets in progress.
+**Status:** Done — merged in Silica main (PR #110).
 
 **Why:** Secret-dependent branches and memory addresses leak keys through timing. Crypto code avoids them by using masks. That only works if the compiler keeps the masks as written.
 
@@ -188,13 +188,15 @@ These give large speed and memory gains, mostly on the board.
 
 ### 9. Byte-order loads and stores
 
-**Status:** From the spec. Missing.
+**Status:** Done, in PR (branch pqc-byte-order); awaiting merge.
 
 **Why:** Hashes read and write their message words as big-endian (SHA-2) or little-endian (Keccak) 32- and 64-bit words. ML-KEM and ML-DSA pack and unpack coefficients to and from bytes all the time.
 
-**Today:** Each word is 4 or 8 bounds-checked `read_buf` calls plus shifts and ORs.
+**Before:** Each word is 4 or 8 bounds-checked `read_buf` calls plus shifts and ORs.
 
 **Asked for:** Built-ins on `buf(L, Space, uint8, N)` such as `load_le32`, `load_le64`, `load_be32`, `load_be64` and the matching stores, with one bounds check per word.
+
+**Silica (2026-12-09):** Twelve built-ins: `read_buf_le16`, `read_buf_le32`, `read_buf_le64`, `read_buf_be16`, `read_buf_be32`, `read_buf_be64`, and `write_buf_le16`, `write_buf_le32`, `write_buf_le64`, `write_buf_be16`, `write_buf_be32`, `write_buf_be64`. The call shape is `(buffer, offset)` for reads and `(buffer, offset, value)` for writes. There is no region argument, as with `read_buf` / `write_buf`. The offset is a byte offset at any alignment. The buffer must be `buf(L, Space, uint8, N)`. A read returns exactly `uint16`, `uint32` or `uint64`; a write's value must be exactly that type, so nothing is silently truncated. There is one bounds check per word, `offset + W <= N`. A literal offset out of range is E2314; a run-time one ends the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The calls need `mem(Space)` (E3002) and may not be used inside a `con_time_fn` (E4056). Other errors: E2003 (non-uint8 buffer, or wrong value or result type), E2010 (not a buffer) and E2005 (argument count). The byte order is the same on every target. It is specified in `silica-specification.md` §22.3.6. The names differ from the `load_le32` names originally asked for. It is in Silica PR branch pqc-byte-order (commits 6ad590e15e code, a64379aef0 trials and spec, bfec7528c2 published compilers). That branch is built on pqc-ct-buf-eq, so merging it also brings in item 19.
 
 ### 10. Buffer views
 
@@ -264,13 +266,15 @@ These give large speed and memory gains, mostly on the board.
 
 ### 19. Constant-time buffer equality
 
-**Status:** Planned (follow-up to item 4).
+**Status:** Done, in PR (branch pqc-ct-buf-eq); awaiting merge.
 
 **Why:** ML-KEM decapsulation compares the re-encrypted ciphertext with the received one, and must do so in constant time. MAC and tag checks need the same.
 
 **Today:** A hand-written recursive XOR-then-OR fold that must be kept branch-free by hand.
 
 **Asked for:** A builtin that compares two buffers in constant time and returns an all-ones or all-zeros mask. It is a buffer form of `con_time_eq`. Name and signature to be decided.
+
+**Silica (2026-12-08):** `con_time_buf_eq(region, a, b)` compares two whole buffers of the same unsigned element type (`uint8`, `uint16`, `uint32` or `uint64`) in time that depends only on length. It returns a `uint64` mask: all ones if the buffers are equal, 0 otherwise. Buffers of different lengths compare unequal; differing literal lengths are a compile error (E2313). It needs the region's mem effect and may not be called inside a `con_time_fn` (E4056). It is specified in `silica-specification.md` §22.3.5. It is in Silica PR branch pqc-ct-buf-eq (commits 115dd9c338 and 1f48b52ef7); the second publishes the Mac, linux_x86_64, ESP32-S3 and STM32 compilers that contain it.
 
 ---
 
