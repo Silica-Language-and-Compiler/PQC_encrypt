@@ -2267,7 +2267,7 @@ fn pqc_hasher_sha512_of(message: string) -> { answer: atom, data: string } {
 //   One call:  pqc_keccak_sha3_256(rm, msg_n, msg, off, len, ro, out32)    pqc_keccak_sha3_512(rm, msg_n, msg, off, len, ro, out64)
 //              pqc_keccak_shake128(rm, msg_n, msg, off, len, ro, out_n, out)    pqc_keccak_shake256(... the same ...)
 //   Streaming: init_sha3_256 / init_sha3_512 / init_shake128 / init_shake256 (rc, cx), then
-//              pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568 / update_3168,
+//              pqc_keccak_update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568, update_2592 or update_3168,
 //              without msg_n, for a message buffer of exactly that many bytes), then
 //              - for SHA3: pqc_keccak_final_sha3_256(rc, cx, ro, out32) or pqc_keccak_final_sha3_512(rc, cx, ro, out64);
 //              - for SHAKE: pqc_keccak_finish_shake(rc, cx) once, then pqc_keccak_squeeze(rc, cx, ro, out_n, out, off, len) any
@@ -2728,6 +2728,59 @@ fn pqc_keccak_xor_lane_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 
 }
 
 fn pqc_keccak_read_byte_3168(rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(msg, i)
+    produces
+        pure to_uint64(b)
+    end
+}
+
+// Absorbs len bytes of msg, a buffer of exactly 2592 bytes, starting at off.
+fn pqc_keccak_update_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), off: int64, len: int64) -> atom {
+    pqc_keccak_absorb_2592(rc, cx, rm, msg, off, off + len)
+}
+
+fn pqc_keccak_absorb_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> pqc_keccak_absorb_2592(rc, cx, rm, msg, i + pqc_keccak_take_2592(rc, cx, rm, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
+    }
+}
+
+// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
+fn pqc_keccak_take_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, whole: int64) -> int64 {
+    case whole of {
+        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte_2592(rm, msg, i));
+        n: int64 -> pqc_keccak_whole_block_2592(rc, cx, rm, msg, i, n)
+    }
+}
+
+// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
+fn pqc_keccak_whole_block_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, rate: int64) -> int64 {
+    sequence
+        _: atom <- pqc_keccak_xor_lanes_2592(rc, cx, rm, msg, i, 0, rate / 8);
+        _: atom <- pqc_keccak_permute(rc, cx)
+    produces
+        pure rate
+    end
+}
+
+fn pqc_keccak_xor_lanes_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, k: int64, lanes: int64) -> atom {
+    case k >= lanes of {
+        true -> :pqc_done;
+        false -> pqc_keccak_xor_lanes_2592(rc, cx, rm, msg, i, k + pqc_keccak_xor_lane_2592(rc, cx, rm, msg, i, k), lanes)
+    }
+}
+
+fn pqc_keccak_xor_lane_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, k: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+    produces
+        pure 1
+    end
+}
+
+fn pqc_keccak_read_byte_2592(rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64) -> uint64 {
     sequence proc[mem(normal)]
         b: uint8 <- read_buf(msg, i)
     produces

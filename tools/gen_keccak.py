@@ -206,7 +206,7 @@ HEADER = LICENSE + """// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, 
 //   One call:  sha3_256(rm, msg_n, msg, off, len, ro, out32)    sha3_512(rm, msg_n, msg, off, len, ro, out64)
 //              shake128(rm, msg_n, msg, off, len, ro, out_n, out)    shake256(... the same ...)
 //   Streaming: init_sha3_256 / init_sha3_512 / init_shake128 / init_shake256 (rc, cx), then
-//              update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568 / update_3168,
+//              update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568, update_2592 or update_3168,
 //              without msg_n, for a message buffer of exactly that many bytes), then
 //              - for SHA3: final_sha3_256(rc, cx, ro, out32) or final_sha3_512(rc, cx, ro, out64);
 //              - for SHAKE: finish_shake(rc, cx) once, then squeeze(rc, cx, ro, out_n, out, off, len) any
@@ -228,7 +228,7 @@ HEADER = LICENSE + """// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, 
 // in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
-export update_1568/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
+export update_1568/6, update_2592/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
 
 """
 
@@ -472,7 +472,7 @@ def fixed_absorb(n):
     return text
 
 
-FIXED_ABSORB = [1568, 3168]  # ML-KEM-1024: encapsulation keys and ciphertexts, and decapsulation keys
+FIXED_ABSORB = [1568, 3168, 2592]  # ML-KEM-1024: encapsulation keys and ciphertexts, decapsulation keys; ML-DSA-87: public keys
 
 
 def main():

@@ -1,0 +1,331 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The actor that runs the known-answer test for pqc_mldsa87. tests/mldsa_kat/expected.py prints the same lines
+// from a reference ML-DSA-87 written from FIPS 204, which `expected.py --self-check` compares with OpenSSL.
+//
+// For each case: a key pair from a seed (byte i = (s * i + 1) mod 256), the deterministic signature of a message
+// (byte i = (7 * i + 3) mod 256) with an empty context, and four verifications: of that signature; of it with
+// one bit changed; of it against a message with one bit changed; and of it under another context.
+//
+// Then a signature with the context "label", which must differ and must verify only under that context; a
+// context of 256 bytes, which must be refused; and a key pair from the system's random source with a hedged
+// signature, which cannot be compared with a known answer: the line says only whether it verifies.
+
+use pqc_mldsa87;
+
+export run/2;
+
+fn nibble(x: int64) -> string {
+    case x of {
+        0 -> "0";
+        1 -> "1";
+        2 -> "2";
+        3 -> "3";
+        4 -> "4";
+        5 -> "5";
+        6 -> "6";
+        7 -> "7";
+        8 -> "8";
+        9 -> "9";
+        10 -> "a";
+        11 -> "b";
+        12 -> "c";
+        13 -> "d";
+        14 -> "e";
+        _: int64 -> "f"
+    }
+}
+
+fn print_byte(b: uint8) -> int64 {
+    sequence proc[device_io]
+        print(nibble(to_int64(b) / 16));
+        print(nibble(to_int64(b) % 16))
+    produces
+        pure 1
+    end
+}
+
+fn hex_2592(r: region(L, normal), o: buf(L, normal, uint8, 2592), i: int64) -> atom {
+    case i >= 2592 of {
+        true -> :pqc_done;
+        false -> hex_2592(r, o, i + print_byte(byte_2592(r, o, i)))
+    }
+}
+
+fn byte_2592(r: region(L, normal), o: buf(L, normal, uint8, 2592), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+fn hex_4896(r: region(L, normal), o: buf(L, normal, uint8, 4896), i: int64) -> atom {
+    case i >= 4896 of {
+        true -> :pqc_done;
+        false -> hex_4896(r, o, i + print_byte(byte_4896(r, o, i)))
+    }
+}
+
+fn byte_4896(r: region(L, normal), o: buf(L, normal, uint8, 4896), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+fn hex_4627(r: region(L, normal), o: buf(L, normal, uint8, 4627), i: int64) -> atom {
+    case i >= 4627 of {
+        true -> :pqc_done;
+        false -> hex_4627(r, o, i + print_byte(byte_4627(r, o, i)))
+    }
+}
+
+fn byte_4627(r: region(L, normal), o: buf(L, normal, uint8, 4627), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+fn fill_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 32), step: int64, i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> fill_seed(rd, seed, step, i + put_seed(rd, seed, i, to_uint8((step * i + 1) % 256)))
+    }
+}
+
+fn put_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(seed, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn fill_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
+    case i >= msg_n of {
+        true -> :pqc_done;
+        false -> fill_msg(rm, msg_n, msg, i + put_msg(rm, msg_n, msg, i, to_uint8((7 * i + 3) % 256)))
+    }
+}
+
+fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(msg, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn flip_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), at: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(sig, at, read_buf(sig, at) bxor 1)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Flips one bit of the first byte of a message that has one.
+fn flip_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+    case msg_n of {
+        0 -> :pqc_done;
+        _: int64 -> flip_first(rm, msg_n, msg)
+    }
+}
+
+fn flip_first(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(msg, 0, read_buf(msg, 0) bxor 1)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn label(what: string, step: int64, length: int64, part: string) -> atom {
+    sequence proc[device_io]
+        print(what);
+        print(" s");
+        _: atom <- print_int64(step);
+        print(" m");
+        _: atom <- print_int64(length);
+        print(part)
+    produces
+        pure :pqc_done
+    end
+}
+
+// A string of n bytes, each 'a'.
+fn letters(n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(more_letters(n, none))
+    produces
+        pure text
+    end
+}
+
+fn more_letters(n: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case n of {
+        0 -> after;
+        left: int64 -> more_letters(left - 1, one_more(after))
+    }
+}
+
+fn one_more(after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](97, after)
+    produces
+        pure longer
+    end
+}
+
+// pqc_mldsa87 names its regions LP (public key), LK (private key), LG (signature), LM (message) and LD (seed),
+// and Silica matches those names across modules.
+fn one_case(step: int64, length: int64) -> atom {
+    sequence proc[device_io, mem(normal)]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        seed: buf(LD, normal, uint8, 32) <- alloc_buf(rd, 32);
+        _: atom <- fill_seed(rd, seed, step, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- fill_msg(rm, msg_n, msg, 0);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
+        LG: lifetime <- fresh_lifetime();
+        rg: region(LG, normal) <- alloc_region(normal);
+        sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
+
+        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
+        _: atom <- label("keygen", step, length, " pk ");
+        _: atom <- hex_2592(rp, pk, 0);
+        println("");
+        _: atom <- label("keygen", step, length, " sk ");
+        _: atom <- hex_4896(rk, sk, 0);
+        println("");
+
+        signed: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- label("sign", step, length, " ");
+        print(atom_name(signed));
+        print(" ");
+        _: atom <- hex_4627(rg, sig, 0);
+        println("");
+
+        good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- label("verify", step, length, ": ");
+        println(atom_name(good));
+
+        other_context: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "other", rg, sig);
+        _: atom <- label("verify", step, length, " under another context: ");
+        println(atom_name(other_context));
+
+        _: atom <- flip_msg(rm, msg_n, msg);
+        other_message: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- label("verify", step, length, " against an altered message: ");
+        println(atom_name(other_message));
+        _: atom <- flip_msg(rm, msg_n, msg);
+
+        _: atom <- flip_sig(rg, sig, 100);
+        altered: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- label("verify", step, length, " an altered signature: ");
+        println(atom_name(altered));
+
+        with_label: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, "label", rg, sig);
+        _: atom <- label("sign", step, length, " with context label: ");
+        print(atom_name(with_label));
+        print(" ");
+        _: atom <- hex_4627(rg, sig, 0);
+        println("");
+        labelled: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "label", rg, sig);
+        unlabelled: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- label("verify", step, length, " with context label: ");
+        print(atom_name(labelled));
+        print(", without it: ");
+        println(atom_name(unlabelled));
+
+        too_long: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, letters(256), rg, sig);
+        _: atom <- label("sign", step, length, " with a context of 256 bytes: ");
+        println(atom_name(too_long))
+    produces
+        pure :pqc_done
+    end
+}
+
+fn each_case(cases: List[{ seed: int64, length: int64 }, mem(normal)]) -> atom {
+    case cases of {
+        []: List[{ seed: int64, length: int64 }, mem(normal)] -> :pqc_done;
+        [c: { seed: int64, length: int64 }, rest: List[{ seed: int64, length: int64 }, mem(normal)]] -> {
+            sequence
+                _: atom <- one_case(c.seed, c.length)
+            produces
+                pure each_case(rest)
+            end
+        };
+        _: List[{ seed: int64, length: int64 }, mem(normal)] -> :pqc_done
+    }
+}
+
+// A key pair from the system's random source and a hedged signature, verified.
+fn random_round_trip() -> atom {
+    sequence proc[device_io, mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 40;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- fill_msg(rm, msg_n, msg, 0);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
+        LG: lifetime <- fresh_lifetime();
+        rg: region(LG, normal) <- alloc_region(normal);
+        sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
+        _: atom <- pqc_mldsa87@keygen(rp, pk, rk, sk);
+        signed: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign(rk, sk, rm, msg_n, msg, "", rg, sig);
+        good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        print("random key pair, hedged signature: sign ");
+        print(atom_name(signed));
+        print(", verify ");
+        println(atom_name(good))
+    produces
+        pure :pqc_done
+    end
+}
+
+// The actor's behavior: one message starts the whole test, and the program is told to end when it is done.
+fn run(start: int64, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, mem(normal)]
+        cases: List[{ seed: int64, length: int64 }, mem(normal)] <- [{ seed: 1, length: 0 }, { seed: 5, length: 33 }, { seed: 11, length: 200 }];
+        _: atom <- each_case(cases);
+        _: atom <- random_round_trip();
+        _: boolean <- cast_exit(start)
+    produces
+        pure (:no_reply, state)
+    end
+}

@@ -6,7 +6,7 @@
 #                   package for one program, with only the actors it asks for (docs/packaging.md)
 #   make test       build every test under tests/, run it, and compare its output with expected.py;
 #                   a test also fails when its program exits with a status other than 0
-#                   - hash_kat, mac_kdf_kat, aes_gcm_kat, mlkem_kat: the buffer functions, called directly (the separate modules,
+#                   - hash_kat, mac_kdf_kat, aes_gcm_kat, mlkem_kat, mldsa_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat, key_actor_kat, kem_actor_kat: the actors, by message, built against the hosted package
 #                   - hosted_private_check: a direct call into the hosted package must be refused
@@ -17,7 +17,7 @@
 
 SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/silica-compiler))
 
-TESTS := hash_kat mac_kdf_kat aes_gcm_kat mlkem_kat actor_kat key_actor_kat kem_actor_kat
+TESTS := hash_kat mac_kdf_kat aes_gcm_kat mlkem_kat mldsa_kat actor_kat key_actor_kat kem_actor_kat
 
 .PHONY: test generate package clean hosted_private_check package_check $(TESTS)
 
@@ -32,6 +32,7 @@ generate:
 	python3 tools/gen_aes256_gcm.py
 	python3 tools/gen_strings.py
 	python3 tools/gen_mlkem1024.py
+	python3 tools/gen_mldsa87.py
 
 package:
 	@python3 tools/package.py > /dev/null

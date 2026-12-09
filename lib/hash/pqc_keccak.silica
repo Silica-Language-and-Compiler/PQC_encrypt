@@ -23,7 +23,7 @@
 //   One call:  sha3_256(rm, msg_n, msg, off, len, ro, out32)    sha3_512(rm, msg_n, msg, off, len, ro, out64)
 //              shake128(rm, msg_n, msg, off, len, ro, out_n, out)    shake256(... the same ...)
 //   Streaming: init_sha3_256 / init_sha3_512 / init_shake128 / init_shake256 (rc, cx), then
-//              update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568 / update_3168,
+//              update(rc, cx, rm, msg_n, msg, off, len) any number of times (or update_1568, update_2592 or update_3168,
 //              without msg_n, for a message buffer of exactly that many bytes), then
 //              - for SHA3: final_sha3_256(rc, cx, ro, out32) or final_sha3_512(rc, cx, ro, out64);
 //              - for SHAKE: finish_shake(rc, cx) once, then squeeze(rc, cx, ro, out_n, out, off, len) any
@@ -45,7 +45,7 @@
 // in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
-export update_1568/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
+export update_1568/6, update_2592/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
 
 fn init(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rate: uint64) -> atom {
     sequence proc[mem(normal)]
@@ -486,6 +486,59 @@ fn xor_lane_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: re
 }
 
 fn read_byte_3168(rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        b: uint8 <- read_buf(msg, i)
+    produces
+        pure to_uint64(b)
+    end
+}
+
+// Absorbs len bytes of msg, a buffer of exactly 2592 bytes, starting at off.
+fn update_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), off: int64, len: int64) -> atom {
+    absorb_2592(rc, cx, rm, msg, off, off + len)
+}
+
+fn absorb_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, stop: int64) -> atom {
+    case i >= stop of {
+        true -> :pqc_done;
+        false -> absorb_2592(rc, cx, rm, msg, i + take_2592(rc, cx, rm, msg, i, whole_block_bytes(rc, cx, stop - i)), stop)
+    }
+}
+
+// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
+fn take_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, whole: int64) -> int64 {
+    case whole of {
+        0 -> put_byte(rc, cx, read_byte_2592(rm, msg, i));
+        n: int64 -> whole_block_2592(rc, cx, rm, msg, i, n)
+    }
+}
+
+// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
+fn whole_block_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, rate: int64) -> int64 {
+    sequence
+        _: atom <- xor_lanes_2592(rc, cx, rm, msg, i, 0, rate / 8);
+        _: atom <- permute(rc, cx)
+    produces
+        pure rate
+    end
+}
+
+fn xor_lanes_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, k: int64, lanes: int64) -> atom {
+    case k >= lanes of {
+        true -> :pqc_done;
+        false -> xor_lanes_2592(rc, cx, rm, msg, i, k + xor_lane_2592(rc, cx, rm, msg, i, k), lanes)
+    }
+}
+
+fn xor_lane_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, k: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+    produces
+        pure 1
+    end
+}
+
+fn read_byte_2592(rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64) -> uint64 {
     sequence proc[mem(normal)]
         b: uint8 <- read_buf(msg, i)
     produces
