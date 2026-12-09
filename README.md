@@ -22,7 +22,7 @@ The extension is a small supervision tree of its own actors. A program starts it
 ```
 PqcEncrypt                 the extension's root supervisor
  ├─ PqcDigests             :pqc_hasher
- └─ PqcKeys                :pqc_kem, :pqc_key_deriver, :pqc_cipher
+ └─ PqcKeys                :pqc_kem, :pqc_key_deriver, :pqc_cipher, :pqc_signer
 ```
 
 A program starts the tree in one of two ways:
@@ -40,6 +40,7 @@ A program's own actors keep whatever state type they like. Only the message reco
 | `:pqc_kem` | ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to `:pqc_key_deriver` |
 | `:pqc_key_deriver` | Keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to `:pqc_cipher` |
 | `:pqc_cipher` | AES-256-GCM encryption and decryption under keys it keeps by handle |
+| `:pqc_signer` | ML-DSA-87 key generation, signing and verification; keeps private keys by handle |
 
 Requests and answers are one record:
 
@@ -60,6 +61,8 @@ A program never holds a secret that the extension made. `:pqc_kem`, `:pqc_key_de
 5. A program asks each actor to forget the handles it no longer needs (`:pqc_forget_key`).
 
 Only handles, public data and answers cross between a program and the extension. The answer to a request is cast back by the actor that ends up holding the secret, after it holds it, so a request that names a handle cannot arrive before the secret does. Silica clears a message's memory when the message is released, and a secret's when it leaves an actor's state. `tests/kem_actor_kat/` runs this exchange from end to end, and `tests/key_actor_kat/` the derivation and encryption with known answers. A program that already holds a secret can give it to `:pqc_key_deriver` once (`:pqc_keep_secret`) and work by handle from there.
+
+Signing works the same way. `:pqc_signer` makes a key pair (`:pqc_mldsa_keygen`), answers with the public key and a handle, and keeps the private key. A program asks for a signature by that handle (`:pqc_mldsa_sign`), and anyone with the public key asks for a verdict (`:pqc_mldsa_verify`). `tests/signer_actor_kat/` runs this.
 
 A program compiles a **package**, not the sources under `lib/`. `tools/package.py` writes one for the actors a program asks for, so a program carries only what it uses:
 
@@ -83,6 +86,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 | `lib/actors/pqc_kem.silica` | The ML-KEM-1024 actor, with decapsulation keys by handle | Done, tested |
 | `lib/actors/pqc_key_deriver.silica` | The actor that keeps secrets and derives keys (HKDF, HMAC) | Done, tested |
 | `lib/actors/pqc_cipher.silica` | The AES-256-GCM actor, with keys by handle | Done, tested |
+| `lib/actors/pqc_signer.silica` | The ML-DSA-87 actor, with private keys by handle | Done, tested |
 | `lib/actors/pqc_strings.silica` | Copies between message strings and buffers, for the actors | Done |
 | `lib/hash/pqc_sha512.silica` | SHA-512 and SHA-384 (FIPS 180-4), one call or streaming | Done, tested |
 | `lib/hash/pqc_sha256.silica` | SHA-256 (FIPS 180-4), for LMS and XMSS; not offered as an operation | Done, tested |
@@ -91,10 +95,12 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 | `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Done, tested (actor: `:pqc_cipher`) |
 | `lib/kem/pqc_mlkem1024.silica` | ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation, constant time | Done, tested (actor: `:pqc_kem`) |
-| `lib/sig/pqc_mldsa87.silica` | ML-DSA-87 (FIPS 204): key generation, signing (hedged and deterministic) and verification, with a context string; constant time | Functions done and tested; no actor yet. Uses about 21 KB of working memory, which is more than the Nucleo has free |
+| `lib/sig/pqc_mldsa87.silica` | ML-DSA-87 (FIPS 204): key generation, signing (hedged and deterministic) and verification, with a context string; constant time | Done, tested (actor: `:pqc_signer`). Uses about 21 KB of working memory, which is more than the Nucleo has free |
 | LMS, XMSS | | Not started |
 
-A module is written only once every Silica feature it needs is in a published compiler. Everything above builds with the macOS compiler published on Silica's `pqc-byte-order` branch on 2026-12-09 (`silica-999891`). It needs that branch for the byte-order buffer reads and writes (`read_buf_be64` and the others) and `con_time_buf_eq`, which are not on Silica's `main` yet. It is built and tested on macOS (Apple Silicon) only. It has not been built on Linux, and the Nucleo package check has not been run against a rebuilt Nucleo compiler; nothing has been run on the board.
+A module is written only once every Silica feature it needs is in a published compiler. Everything above was last built and tested on 2026-12-09 with the macOS compiler `silica-999890`, published on Silica's `pqc-bulk-buffer` branch. It needs a compiler from the `pqc-byte-order` branch or later, for the byte-order buffer reads and writes (`read_buf_be64` and the others) and `con_time_buf_eq`, which are not on Silica's `main` yet. It is built and tested on macOS (Apple Silicon) only, and has not been built on Linux.
+
+On the boards nothing has been run yet. `make package_check` builds two Nucleo packages and compiles them, to assembly, with the Nucleo cross compiler (last run with `silica-999960-STM32_L476RG_raw`): `pqc_aes256_gcm` alone, and every actor with function modules beside it. It does not assemble, link or load an image.
 
 The changes Silica still needs are listed in [docs/needed-silica-changes.md](docs/needed-silica-changes.md). [docs/cnsa2-flow.html](docs/cnsa2-flow.html) is a diagram of how CNSA 2.0 intends the algorithms to be used together.
 
@@ -106,7 +112,7 @@ make generate   # regenerate the generated modules
 make package    # write the default hosted package (every actor) to dist/hosted/
 ```
 
-`hash_kat`, `mac_kdf_kat`, `aes_gcm_kat`, `mlkem_kat` and `mldsa_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat`, `key_actor_kat` and `kem_actor_kat` are built against the hosted package and reach everything by message. `key_actor_kat` and `kem_actor_kat` start the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or, for AES-256-GCM, ML-KEM-1024 and ML-DSA-87, from a reference written from the standards. `expected.py --self-check` compares the AES reference with the FIPS 197 example and Python's `cryptography` package, and the ML-KEM and ML-DSA references with OpenSSL. `make` compares the two, and also fails a test whose program exits with a status other than 0.
+`hash_kat`, `mac_kdf_kat`, `aes_gcm_kat`, `mlkem_kat` and `mldsa_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat`, `key_actor_kat`, `kem_actor_kat` and `signer_actor_kat` are built against the hosted package and reach everything by message. The last three start the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or, for AES-256-GCM, ML-KEM-1024 and ML-DSA-87, from a reference written from the standards. `expected.py --self-check` compares the AES reference with the FIPS 197 example and Python's `cryptography` package, and the ML-KEM and ML-DSA references with OpenSSL. `make` compares the two, and also fails a test whose program exits with a status other than 0.
 
 A test program has the shape Silica asks of an application. `main.silica` only registers a failure reporter, starts a supervisor, sends the runner its one message and waits. The work is in the `*_runner.silica` module, in a supervised actor, which ends the program with status 0 when it is done. If the actor fails, the reporter prints the failure report and ends the program with status 70. The tests cover the padding edge of every block size and rate, the one-million-`a` message through the streaming interfaces, empty, short, block-sized and over-long HMAC keys, and HKDF output lengths up to 300 bytes, and an HKDF request one byte over the limit of RFC 5869.
 

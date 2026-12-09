@@ -23,7 +23,7 @@
 //
 // Groups
 //   :pqc_digests   PqcDigests: :pqc_hasher
-//   :pqc_keys      PqcKeys: :pqc_cipher, :pqc_kem, :pqc_key_deriver
+//   :pqc_keys      PqcKeys: :pqc_cipher, :pqc_kem, :pqc_key_deriver, :pqc_signer
 //
 // A program starts the extension in one of two ways:
 //   - PqcEncrypt@start(), from main after the failure reporter is registered. The extension is then a tree

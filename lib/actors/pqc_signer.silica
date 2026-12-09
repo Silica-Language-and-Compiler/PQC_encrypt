@@ -1,0 +1,232 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_signer: the actor for ML-DSA-87 signatures. It is in the extension's group PqcKeys and is registered as
+// :pqc_signer.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_signer behavior=serve group=PqcKeys
+// pqc-actor-does ML-DSA-87 key generation, signing and verification; keeps private keys by handle
+//
+// A private key never goes back to the program that asked. It is made here and kept here, in this actor's state,
+// under a handle, and a request to sign names it by that handle. What the program gets is public: a public key,
+// a signature, or a verdict.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the one state record every actor of the extension has, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_mldsa_keygen     Makes a key pair. Answer data: the public key (2592 bytes, to give to whoever will
+//                         verify); key_id: the handle of the private key kept here.
+//   :pqc_mldsa_sign       key_id: a private key kept here; data: the message; info: the context, a public label
+//                         of at most 255 bytes that the verifier must give too, usually empty.
+//                         Answer data: the signature (4627 bytes).
+//   :pqc_mldsa_verify     key: the signer's public key; info: the context; data: the signature followed by the
+//                         message. Answer :pqc_mldsa_valid or :pqc_mldsa_invalid. This uses no key kept here.
+//   :pqc_forget_key       key_id: a handle. Removes that private key from this actor.
+//
+// Signing is the hedged form of FIPS 204: each signature mixes in fresh bytes from the system's random source,
+// so two signatures of one message differ, and both verify.
+//
+// Answers other than :pqc_done and the two verdicts
+//   :pqc_unknown_key                this actor keeps nothing under key_id
+//   :pqc_bad_key_length             the public key is not 2592 bytes
+//   :pqc_data_too_short             the data to verify is shorter than a signature
+//   :pqc_mldsa_context_too_long     the context is longer than 255 bytes (answered for a request to sign; a
+//                                   request to verify with such a context is answered :pqc_mldsa_invalid)
+//   :pqc_unknown_operation          op is none of the above
+
+use pqc_mldsa87, pqc_strings;
+
+export serve/2;
+
+// The behavior: one request in, one answer cast back, and the new state.
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_mldsa_keygen -> generated(request, state, new_pair());
+        :pqc_mldsa_sign -> with_key_of(request, state, :pqc_sign);
+        :pqc_mldsa_verify -> verify(request, state);
+        :pqc_forget_key -> with_key_of(request, state, :pqc_forget);
+        _: atom -> refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_signer, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request that is not done, with the reason. The state does not change.
+fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, why, "", 0)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the key table ---------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
+// kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+
+fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more key at its front.
+fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the key that has this handle. The runtime clears the memory of a key that is no longer
+// part of the state (Silica clears all memory on release).
+fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// Keeps the private key of a new pair and answers with the public key and the handle.
+fn generated(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, pair: { pk: string, sk: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, :pqc_done, pair.pk, state.next)
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, pair.sk) })
+    end
+}
+
+fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_sign | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+    case held.found of {
+        false -> refuse(request, state, :pqc_unknown_key);
+        true -> case work of {
+            :pqc_sign -> answered(request, state, signed(held.key, request.data, request.info));
+            :pqc_forget -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, { answer: :pqc_done, data: "" })
+        }
+    }
+}
+
+fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, result.answer, result.data, request.key_id)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn verify(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.key) == 2592 of {
+        false -> refuse(request, state, :pqc_bad_key_length);
+        true -> case length_bytes(request.data) < 4627 of {
+            true -> refuse(request, state, :pqc_data_too_short);
+            false -> answered(request, state, { answer: verdict(request.key, request.data, request.info), data: "" })
+        }
+    }
+}
+
+// --- strings in, pqc_mldsa87 underneath, strings out --------------------------------------------------------------
+
+fn new_pair() -> { pk: string, sk: string } {
+    sequence proc[mem(normal)]
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
+        _: atom <- pqc_mldsa87@keygen(rp, pk, rk, sk);
+        pk_text: string <- pqc_strings@text_of_pk2592(rp, pk);
+        sk_text: string <- pqc_strings@text_of_sk4896(rk, sk);
+        _: atom <- zeroize(rk, sk)
+    produces
+        pure { pk: pk_text, sk: sk_text }
+    end
+}
+
+// The signature of the message under the private key, or why there is none.
+fn signed(sk_text: string, message: string, context: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
+        _: atom <- pqc_strings@load_sk4896(rk, sk, sk_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        LG: lifetime <- fresh_lifetime();
+        rg: region(LG, normal) <- alloc_region(normal);
+        sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
+        answer: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign(rk, sk, rm, msg_n, msg, context, rg, sig);
+        signature: string <- signature_if(answer, rg, sig);
+        _: atom <- zeroize(rk, sk)
+    produces
+        pure { answer: answer, data: signature }
+    end
+}
+
+fn signature_if(answer: :pqc_done | :pqc_mldsa_context_too_long, rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) -> string {
+    case answer of {
+        :pqc_done -> pqc_strings@text_of_sig4627(rg, sig);
+        :pqc_mldsa_context_too_long -> ""
+    }
+}
+
+// The verdict on `data`, a signature followed by the message it signs, under the public key and context.
+fn verdict(pk_text: string, data: string, context: string) -> atom {
+    sequence proc[mem(normal)]
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
+        _: atom <- pqc_strings@load_pk2592(rp, pk, pk_text, 0);
+        LG: lifetime <- fresh_lifetime();
+        rg: region(LG, normal) <- alloc_region(normal);
+        sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
+        _: atom <- pqc_strings@load_sig4627(rg, sig, data, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(data) - 4627;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, data, 4627);
+        answer: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, context, rg, sig)
+    produces
+        pure answer
+    end
+}

@@ -1,0 +1,174 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The actor that runs the test of :pqc_signer: ML-DSA-87 through the extension's actors. It works through a
+// script of 15 requests, one after another: each answer is printed and then brings the next request.
+// tests/signer_actor_kat/expected.py prints the lines the script must give.
+//
+// A line is:  <request id> <operation> from <the actor that answered>: <answer> key=<handle> <length of the data>
+//
+// The script never sees a private key. It asks for a key pair (1) and gets the public key and a handle. It asks
+// for a signature of a message by that handle (2), and then for verdicts: on that signature and message (3),
+// on the signature with another message (4), and under another context (5). A signature made with the context
+// "label" (6) verifies with it (7) and not without it (8). Requests 9 to 15 are the refusals.
+//
+// The key pair and the signatures are different on every run, because the keys and the signing are random, so a
+// line gives lengths, not bytes. What the verdicts must be is fixed.
+//
+// The actor's message type is the extension's message record, because the answers are cast back to it. Its state
+// is its own: the public key and the last signature it was given, which later requests need.
+//
+// Pattern (n, m, a) is the n bytes (m * i + a) mod 256.
+
+export run/2;
+
+fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }) {
+    case message.op == :pqc_kat_start of {
+        true -> (:no_reply, after(message, state));
+        false -> (:no_reply, after(message, shown(message, remembered(message, state))))
+    }
+}
+
+// The state with what this answer brought: the public key from the key pair, a signature from a signing.
+fn remembered(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+    case answer.op == :pqc_mldsa_keygen and answer.answer == :pqc_done of {
+        true -> { pk: answer.data, sig: state.sig };
+        false -> case answer.op == :pqc_mldsa_sign and answer.answer == :pqc_done of {
+            true -> { pk: state.pk, sig: answer.data };
+            false -> state
+        }
+    }
+}
+
+fn shown(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+    sequence
+        _: atom <- show(answer)
+    produces
+        pure state
+    end
+}
+
+// Sends the request that follows this answer; after the last answer, ends the program.
+fn after(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+    sequence
+        _: atom <- next_request(answer.id, state)
+    produces
+        pure state
+    end
+}
+
+fn next_request(id: int64, state: { pk: string, sig: string }) -> atom {
+    case id of {
+        0 -> ask(:pqc_signer, request(1, :pqc_mldsa_keygen, 0, "", "", "", 0, ""));
+        1 -> ask(:pqc_signer, request(2, :pqc_mldsa_sign, 1, pattern(50, 7, 3), "", "", 0, ""));
+        2 -> ask(:pqc_signer, request(3, :pqc_mldsa_verify, 0, joined(state.sig, pattern(50, 7, 3)), "", "", 0, state.pk));
+        3 -> ask(:pqc_signer, request(4, :pqc_mldsa_verify, 0, joined(state.sig, pattern(50, 7, 4)), "", "", 0, state.pk));
+        4 -> ask(:pqc_signer, request(5, :pqc_mldsa_verify, 0, joined(state.sig, pattern(50, 7, 3)), "other", "", 0, state.pk));
+        5 -> ask(:pqc_signer, request(6, :pqc_mldsa_sign, 1, pattern(50, 7, 3), "label", "", 0, ""));
+        6 -> ask(:pqc_signer, request(7, :pqc_mldsa_verify, 0, joined(state.sig, pattern(50, 7, 3)), "label", "", 0, state.pk));
+        7 -> ask(:pqc_signer, request(8, :pqc_mldsa_verify, 0, joined(state.sig, pattern(50, 7, 3)), "", "", 0, state.pk));
+        8 -> ask(:pqc_signer, request(9, :pqc_mldsa_sign, 99, pattern(50, 7, 3), "", "", 0, ""));
+        9 -> ask(:pqc_signer, request(10, :pqc_mldsa_verify, 0, pattern(10, 7, 3), "", "", 0, state.pk));
+        10 -> ask(:pqc_signer, request(11, :pqc_mldsa_verify, 0, joined(state.sig, pattern(50, 7, 3)), "", "", 0, pattern(10, 7, 3)));
+        11 -> ask(:pqc_signer, request(12, :pqc_mldsa_sign, 1, pattern(50, 7, 3), pattern(256, 0, 97), "", 0, ""));
+        12 -> ask(:pqc_signer, request(13, :pqc_forget_key, 1, "", "", "", 0, ""));
+        13 -> ask(:pqc_signer, request(14, :pqc_mldsa_sign, 1, pattern(50, 7, 3), "", "", 0, ""));
+        14 -> ask(:pqc_signer, request(15, :pqc_not_an_operation, 0, "", "", "", 0, ""));
+        _: int64 -> ended()
+    }
+}
+
+fn joined(first: string, second: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [first, second];
+        whole: string <- join_bytes(parts)
+    produces
+        pure whole
+    end
+}
+
+fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
+    { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+}
+
+fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(to, message impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+fn ended() -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_exit(0)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pattern(n: int64, m: int64, a: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pattern_from(n - 1, m, a, none))
+    produces
+        pure text
+    end
+}
+
+fn pattern_from(i: int64, m: int64, a: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> pattern_from(i - 1, m, a, with_front((m * i + a) % 256, after))
+    }
+}
+
+fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](value, after)
+    produces
+        pure longer
+    end
+}
+
+fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(answer.id);
+        print(" ");
+        print(atom_name(answer.op));
+        print(" from ");
+        print(atom_name(answer.reply_to));
+        print(": ");
+        print(atom_name(answer.answer));
+        print(" key=");
+        _: atom <- print_int64(answer.key_id);
+        print(" ");
+        _: atom <- show_length(length_bytes(answer.data));
+        println("")
+    produces
+        pure :pqc_done
+    end
+}
+
+fn show_length(n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(n);
+        print(" bytes")
+    produces
+        pure :pqc_done
+    end
+}

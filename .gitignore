@@ -27,6 +27,7 @@ tests/key_actor_kat/key_actor_kat
 tests/mlkem_kat/mlkem_kat
 tests/mldsa_kat/mldsa_kat
 tests/kem_actor_kat/kem_actor_kat
+tests/signer_actor_kat/signer_actor_kat
 
 # Packages built by tools/check_packages.sh
 build/

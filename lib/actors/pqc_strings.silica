@@ -24,8 +24,9 @@
 // buffer, because Silica matches a buffer's size by name and, across modules, a region's lifetime by name:
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
 //           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
+//           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
-//           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)
+//           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
@@ -34,7 +35,7 @@
 // step, so the compiler turns the self call into a jump and the loop runs in constant stack. A byte list is
 // built from the last byte to the first, because a list grows at its front.
 
-export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2;
+export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2;
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -269,6 +270,66 @@ fn fill_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: str
 }
 
 fn set_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 2592 bytes of text that start at byte `from`.
+fn load_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), text: string, from: int64) -> atom {
+    fill_pk2592(r, b, text, from, 0)
+}
+
+fn fill_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), text: string, from: int64, i: int64) -> atom {
+    case i >= 2592 of {
+        true -> :pqc_done;
+        false -> fill_pk2592(r, b, text, from, i + set_pk2592(r, b, i, text, from + i))
+    }
+}
+
+fn set_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 4896 bytes of text that start at byte `from`.
+fn load_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), text: string, from: int64) -> atom {
+    fill_sk4896(r, b, text, from, 0)
+}
+
+fn fill_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), text: string, from: int64, i: int64) -> atom {
+    case i >= 4896 of {
+        true -> :pqc_done;
+        false -> fill_sk4896(r, b, text, from, i + set_sk4896(r, b, i, text, from + i))
+    }
+}
+
+fn set_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 4627 bytes of text that start at byte `from`.
+fn load_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), text: string, from: int64) -> atom {
+    fill_sig4627(r, b, text, from, 0)
+}
+
+fn fill_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), text: string, from: int64, i: int64) -> atom {
+    case i >= 4627 of {
+        true -> :pqc_done;
+        false -> fill_sig4627(r, b, text, from, i + set_sig4627(r, b, i, text, from + i))
+    }
+}
+
+fn set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal), transport]
         _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
     produces
@@ -528,6 +589,84 @@ fn gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, a
 }
 
 fn before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 2592 bytes of b as a string.
+fn text_of_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_pk2592(r, b, 2592 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_pk2592(r, b, i - 1, before_pk2592(r, b, i, after))
+    }
+}
+
+fn before_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 4896 bytes of b as a string.
+fn text_of_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_sk4896(r, b, 4896 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_sk4896(r, b, i - 1, before_sk4896(r, b, i, after))
+    }
+}
+
+fn before_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 4627 bytes of b as a string.
+fn text_of_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_sig4627(r, b, 4627 - 1, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> gather_sig4627(r, b, i - 1, before_sig4627(r, b, i, after))
+    }
+}
+
+fn before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
