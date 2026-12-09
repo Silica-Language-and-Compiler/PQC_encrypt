@@ -8,7 +8,7 @@
 #                   a test also fails when its program exits with a status other than 0
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
-#                   - actor_kat: the actors, by message, built against the hosted package
+#                   - actor_kat, key_actor_kat: the actors, by message, built against the hosted package
 #                   - hosted_private_check: a direct call into the hosted package must be refused
 #                   - package_check: packages built for the Nucleo compile with its cross compiler
 #   make clean      remove build output
@@ -17,19 +17,20 @@
 
 SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/silica-compiler))
 
-TESTS := hash_kat mac_kdf_kat aes_gcm_kat actor_kat
+TESTS := hash_kat mac_kdf_kat aes_gcm_kat actor_kat key_actor_kat
 
 .PHONY: test generate package clean hosted_private_check package_check $(TESTS)
 
 test: $(TESTS) hosted_private_check package_check
 
-actor_kat hosted_private_check: package
+actor_kat key_actor_kat hosted_private_check: package
 
 generate:
 	python3 tools/gen_sha256.py
 	python3 tools/gen_sha512.py
 	python3 tools/gen_keccak.py
 	python3 tools/gen_aes256_gcm.py
+	python3 tools/gen_strings.py
 
 package:
 	@python3 tools/package.py > /dev/null

@@ -23,6 +23,7 @@ tests/hash_kat/hash_kat
 tests/mac_kdf_kat/mac_kdf_kat
 tests/actor_kat/actor_kat
 tests/aes_gcm_kat/aes_gcm_kat
+tests/key_actor_kat/key_actor_kat
 
 # Packages built by tools/check_packages.sh
 build/

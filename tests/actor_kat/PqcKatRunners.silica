@@ -35,8 +35,8 @@ fn init(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -46,6 +46,7 @@ fn init(initial_state: int64) -> (
     ]
 ) {
     sequence proc[mem(normal)]
+        no_keys: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
         flags: {
         strategy: :one_for_one | :one_for_all | :rest_for_one,
         allowed_restart_count: int64,
@@ -55,8 +56,8 @@ fn init(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -67,7 +68,7 @@ fn init(initial_state: int64) -> (
             {
                 id: :pqc_kat_runner,
                 agent_type: :worker,
-                initial_state: initial_state,
+                initial_state: { next: 0, keys: no_keys },
                 behavior: actor_kat_runner@run,
                 restart: :temporary,
                 shutdown: 0,
@@ -90,8 +91,8 @@ fn PqcKatRunners_child_start(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,

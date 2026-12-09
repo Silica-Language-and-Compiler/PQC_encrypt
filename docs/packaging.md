@@ -34,7 +34,9 @@ prints the actors and the function modules. At the time of writing:
 
 ```
 Actors (--actors):
+  cipher         :pqc_cipher        AES-256-GCM encryption and decryption under keys it keeps by handle
   hasher         :pqc_hasher        SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
+  key_deriver    :pqc_key_deriver   keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher
 Function modules (--functions, nucleo only):
   pqc_aes256_gcm     needs nothing else
   pqc_hkdf           needs pqc_sha512, pqc_hmac
@@ -42,6 +44,7 @@ Function modules (--functions, nucleo only):
   pqc_keccak         needs nothing else
   pqc_sha256         needs nothing else
   pqc_sha512         needs nothing else
+  pqc_strings        needs nothing else
 ```
 
 You name what your program uses. The tool adds whatever those modules need, in the right order.
@@ -88,7 +91,7 @@ This writes one file, `../my_app/pqc/PqcEncrypt.silica`. To use it:
    }
    ```
 
-   Silica requires the children of sibling supervisors to share one behavior type, so the supervisors beside this one hold actors whose message type is the extension's message record. `tests/actor_kat/main.silica` is a complete example.
+   Silica requires the children of sibling supervisors to share one behavior type, so the supervisors beside this one hold actors whose message type is the extension's message record and whose state type is its state record. `tests/actor_kat/main.silica` is a complete example.
 
 3. **Send requests** to the actors by their registered names. The README describes the message record, and each actor's module header lists its operations and answers.
 
@@ -124,7 +127,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 
 | Check | What it shows |
 |---|---|
-| `actor_kat` | A program built against the hosted package reaches the actors by message and gets right answers. |
+| `actor_kat`, `key_actor_kat` | A program built against the hosted package reaches the actors by message and gets right answers, and keys are used by handle without leaving the extension. |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |
 
@@ -143,7 +146,9 @@ An actor is a module under `lib/actors/` that exports its behavior. It tells the
 
 The actor's short name, for `--actors`, is its module name without the `pqc_` prefix. Nothing in the tool or the supervisor template (`lib/PqcEncrypt.silica.in`) changes when an actor is added.
 
-Every actor of the extension has the same behavior type: the extension's message record in, and `(:no_reply, int64)` out. Silica requires that of the children of one supervisor.
+Every actor of the extension has the same behavior type: the extension's message record and its state record in, and `(:no_reply, state)` out. Silica requires that of the children of one supervisor, and of the children of supervisors that sit side by side. An actor that keeps nothing between requests returns the state it was given.
+
+An actor that casts to another actor of the extension, as `:pqc_key_deriver` does to `:pqc_cipher`, names it by its registered name and does not `use` its module. A package can then hold one without the other. `:pqc_key_deriver` is written to answer `:pqc_cipher_not_running` when it cannot hand a key over; no test covers that path yet.
 
 ## How the hosted merge works
 

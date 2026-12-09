@@ -29,9 +29,11 @@
 //@CHILDREN_DOC@
 //
 // Every child takes and answers with the extension's one message record (each actor's module describes its use of the fields):
-//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // An actor that asks the extension for work has that record as its message type, because the answers are
-// cast back to it.
+// cast back to it. Every child also has one state record, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+// Each child starts with an empty table and with 1 as its next handle.
 //
 // Restart rule: one_for_one. A child that fails is started again, alone; a request it was working on is
 // lost, and its requester gets no answer for it. More than 5 failures in 10 seconds end this supervisor,
@@ -54,8 +56,8 @@ fn init(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -65,6 +67,7 @@ fn init(initial_state: int64) -> (
     ]
 ) {
     sequence proc[mem(normal)]
+        no_keys: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
         flags: {
         strategy: :one_for_one | :one_for_all | :rest_for_one,
         allowed_restart_count: int64,
@@ -74,8 +77,8 @@ fn init(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -101,8 +104,8 @@ fn PqcEncrypt_child_start(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,

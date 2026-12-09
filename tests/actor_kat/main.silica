@@ -21,7 +21,7 @@
 //
 // The tree
 //   PqcKatRoot (this file)
-//     :pqc_encrypt       the extension's supervisor, PqcEncrypt, with its actors (:pqc_hasher)
+//     :pqc_encrypt       the extension's supervisor, PqcEncrypt, with its actors
 //     :pqc_kat_runners   PqcKatRunners, with the test's actor (:pqc_kat_runner)
 //
 // main only registers the failure reporter, starts the root, sends the runner its start message and waits.
@@ -55,8 +55,8 @@ fn init(initial_state: int64) -> (
                     {
                         id: atom,
                         agent_type: :worker | :supervisor,
-                        initial_state: int64,
-                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+                        initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
                         restart: :permanent | :temporary | :transient,
                         shutdown: int64,
                         flavor: :plain | :dangerous,
@@ -94,8 +94,8 @@ fn init(initial_state: int64) -> (
                     {
                         id: atom,
                         agent_type: :worker | :supervisor,
-                        initial_state: int64,
-                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }, state: int64) -> (:no_reply, int64),
+                        initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
                         restart: :permanent | :temporary | :transient,
                         shutdown: int64,
                         flavor: :plain | :dangerous,
@@ -156,7 +156,7 @@ fn main() -> int64 {
         reporter: actor_ref <- spawn(0, report_failure, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
         _: atom <- register_failure_reporter(reporter);
         _: supervisor_ref <- spawn_registered_supervisor(PqcKatRoot, 0, :pqc_kat_root, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
-        _: boolean <- cast_registered(:pqc_kat_runner, { op: :pqc_kat_start, id: 0, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "", key: "", info: "", length: 0 } impl ActorMessage {});
+        _: boolean <- cast_registered(:pqc_kat_runner, { op: :pqc_kat_start, id: 0, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {});
         exit_code: int64 <- wait_for_exit()
     produces
         pure exit_code

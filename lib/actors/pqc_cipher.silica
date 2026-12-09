@@ -1,0 +1,276 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_cipher: the actor that encrypts and decrypts with AES-256-GCM, under keys it keeps. It is a child of the
+// extension's supervisor (PqcEncrypt) and is registered as :pqc_cipher.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_cipher behavior=serve
+// pqc-actor-does AES-256-GCM encryption and decryption under keys it keeps by handle
+//
+// A key never goes back to the program that asked. The actor keeps each key in its own state under a handle,
+// a number, and requests name the key by that number. Keys normally arrive from :pqc_key_deriver, which hands
+// a derived key over directly and tells the requester only the handle.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the one state record every actor of the extension has, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_cipher_keep_key     key: 32 key bytes; key_id: the handle to keep them under (a key already under
+//                            that handle is replaced). This is how :pqc_key_deriver hands a key over, and
+//                            how a program gives the cipher a key it holds itself. A program that does so
+//                            should use handles below 0: :pqc_key_deriver's count up from 1.
+//   :pqc_aes256_gcm_seal     key_id: the key; nonce: 12 bytes; info: additional data, authenticated but not
+//                            encrypted (may be empty); data: the plaintext.
+//                            Answer data: the ciphertext followed by the 16-byte tag.
+//   :pqc_aes256_gcm_open     key_id, nonce and info as for seal; data: ciphertext followed by tag.
+//                            Answer data: the plaintext, or :pqc_gcm_tag_mismatch and no data: nothing of a
+//                            message that fails the check is decrypted.
+//   :pqc_forget_key          key_id: a handle. Removes that key from this actor.
+//
+// Answers other than :pqc_done
+//   :pqc_unknown_key          this actor keeps nothing under key_id
+//   :pqc_bad_key_length       the key is not 32 bytes
+//   :pqc_bad_nonce_length     the nonce is not 12 bytes
+//   :pqc_data_too_short       the data to open is shorter than a tag
+//   :pqc_gcm_tag_mismatch     the tag is not the message's: it was altered, or the key, nonce or additional
+//                             data differ from those it was sealed with
+//   :pqc_unknown_operation    op is none of the above
+//
+// A nonce must never be used twice with the same key: that breaks both the secrecy and the authentication of
+// GCM. The requester chooses the nonce and is responsible for this.
+
+use pqc_aes256_gcm, pqc_strings;
+
+export serve/2;
+
+// The behavior: one request in, one answer cast back, and the new state.
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_cipher_keep_key -> keep_key(request, state);
+        :pqc_aes256_gcm_seal -> with_key_of(request, state, :pqc_seal);
+        :pqc_aes256_gcm_open -> with_key_of(request, state, :pqc_open);
+        :pqc_forget_key -> with_key_of(request, state, :pqc_forget);
+        _: atom -> refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_cipher, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request that is not done, with the reason. The state does not change.
+fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, why, "", 0)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the key table ---------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
+// kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+
+fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more key at its front.
+fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the key that has this handle. The runtime clears the memory of a key that is no longer
+// part of the state (Silica clears all memory on release).
+fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// Keeps a key under the handle the request names. A hand-over from :pqc_key_deriver is not answered: the
+// deriver answers its requester itself.
+fn keep_key(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.key) == 32 of {
+        false -> refuse(request, state, :pqc_bad_key_length);
+        true -> {
+            sequence
+                _: atom <- answer_unless_handoff(request)
+            produces
+                pure (:no_reply, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, request.key) })
+            end
+        }
+    }
+}
+
+fn answer_unless_handoff(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    case request.answer == :pqc_handoff of {
+        true -> :pqc_done;
+        false -> reply(request, :pqc_done, "", request.key_id)
+    }
+}
+
+fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_seal | :pqc_open | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+    case held.found of {
+        false -> refuse(request, state, :pqc_unknown_key);
+        true -> case work of {
+            :pqc_seal -> sealed(request, state, held.key);
+            :pqc_open -> opened(request, state, held.key);
+            :pqc_forget -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, { answer: :pqc_done, data: "" })
+        }
+    }
+}
+
+fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, result.answer, result.data, request.key_id)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn sealed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.nonce) == 12 of {
+        false -> refuse(request, state, :pqc_bad_nonce_length);
+        true -> answered(request, state, { answer: :pqc_done, data: seal(key, request.nonce, request.info, request.data) })
+    }
+}
+
+fn opened(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.nonce) == 12 of {
+        false -> refuse(request, state, :pqc_bad_nonce_length);
+        true -> case length_bytes(request.data) < 16 of {
+            true -> refuse(request, state, :pqc_data_too_short);
+            false -> answered(request, state, open(key, request.nonce, request.info, request.data))
+        }
+    }
+}
+
+// --- strings in, pqc_aes256_gcm underneath, a string out --------------------------------------------------------
+
+// The ciphertext of the plaintext, followed by the tag.
+fn seal(key_text: string, nonce_text: string, aad_text: string, plaintext: string) -> string {
+    sequence proc[mem(normal), transport]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_strings@load_key32(rk, key, key_text, 0);
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- pqc_strings@load_nonce12(rn, nonce, nonce_text, 0);
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        aad_n: int64 <- length_bytes(aad_text);
+        aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
+        _: atom <- pqc_strings@load_aad(ra, aad_n, aad, aad_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(plaintext);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, plaintext, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
+        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
+        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_msg(rm, msg_n, msg), pqc_strings@text_of_tag16(rt, tag)];
+        sealed_text: string <- join_bytes(parts);
+        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- zeroize(rk, key)
+    produces
+        pure sealed_text
+    end
+}
+
+// The plaintext of `sealed_text` (ciphertext followed by tag), or :pqc_gcm_tag_mismatch and no data.
+fn open(key_text: string, nonce_text: string, aad_text: string, sealed_text: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_strings@load_key32(rk, key, key_text, 0);
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- pqc_strings@load_nonce12(rn, nonce, nonce_text, 0);
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        aad_n: int64 <- length_bytes(aad_text);
+        aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
+        _: atom <- pqc_strings@load_aad(ra, aad_n, aad, aad_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(sealed_text) - 16;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, sealed_text, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_strings@load_tag16(rt, tag, sealed_text, msg_n);
+        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
+        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        plaintext: string <- plaintext_if(answer, rm, msg_n, msg);
+        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure { answer: answer, data: plaintext }
+    end
+}
+
+fn plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+    case answer of {
+        :pqc_done -> pqc_strings@text_of_msg(rm, msg_n, msg);
+        :pqc_gcm_tag_mismatch -> ""
+    }
+}

@@ -1,0 +1,415 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_key_deriver: the actor that keeps secrets and derives keys from them, with HKDF and HMAC over SHA-384 or
+// SHA-512. It is a child of the extension's supervisor (PqcEncrypt) and is registered as :pqc_key_deriver.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_key_deriver behavior=serve
+// pqc-actor-does keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher
+//
+// A secret never goes back to the program that asked. The actor keeps every secret in its own state under a
+// handle, a number, and answers with the handle. A key made for encryption is cast straight to :pqc_cipher,
+// which keeps it under the same handle. Messages are copied when they are sent; the runtime clears a
+// message's memory when it is released, and a key's when it leaves the state.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the one state record every actor of the extension has, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_keep_secret                 key: the secret bytes. Keeps them. Answer key_id: their handle.
+//                                    This is how a secret from outside the extension comes in.
+//   :pqc_hkdf_extract_sha384/512     key_id: the input keying material; data: the salt (may be empty).
+//                                    Keeps the PRK. Answer key_id: its handle.
+//   :pqc_hkdf_expand_sha384/512      key_id: a PRK (48 or 64 bytes); info: the context; length: bytes wanted.
+//                                    Keeps the output. Answer key_id: its handle.
+//   :pqc_derive_cipher_key_sha384/512  key_id: a PRK; info: the context. Expands to a 32-byte AES-256 key
+//                                    and hands it to :pqc_cipher. Answer key_id: its handle there.
+//   :pqc_hmac_sha384/512             key_id: the key; data: the message. Answer data: the tag.
+//   :pqc_hmac_verify_sha384/512      key_id: the key; data: the message; info: the tag to check.
+//                                    Answer :pqc_done or :pqc_hmac_tag_mismatch.
+//   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
+//
+// Answers other than :pqc_done
+//   :pqc_unknown_key            this actor keeps nothing under key_id
+//   :pqc_bad_key_length         the PRK is not as long as the hash's output
+//   :pqc_length_out_of_range    a negative length
+//   :pqc_hkdf_output_too_long   more than 255 blocks of output (RFC 5869)
+//   :pqc_hmac_tag_mismatch      the tag is not the message's
+//   :pqc_cipher_not_running     the key could not be handed over: the package has no :pqc_cipher
+//   :pqc_unknown_operation      op is none of the above
+//
+// Handles count up from 1. A handle names a secret in the actor that keeps it: a key handed to :pqc_cipher is
+// forgotten there, with a :pqc_forget_key request to :pqc_cipher.
+
+use pqc_hmac, pqc_hkdf, pqc_strings;
+
+export serve/2;
+
+// The behavior: one request in, one answer cast back, and the new state.
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_keep_secret -> kept(request, state, request.key);
+        :pqc_hkdf_extract_sha384 -> with_secret(request, state, :pqc_extract, :pqc_sha384);
+        :pqc_hkdf_extract_sha512 -> with_secret(request, state, :pqc_extract, :pqc_sha512);
+        :pqc_hkdf_expand_sha384 -> with_secret(request, state, :pqc_expand, :pqc_sha384);
+        :pqc_hkdf_expand_sha512 -> with_secret(request, state, :pqc_expand, :pqc_sha512);
+        :pqc_derive_cipher_key_sha384 -> with_secret(request, state, :pqc_cipher_key, :pqc_sha384);
+        :pqc_derive_cipher_key_sha512 -> with_secret(request, state, :pqc_cipher_key, :pqc_sha512);
+        :pqc_hmac_sha384 -> with_secret(request, state, :pqc_mac, :pqc_sha384);
+        :pqc_hmac_sha512 -> with_secret(request, state, :pqc_mac, :pqc_sha512);
+        :pqc_hmac_verify_sha384 -> with_secret(request, state, :pqc_verify, :pqc_sha384);
+        :pqc_hmac_verify_sha512 -> with_secret(request, state, :pqc_verify, :pqc_sha512);
+        :pqc_forget_key -> with_secret(request, state, :pqc_forget, :pqc_sha384);
+        _: atom -> refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_key_deriver, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request that is not done, with the reason. The state does not change.
+fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, why, "", 0)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the key table ---------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
+// kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+
+fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more key at its front.
+fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the key that has this handle. The runtime clears the memory of a key that is no longer
+// part of the state (Silica clears all memory on release).
+fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// Keeps a secret and answers with its handle.
+fn kept(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, :pqc_done, "", state.next)
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, secret) })
+    end
+}
+
+// Every other request works on the secret that key_id names: find it, or say that there is none.
+fn with_secret(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+    case held.found of {
+        false -> refuse(request, state, :pqc_unknown_key);
+        true -> case work of {
+            :pqc_extract -> kept(request, state, extract(hash, request.data, held.key));
+            :pqc_expand -> expanded(request, state, hash, held.key, request.length);
+            :pqc_cipher_key -> expanded(request, state, hash, held.key, 32);
+            :pqc_mac -> answered(request, state, :pqc_done, hmac(hash, held.key, request.data));
+            :pqc_verify -> answered(request, state, verified(hash, held.key, request.data, request.info), "");
+            :pqc_forget -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, :pqc_done, "")
+        }
+    }
+}
+
+fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, answer: atom, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, answer, data, request.key_id)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn digest_bytes(hash: :pqc_sha512 | :pqc_sha384) -> int64 {
+    case hash of {
+        :pqc_sha512 -> 64;
+        :pqc_sha384 -> 48
+    }
+}
+
+// HKDF-Expand from the PRK. The output is kept here, or, for a cipher key, handed to :pqc_cipher.
+fn expanded(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(prk) == digest_bytes(hash) of {
+        false -> refuse(request, state, :pqc_bad_key_length);
+        true -> case length < 0 of {
+            true -> refuse(request, state, :pqc_length_out_of_range);
+            false -> expanded_to(request, state, expand(hash, prk, request.info, length))
+        }
+    }
+}
+
+fn expanded_to(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case made.answer == :pqc_done of {
+        false -> refuse(request, state, made.answer);
+        true -> case request.op == :pqc_derive_cipher_key_sha384 or request.op == :pqc_derive_cipher_key_sha512 of {
+            true -> handed_over(request, state, made.data);
+            false -> kept(request, state, made.data)
+        }
+    }
+}
+
+// Casts the key straight to :pqc_cipher under the next handle, and only then answers the requester, so the
+// cipher has the key before any request that names the handle can reach it. The key is not kept here.
+fn handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence proc[concurrency]
+        sent: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: "", length: 0, key_id: state.next } impl ActorMessage {})
+    produces
+        pure handed(request, state, sent)
+    end
+}
+
+fn handed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, sent: boolean) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case sent of {
+        false -> refuse(request, state, :pqc_cipher_not_running);
+        true -> {
+            sequence
+                _: atom <- reply(request, :pqc_done, "", state.next)
+            produces
+                pure (:no_reply, { next: state.next + 1, keys: state.keys })
+            end
+        }
+    }
+}
+
+fn extract(hash: :pqc_sha512 | :pqc_sha384, salt: string, ikm: string) -> string {
+    case hash of {
+        :pqc_sha512 -> extract512(salt, ikm);
+        :pqc_sha384 -> extract384(salt, ikm)
+    }
+}
+
+fn expand(hash: :pqc_sha512 | :pqc_sha384, prk: string, info: string, length: int64) -> { answer: atom, data: string } {
+    case hash of {
+        :pqc_sha512 -> expand512(prk, info, length);
+        :pqc_sha384 -> expand384(prk, info, length)
+    }
+}
+
+fn hmac(hash: :pqc_sha512 | :pqc_sha384, key: string, message: string) -> string {
+    case hash of {
+        :pqc_sha512 -> hmac512(key, message);
+        :pqc_sha384 -> hmac384(key, message)
+    }
+}
+
+// :pqc_done when tag is the HMAC of the message. A tag of the wrong length cannot be right; the length of a
+// tag is not a secret.
+fn verified(hash: :pqc_sha512 | :pqc_sha384, key: string, message: string, tag: string) -> atom {
+    case length_bytes(tag) == digest_bytes(hash) of {
+        false -> :pqc_hmac_tag_mismatch;
+        true -> case tags_equal(hmac(hash, key, message), tag, digest_bytes(hash)) of {
+            true -> :pqc_done;
+            false -> :pqc_hmac_tag_mismatch
+        }
+    }
+}
+
+// Compares two tags of n bytes in constant time: both are copied into one region and compared with
+// con_time_buf_eq, which looks at every byte whatever the tags hold.
+fn tags_equal(mine: string, theirs: string, n: int64) -> boolean {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- n;
+        a: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        b: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, a, mine, 0);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, b, theirs, 0);
+        same: uint64 <- con_time_buf_eq(rm, a, b)
+    produces
+        pure same == 18446744073709551615
+    end
+}
+
+// --- one function per hash: strings in, the buffer modules underneath, a string out ----------------------------
+
+fn extract384(salt: string, ikm: string) -> string {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key_n: int64 <- length_bytes(salt);
+        key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
+        _: atom <- pqc_strings@load_key(rk, key_n, key, salt, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(ikm);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, ikm, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
+        _: atom <- pqc_hkdf@extract_sha384(rk, key_n, key, rm, msg_n, msg, ro, out);
+        prk: string <- pqc_strings@text_of_out48(ro, out);
+        _: atom <- zeroize(rm, msg);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure prk
+    end
+}
+
+fn expand384(prk: string, info_text: string, length: int64) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 48) <- alloc_buf(rk, 48);
+        _: atom <- pqc_strings@load_key48(rk, key, prk, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        info_n: int64 <- length_bytes(info_text);
+        info: buf(LM, normal, uint8, info_n) <- alloc_buf(rm, info_n);
+        _: atom <- pqc_strings@load_info(rm, info_n, info, info_text, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- length;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf@expand_sha384(rk, key, rm, info_n, info, ro, out_n, out);
+        okm: string <- pqc_strings@text_of_out(ro, out_n, out);
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure { answer: answer, data: okm }
+    end
+}
+
+fn hmac384(key_text: string, message: string) -> string {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key_n: int64 <- length_bytes(key_text);
+        key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
+        _: atom <- pqc_strings@load_key(rk, key_n, key, key_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
+        _: atom <- pqc_hmac@hmac_sha384(rk, key_n, key, rm, msg_n, msg, ro, out);
+        tag: string <- pqc_strings@text_of_out48(ro, out);
+        _: atom <- zeroize(rk, key)
+    produces
+        pure tag
+    end
+}
+
+fn extract512(salt: string, ikm: string) -> string {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key_n: int64 <- length_bytes(salt);
+        key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
+        _: atom <- pqc_strings@load_key(rk, key_n, key, salt, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(ikm);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, ikm, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_hkdf@extract_sha512(rk, key_n, key, rm, msg_n, msg, ro, out);
+        prk: string <- pqc_strings@text_of_out64(ro, out);
+        _: atom <- zeroize(rm, msg);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure prk
+    end
+}
+
+fn expand512(prk: string, info_text: string, length: int64) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 64) <- alloc_buf(rk, 64);
+        _: atom <- pqc_strings@load_key64(rk, key, prk, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        info_n: int64 <- length_bytes(info_text);
+        info: buf(LM, normal, uint8, info_n) <- alloc_buf(rm, info_n);
+        _: atom <- pqc_strings@load_info(rm, info_n, info, info_text, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- length;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf@expand_sha512(rk, key, rm, info_n, info, ro, out_n, out);
+        okm: string <- pqc_strings@text_of_out(ro, out_n, out);
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure { answer: answer, data: okm }
+    end
+}
+
+fn hmac512(key_text: string, message: string) -> string {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key_n: int64 <- length_bytes(key_text);
+        key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
+        _: atom <- pqc_strings@load_key(rk, key_n, key, key_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_hmac@hmac_sha512(rk, key_n, key, rm, msg_n, msg, ro, out);
+        tag: string <- pqc_strings@text_of_out64(ro, out);
+        _: atom <- zeroize(rk, key)
+    produces
+        pure tag
+    end
+}

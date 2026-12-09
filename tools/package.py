@@ -109,7 +109,7 @@ def supervisor_text(chosen):
         "            {\n"
         f"                id: {a['id']},\n"
         "                agent_type: :worker,\n"
-        "                initial_state: initial_state,\n"
+        "                initial_state: { next: 1, keys: no_keys },\n"
         f"                behavior: {a['module']}@{a['behavior']},\n"
         "                restart: :permanent,\n"
         "                shutdown: 0,\n"

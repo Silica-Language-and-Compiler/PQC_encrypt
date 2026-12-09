@@ -22,16 +22,33 @@ The extension is a set of actors under one supervisor, `PqcEncrypt`. An applicat
 | Actor | Does |
 |---|---|
 | `:pqc_hasher` | SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256 |
+| `:pqc_key_deriver` | Keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to `:pqc_cipher` |
+| `:pqc_cipher` | AES-256-GCM encryption and decryption under keys it keeps by handle |
 
 Requests and answers are one record:
 
 ```silica
-{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, length: int64 }
+{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 ```
 
-A request names the operation in `op` (for example `:pqc_sha512`), puts the bytes in `data`, and gives the registered name to answer in `reply_to`. The answer echoes `op` and `id`, and carries `:pqc_done` and the result in `data`, or an atom that says why there is no result (`:pqc_unknown_operation`, `:pqc_length_out_of_range`). Each actor's module header lists its operations and answers. An actor that asks the extension for work has this record as its own message type, because the answers are cast back to it. `tests/actor_kat/` is a complete example.
+A request names the operation in `op` (for example `:pqc_sha512`), puts the bytes in `data`, and gives the registered name to answer in `reply_to`. The answer echoes `op` and `id`, and carries `:pqc_done` and the result, or an atom that says why there is no result (for example `:pqc_unknown_key` or `:pqc_gcm_tag_mismatch`). Each actor's module header lists its operations, the fields each one reads, and its answers. An actor that asks the extension for work has this record as its own message type, because the answers are cast back to it.
 
-Messages are copied when they are sent, and nothing can clear the copies. Send only public data in a message.
+### Keys stay inside the extension
+
+A program never holds a key that the extension made. `:pqc_key_deriver` and `:pqc_cipher` keep keys in their own state and answer with a **handle**, a number that names the key:
+
+1. The program gives `:pqc_key_deriver` a secret once (`:pqc_keep_secret`) and gets handle 1.
+2. It asks for a key to be derived from handle 1 (`:pqc_hkdf_extract_sha384`, then `:pqc_derive_cipher_key_sha384`). The deriver casts the new key straight to `:pqc_cipher` and answers only "it is handle 4".
+3. It asks `:pqc_cipher` to seal or open data under handle 4, and gets the ciphertext or the plaintext.
+4. It asks each actor to forget the handles it no longer needs (`:pqc_forget_key`).
+
+Only handles, public data and answers cross between the program and the extension. The one secret that travels in a message from outside is the one the program hands in at step 1. Silica clears a message's memory when the message is released, and a key's when it leaves an actor's state. `tests/key_actor_kat/` runs this exchange.
+
+Every actor of the extension, and every actor under a supervisor beside the extension's, has one state record as well, because Silica makes the children of sibling supervisors share a type:
+
+```silica
+{ next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+```
 
 A program compiles a **package**, not the sources under `lib/`. `tools/package.py` writes one for the actors a program asks for, so a program carries only what it uses:
 
@@ -52,12 +69,15 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 |---|---|---|
 | `lib/PqcEncrypt.silica.in` | The extension's supervisor, written per package by `tools/package.py` | Done, tested |
 | `lib/actors/pqc_hasher.silica` | The hashing actor | Done, tested |
+| `lib/actors/pqc_key_deriver.silica` | The actor that keeps secrets and derives keys (HKDF, HMAC) | Done, tested |
+| `lib/actors/pqc_cipher.silica` | The AES-256-GCM actor, with keys by handle | Done, tested |
+| `lib/actors/pqc_strings.silica` | Copies between message strings and buffers, for the actors | Done |
 | `lib/hash/pqc_sha512.silica` | SHA-512 and SHA-384 (FIPS 180-4), one call or streaming | Done, tested |
 | `lib/hash/pqc_sha256.silica` | SHA-256 (FIPS 180-4), for LMS and XMSS | Done, tested |
 | `lib/hash/pqc_keccak.silica` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202), for ML-KEM and ML-DSA | Done, tested |
-| `lib/mac/pqc_hmac.silica` | HMAC-SHA-512 and HMAC-SHA-384 (FIPS 198-1), with tag verification | Functions done and tested; no actor yet |
-| `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Functions done and tested; no actor yet |
-| `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Functions done and tested; no actor yet |
+| `lib/mac/pqc_hmac.silica` | HMAC-SHA-512 and HMAC-SHA-384 (FIPS 198-1), with tag verification | Done, tested (actor: `:pqc_key_deriver`) |
+| `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Done, tested (actor: `:pqc_key_deriver`) |
+| `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Done, tested (actor: `:pqc_cipher`) |
 | ML-KEM-1024 | | Not started |
 | ML-DSA-87 | | Not started |
 | LMS, XMSS | | Not started |
@@ -74,7 +94,7 @@ make generate   # regenerate the generated modules
 make package    # write the default hosted package, dist/hosted/PqcEncrypt.silica
 ```
 
-`hash_kat`, `mac_kdf_kat` and `aes_gcm_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` is built against the hosted package and reaches everything by message. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or for AES-256-GCM from a reference written from the standards. `make` compares the two, and also fails a test whose program exits with a status other than 0.
+`hash_kat`, `mac_kdf_kat` and `aes_gcm_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` and `key_actor_kat` are built against the hosted package and reach everything by message. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or for AES-256-GCM from a reference written from the standards. `make` compares the two, and also fails a test whose program exits with a status other than 0.
 
 A test program has the shape Silica asks of an application. `main.silica` only registers a failure reporter, starts a supervisor, sends the runner its one message and waits. The work is in the `*_runner.silica` module, in a supervised actor, which ends the program with status 0 when it is done. If the actor fails, the reporter prints the failure report and ends the program with status 70. The tests cover the padding edge of every block size and rate, the one-million-`a` message through the streaming interfaces, empty, short, block-sized and over-long HMAC keys, and HKDF output lengths up to 300 bytes, and an HKDF request one byte over the limit of RFC 5869.
 
