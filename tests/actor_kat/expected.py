@@ -16,6 +16,8 @@ def digest(op, message):
 
 
 def main():
+    # main says this before the runner starts: the root has a new identity after restart_child.
+    print("the extension's root was restarted and its groups attached again: true")
     for n in LENGTHS:
         for op in OPS:
             print(f"pqc_{op} p{n} {digest(op, PATTERN[:n])}")

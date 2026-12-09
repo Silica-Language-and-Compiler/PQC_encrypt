@@ -17,7 +17,22 @@ The algorithm list comes from [PQC-Gap-Analysis](https://github.com/Silica-Langu
 
 ## How an application uses it
 
-The extension is a set of actors under one supervisor, `PqcEncrypt`. An application makes that supervisor a child of its own supervision tree and sends the actors requests by their registered names. A request is cast and the answer is cast back, so the requester is never blocked while the work is done.
+The extension is a small supervision tree of its own actors. A program starts it and sends the actors requests by their registered names. A request is cast and the answer is cast back, so the requester is never blocked while the work is done.
+
+```
+PqcEncrypt                 the extension's root supervisor
+ ├─ PqcDigests             :pqc_hasher
+ └─ PqcKeys                :pqc_key_deriver, :pqc_cipher
+```
+
+A program starts the tree in one of two ways:
+
+- **As a tree of its own:** `PqcEncrypt@start()` from `main`, after the failure reporter is registered. It returns when every group is attached, so requests can be sent at once.
+- **As a child of one of the program's supervisors:** a child row whose behavior is `PqcEncrypt@PqcEncrypt_child_start`, added with `add_child` or listed in the supervisor's `init`. `PqcEncrypt@wait_until_ready(child)` then returns when every group is attached.
+
+The groups exist because their actors have different types: the actors that keep keys have a key table as their state, and the others do not. A supervisor's `init` returns one list with one row type, so it cannot list both groups; children added with `add_child` may have any type. The root's `init` therefore starts a helper actor, hands it the root's own reference, and the helper adds the groups. `init` runs every time the root is started, so a restarted root attaches its groups again by itself. Each group lists its own actors in its `init`, so a restarted group comes back complete. `tests/actor_kat/` restarts the root and then checks 196 answers.
+
+A program's own actors keep whatever state type they like. Only the message record below is shared.
 
 | Actor | Does |
 |---|---|
@@ -44,12 +59,6 @@ A program never holds a key that the extension made. `:pqc_key_deriver` and `:pq
 
 Only handles, public data and answers cross between the program and the extension. The one secret that travels in a message from outside is the one the program hands in at step 1. Silica clears a message's memory when the message is released, and a key's when it leaves an actor's state. `tests/key_actor_kat/` runs this exchange.
 
-Every actor of the extension, and every actor under a supervisor beside the extension's, has one state record as well, because Silica makes the children of sibling supervisors share a type:
-
-```silica
-{ next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
-```
-
 A program compiles a **package**, not the sources under `lib/`. `tools/package.py` writes one for the actors a program asks for, so a program carries only what it uses:
 
 ```
@@ -58,7 +67,7 @@ python3 tools/package.py --target hosted --actors hasher --out ../my_app/pqc
 python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gcm --out ../my_board_app/pqc
 ```
 
-- **Hosted targets (macOS, Linux)** get one module that holds the supervisor, the chosen actors and their functions, and exports only the supervisor's entry point. The buffer functions are private there: the compiler refuses a direct call to one.
+- **Hosted targets (macOS, Linux)** get the chosen actors and their functions merged into one module that exports only the actors' behaviors, with the supervisors beside it. The buffer functions are private there: the compiler refuses a direct call to one.
 - **The Nucleo** gets separate modules with the buffer functions exported, so a board program may call them directly and save the memory a message costs. It may take actors, functions or both.
 
 [docs/packaging.md](docs/packaging.md) explains why the tool is needed and how to use what it writes.
@@ -67,7 +76,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 
 | Module | What it implements | State |
 |---|---|---|
-| `lib/PqcEncrypt.silica.in` | The extension's supervisor, written per package by `tools/package.py` | Done, tested |
+| `lib/PqcEncrypt.silica.in`, `lib/groups/*.silica.in` | The extension's root supervisor and its groups, written per package by `tools/package.py` | Done, tested |
 | `lib/actors/pqc_hasher.silica` | The hashing actor | Done, tested |
 | `lib/actors/pqc_key_deriver.silica` | The actor that keeps secrets and derives keys (HKDF, HMAC) | Done, tested |
 | `lib/actors/pqc_cipher.silica` | The AES-256-GCM actor, with keys by handle | Done, tested |
@@ -91,10 +100,10 @@ The changes Silica still needs are listed in [docs/needed-silica-changes.md](doc
 ```
 make            # package the extension, then build and run every test
 make generate   # regenerate the generated modules
-make package    # write the default hosted package, dist/hosted/PqcEncrypt.silica
+make package    # write the default hosted package (every actor) to dist/hosted/
 ```
 
-`hash_kat`, `mac_kdf_kat` and `aes_gcm_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` and `key_actor_kat` are built against the hosted package and reach everything by message. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or for AES-256-GCM from a reference written from the standards. `make` compares the two, and also fails a test whose program exits with a status other than 0.
+`hash_kat`, `mac_kdf_kat` and `aes_gcm_kat` call the buffer functions directly, as a program on the Nucleo may. `actor_kat` and `key_actor_kat` are built against the hosted package and reach everything by message. `key_actor_kat` starts the extension as a tree of its own. `actor_kat` makes it a child of the test's supervisor and restarts its root before the test begins. Each is a Silica program that prints digests, tags or keys, and an `expected.py` that prints the same lines from Python's `hashlib` and `hmac`, or for AES-256-GCM from a reference written from the standards. `make` compares the two, and also fails a test whose program exits with a status other than 0.
 
 A test program has the shape Silica asks of an application. `main.silica` only registers a failure reporter, starts a supervisor, sends the runner its one message and waits. The work is in the `*_runner.silica` module, in a supervised actor, which ends the program with status 0 when it is done. If the actor fails, the reporter prints the failure report and ends the program with status 70. The tests cover the padding edge of every block size and rate, the one-million-`a` message through the streaming interfaces, empty, short, block-sized and over-long HMAC keys, and HKDF output lengths up to 300 bytes, and an HKDF request one byte over the limit of RFC 5869.
 

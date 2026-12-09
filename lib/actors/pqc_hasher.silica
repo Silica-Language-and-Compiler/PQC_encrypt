@@ -15,12 +15,12 @@
    limitations under the License.
 -}
 
-// pqc_hasher: the actor that hashes. It is a child of the extension's supervisor (PqcEncrypt) and is
+// pqc_hasher: the actor that hashes. It is in the extension's group PqcDigests and is
 // registered as :pqc_hasher.
 //
 // The next two lines tell tools/package.py about this actor: its registered name and behavior, and what the
 // supervisor's own comment says it does.
-// pqc-actor id=:pqc_hasher behavior=serve
+// pqc-actor id=:pqc_hasher behavior=serve group=PqcDigests
 // pqc-actor-does SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
 //
 // A request is cast to it and the answer is cast back, both as the extension's one message record:
@@ -45,10 +45,7 @@
 // Messages are copied when they are sent, so this actor is for public data: a secret sent to it would be
 // left behind in copies that nothing can clear.
 //
-// The actor keeps nothing between requests. Its state is the extension's state record, unused, because the
-// children of one supervisor share a state type:
-//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
-//
+// The actor keeps nothing between requests. Its state is the number of requests it has served.
 // The copies between the message strings and the buffers the hash modules work on are in pqc_strings.
 
 use pqc_sha256, pqc_sha512, pqc_keccak, pqc_strings;
@@ -56,12 +53,12 @@ use pqc_sha256, pqc_sha512, pqc_keccak, pqc_strings;
 export serve/2;
 
 // The behavior: one request in, one answer cast back.
-fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, served: int64) -> (:no_reply, int64) {
     sequence proc[concurrency]
         result: { answer: atom, data: string } <- digest(request.op, request.data, request.length);
         _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_hasher, answer: result.answer, data: result.data, key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
     produces
-        pure (:no_reply, state)
+        pure (:no_reply, served + 1)
     end
 }
 

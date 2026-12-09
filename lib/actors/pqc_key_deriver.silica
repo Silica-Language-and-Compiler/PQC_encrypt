@@ -16,10 +16,10 @@
 -}
 
 // pqc_key_deriver: the actor that keeps secrets and derives keys from them, with HKDF and HMAC over SHA-384 or
-// SHA-512. It is a child of the extension's supervisor (PqcEncrypt) and is registered as :pqc_key_deriver.
+// SHA-512. It is in the extension's group PqcKeys and is registered as :pqc_key_deriver.
 //
 // The next two lines tell tools/package.py about this actor.
-// pqc-actor id=:pqc_key_deriver behavior=serve
+// pqc-actor id=:pqc_key_deriver behavior=serve group=PqcKeys needs=cipher
 // pqc-actor-does keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher
 //
 // A secret never goes back to the program that asked. The actor keeps every secret in its own state under a
@@ -29,7 +29,7 @@
 //
 // The extension's one message record, for requests and answers:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
-// and the one state record every actor of the extension has, a table of keys under handles:
+// and the state record of the actors that keep keys (the group PqcKeys), a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
 // Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
@@ -52,7 +52,6 @@
 //   :pqc_length_out_of_range    a negative length
 //   :pqc_hkdf_output_too_long   more than 255 blocks of output (RFC 5869)
 //   :pqc_hmac_tag_mismatch      the tag is not the message's
-//   :pqc_cipher_not_running     the key could not be handed over: the package has no :pqc_cipher
 //   :pqc_unknown_operation      op is none of the above
 //
 // Handles count up from 1. A handle names a secret in the actor that keeps it: a key handed to :pqc_cipher is
@@ -199,25 +198,15 @@ fn expanded_to(request: { op: atom, id: int64, reply_to: atom, answer: atom, dat
 
 // Casts the key straight to :pqc_cipher under the next handle, and only then answers the requester, so the
 // cipher has the key before any request that names the handle can reach it. The key is not kept here.
+// :pqc_cipher is always in a package that has this actor (tools/package.py adds it), and it is in the same
+// group, so it is there to take the key.
 fn handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        sent: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: "", length: 0, key_id: state.next } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: "", length: 0, key_id: state.next } impl ActorMessage {});
+        _: atom <- reply(request, :pqc_done, "", state.next)
     produces
-        pure handed(request, state, sent)
+        pure (:no_reply, { next: state.next + 1, keys: state.keys })
     end
-}
-
-fn handed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, sent: boolean) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case sent of {
-        false -> refuse(request, state, :pqc_cipher_not_running);
-        true -> {
-            sequence
-                _: atom <- reply(request, :pqc_done, "", state.next)
-            produces
-                pure (:no_reply, { next: state.next + 1, keys: state.keys })
-            end
-        }
-    }
 }
 
 fn extract(hash: :pqc_sha512 | :pqc_sha384, salt: string, ikm: string) -> string {

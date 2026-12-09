@@ -10,9 +10,9 @@ There are two reasons, and each one alone would require it.
 
 The ST NUCLEO-L476RG has 1 MB of flash and 128 KB of RAM. A board program that only encrypts and decrypts must not also carry the hashing actor or, later, the signature code.
 
-The function modules are already independent of each other: `pqc_aes256_gcm` needs no other module, and `pqc_hkdf` needs only `pqc_hmac` and `pqc_sha512`. The supervisor is different. A Silica supervisor names its children in its own source, and each child's module brings its algorithms with it. One fixed supervisor would give every program every actor.
+The function modules are already independent of each other: `pqc_aes256_gcm` needs no other module, and `pqc_hkdf` needs only `pqc_hmac` and `pqc_sha512`. The supervisors are different. A Silica supervisor names its children in its own source, and each child's module brings its algorithms with it. Fixed supervisors would give every program every actor.
 
-So the supervisor is written to order. The tool takes the list of actors a program asks for and writes a supervisor with exactly those children.
+So the supervisors are written to order. The tool takes the list of actors a program asks for and writes a group supervisor for each group that has one of them, with exactly those children, and a root that attaches exactly those groups.
 
 ### 2. The buffer functions are private everywhere except on the Nucleo
 
@@ -20,7 +20,9 @@ On hosted targets (macOS and Linux) a program reaches the extension only through
 
 Silica has one visibility rule, `export`. A function that another module calls must be exported, and an exported function can be called by every module. Silica has no way to export a function to some modules and not others, and no way to compile a module differently for different targets.
 
-So for hosted targets the tool merges the supervisor, the chosen actors and every function they need into **one module**, and exports only the supervisor's entry point. The functions are then private to that module, and the compiler refuses a direct call to one (error E1011). `make` checks this with `tests/hosted_private_check/`.
+So for hosted targets the tool merges the chosen actors and every function they need into **one module**, `pqc_encrypt_actors`, and exports only the actors' behaviors, which the group supervisors start. The functions are then private to that module, and the compiler refuses a direct call to one (error E1011). `make` checks this with `tests/hosted_private_check/`.
+
+The supervisors cannot be merged in as well: a Silica module holds one supervisor.
 
 For the Nucleo the tool leaves the modules separate, with their functions exported.
 
@@ -34,9 +36,9 @@ prints the actors and the function modules. At the time of writing:
 
 ```
 Actors (--actors):
-  cipher         :pqc_cipher        AES-256-GCM encryption and decryption under keys it keeps by handle
-  hasher         :pqc_hasher        SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
-  key_deriver    :pqc_key_deriver   keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher
+  cipher         :pqc_cipher        PqcKeys     AES-256-GCM encryption and decryption under keys it keeps by handle
+  hasher         :pqc_hasher        PqcDigests  SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
+  key_deriver    :pqc_key_deriver   PqcKeys     keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher [brings cipher]
 Function modules (--functions, nucleo only):
   pqc_aes256_gcm     needs nothing else
   pqc_hkdf           needs pqc_sha512, pqc_hmac
@@ -47,28 +49,45 @@ Function modules (--functions, nucleo only):
   pqc_strings        needs nothing else
 ```
 
-You name what your program uses. The tool adds whatever those modules need, in the right order.
+You name what your program uses. The tool adds whatever those modules need, in the right order, and any actor that a chosen actor cannot work without (`key_deriver` brings `cipher`, because it hands keys to it).
 
 | Option | Meaning |
 |---|---|
-| `--target hosted` | One merged module with private functions. The default. |
+| `--target hosted` | The actors and their functions merged into one module, with the functions private. The default. |
 | `--target nucleo` | Separate modules with public functions. |
 | `--actors a,b` | The actors to include, by short name. `all` is the default; `none` is allowed on the Nucleo. |
 | `--functions m,n` | Nucleo only: function modules the program calls directly. |
 | `--out DIR` | Where to write. The default is `dist/hosted` or `dist/nucleo` in this repository. |
 
+## The shape of a package
+
+```
+PqcEncrypt                 the extension's root supervisor
+ ├─ PqcDigests             a group: the actors that keep nothing between requests
+ └─ PqcKeys                a group: the actors that keep keys
+```
+
+A group holds actors of one type, and lists them in its `init`. The groups have different types, so the root cannot list them in its `init`, which returns one list with one row type. Children added with `add_child` may have any type. The root's `init` starts a helper actor and gives it the root's own reference (`self()` inside `init` is the supervisor), and the helper adds each group with `add_child`.
+
+`init` runs every time a supervisor is started. So when the root is restarted, the groups are attached again with nothing else to do, and when a group is restarted, it comes back with all its actors.
+
+A package has only the groups that have a chosen actor.
+
 ## A hosted program
 
 ```
-python3 tools/package.py --target hosted --actors hasher --out ../my_app/pqc
+python3 tools/package.py --target hosted --actors hasher,cipher --out ../my_app/pqc
 ```
 
-This writes one file, `../my_app/pqc/PqcEncrypt.silica`. To use it:
+This writes `pqc_encrypt_actors.silica` (the actors and their functions, merged), one file per group, `PqcEncrypt.silica`, and `silica.config.lines`. To use them:
 
-1. **List it in the program's `silica.config`**, after `Supervisor.silica` and before the program's own modules:
+1. **List the files in the program's `silica.config`**, after `Supervisor.silica` and before the program's own modules. `silica.config.lines` has them in order; put the directory in front of each:
 
    ```
    Supervisor.silica
+   pqc/pqc_encrypt_actors.silica
+   pqc/PqcDigests.silica
+   pqc/PqcKeys.silica
    pqc/PqcEncrypt.silica
    my_actor.silica
    main.silica
@@ -76,10 +95,20 @@ This writes one file, `../my_app/pqc/PqcEncrypt.silica`. To use it:
 
    `Supervisor.silica` is the supervisor trait from Silica's standard library (`compiler/stdlib/Supervisor.silica`). A program keeps its own copy, as the Silica guide says.
 
-2. **Make the supervisor part of the program's supervision tree.** Add a child row to one of the program's supervisors:
+2. **Start the extension.** Either way, the failure reporter is registered first.
+
+   As a tree of its own, from `main`:
 
    ```silica
-   {
+   _: supervisor_ref <- PqcEncrypt@start();
+   ```
+
+   `start` returns when every group is attached. `tests/key_actor_kat/main.silica` does this.
+
+   Or as a child of one of the program's supervisors, added with `add_child`:
+
+   ```silica
+   added: { ... } <- call_supervisor(my_supervisor, { op: :add_child, child: {
        id: :pqc_encrypt,
        agent_type: :supervisor,
        initial_state: 0,
@@ -88,12 +117,18 @@ This writes one file, `../my_app/pqc/PqcEncrypt.silica`. To use it:
        shutdown: 0,
        flavor: :plain,
        state_policy: state_policy(:keep_state_area)
-   }
+   } } impl SupervisorMessage {});
+   _: atom <- PqcEncrypt@wait_until_ready(added.child);
    ```
 
-   Silica requires the children of sibling supervisors to share one behavior type, so the supervisors beside this one hold actors whose message type is the extension's message record and whose state type is its state record. `tests/actor_kat/main.silica` is a complete example.
+   `tests/actor_kat/main.silica` does this, and then restarts the extension's root to show that it recovers.
 
-3. **Send requests** to the actors by their registered names. The README describes the message record, and each actor's module header lists its operations and answers.
+3. **Send requests** to the actors by their registered names. The README describes the message record, and each actor's module header lists its operations and answers. An actor that asks the extension for work has that record as its message type, because the answers are cast back to it. Its state type is its own.
+
+### Two things to know about starting and restarting
+
+- **Wait before the first request.** For a moment after the root starts, or is restarted, its groups are not attached yet. A request cast to one of the extension's actors in that moment fails the actor that cast it, with `actor_not_found`; a cast to a name nobody holds does not answer `false`. `start` and `wait_until_ready` exist so a program does not send its first request too early. After a restart of the root, a program that holds the root's reference can call `wait_until_ready` again.
+- **The helper is not supervised.** If it cannot attach a group, it fails with `(:explicit, :pqc_group_not_attached)`, and the program's failure reporter is told. One idle helper stays behind for each time the root was started.
 
 ## A Nucleo program
 
@@ -113,21 +148,22 @@ This writes `pqc_aes256_gcm.silica` and nothing else. There is no supervisor, be
 python3 tools/package.py --target nucleo --actors hasher --functions pqc_hkdf --out ../my_board_app/pqc
 ```
 
-This writes the supervisor `PqcEncrypt.silica`, the hasher, and the function modules those need.
+This writes the hasher, the function modules those need, the group `PqcDigests.silica` and the root `PqcEncrypt.silica`.
 
-Either way the tool also writes `silica.config.lines`: the package's modules in dependency order. Paste those lines into the program's `silica.config` ahead of the program's own modules, with the directory in front of each name. A package that has a supervisor also needs `Supervisor.silica` listed before it, and the supervisor is added to the program's tree as for a hosted program.
+Either way the tool also writes `silica.config.lines`: the package's files in dependency order. Paste those lines into the program's `silica.config` ahead of the program's own modules, with the directory in front of each name. A package that has actors also needs `Supervisor.silica` listed before it, and the extension is started as for a hosted program.
 
 The buffer functions are called as `module@function`. Two rules of the current compiler shape those calls: a buffer's size and a region's lifetime are both matched by name. The README's section on calling the buffer functions gives the names the modules use.
 
 ## The default package in this repository
 
-`make package` writes `dist/hosted/PqcEncrypt.silica`, a hosted package with every actor. It is kept in the repository so that the tests have a package to build against and a reader can see what the tool produces. It is not a substitute for a program's own package: build one with the actors that program uses.
+`make package` writes a hosted package with every actor to `dist/hosted/`. It is kept in the repository so that the tests have a package to build against and a reader can see what the tool produces. It is not a substitute for a program's own package: build one with the actors that program uses.
 
 ## What `make` checks about packaging
 
 | Check | What it shows |
 |---|---|
-| `actor_kat`, `key_actor_kat` | A program built against the hosted package reaches the actors by message and gets right answers, and keys are used by handle without leaving the extension. |
+| `key_actor_kat` | A program starts the extension with `start()`, reaches the key-holding actors by message and gets right answers; keys are used by handle and never leave the extension. |
+| `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets 196 right answers: the restarted root attached its groups again. |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |
 
@@ -136,26 +172,26 @@ The buffer functions are called as `module@function`. Two rules of the current c
 An actor is a module under `lib/actors/` that exports its behavior. It tells the tool about itself with two comment lines in its header:
 
 ```silica
-// pqc-actor id=:pqc_hasher behavior=serve
-// pqc-actor-does SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
+// pqc-actor id=:pqc_key_deriver behavior=serve group=PqcKeys needs=cipher
+// pqc-actor-does keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher
 ```
 
 - `id` is the name the actor is registered under.
-- `behavior` is the exported function the supervisor starts.
-- The second line is what the supervisor's own header says the actor does.
+- `behavior` is the exported function its group starts.
+- `group` is the group it belongs to. Every actor of a group has the same behavior type: the extension's message record and the group's state type in, and `(:no_reply, state)` out.
+- `needs` is optional: the short names of actors that must be in any package that has this one. An actor that casts to another actor of the extension names it here, because a cast to an actor that is not there fails the caster. It names the other actor by its registered name and does not `use` its module.
+- The second line is what the group's own header says the actor does.
 
-The actor's short name, for `--actors`, is its module name without the `pqc_` prefix. Nothing in the tool or the supervisor template (`lib/PqcEncrypt.silica.in`) changes when an actor is added.
+The actor's short name, for `--actors`, is its module name without the `pqc_` prefix. Nothing in the tool or the templates changes when an actor is added to a group that exists.
 
-Every actor of the extension has the same behavior type: the extension's message record and its state record in, and `(:no_reply, state)` out. Silica requires that of the children of one supervisor, and of the children of supervisors that sit side by side. An actor that keeps nothing between requests returns the state it was given.
-
-An actor that casts to another actor of the extension, as `:pqc_key_deriver` does to `:pqc_cipher`, names it by its registered name and does not `use` its module. A package can then hold one without the other. `:pqc_key_deriver` is written to answer `:pqc_cipher_not_running` when it cannot hand a key over; no test covers that path yet.
+A new group is a template under `lib/groups/`, named for the group, with a `// pqc-group id=:name` line, the group's state type written out, and one sample child row between `//@ROW_BEGIN@` and `//@ROW_END@`. The tool repeats that row for each chosen actor of the group. `lib/groups/PqcKeys.silica.in` is the one to copy.
 
 ## How the hosted merge works
 
-The merged module is the sources joined, with three changes:
+`pqc_encrypt_actors.silica` is the chosen actors' modules and every module they use, joined, with three changes:
 
-- Each module's `use` and `export` lines are removed. The supervisor keeps `use Supervisor;` and its one export.
+- Each module's `use` and `export` lines are removed. One `export` line at the top lists the actors' behaviors.
 - Each function `F` of a module `M` is renamed `M_F`, so two modules may both have an `update`.
 - Each call `M@F(...)` is rewritten to `M_F(...)`.
 
-Nothing else changes, so a line of the merged module can be traced back to its source by the banner above it.
+Nothing else changes, so a line of the merged module can be traced back to its source by the banner above it. The group supervisors name an actor's behavior as `pqc_encrypt_actors@M_F`; in a Nucleo package they name it as `M@F`.

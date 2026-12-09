@@ -15,11 +15,11 @@
    limitations under the License.
 -}
 
-// pqc_cipher: the actor that encrypts and decrypts with AES-256-GCM, under keys it keeps. It is a child of the
-// extension's supervisor (PqcEncrypt) and is registered as :pqc_cipher.
+// pqc_cipher: the actor that encrypts and decrypts with AES-256-GCM, under keys it keeps. It is in the extension's
+// group PqcKeys and is registered as :pqc_cipher.
 //
 // The next two lines tell tools/package.py about this actor.
-// pqc-actor id=:pqc_cipher behavior=serve
+// pqc-actor id=:pqc_cipher behavior=serve group=PqcKeys
 // pqc-actor-does AES-256-GCM encryption and decryption under keys it keeps by handle
 //
 // A key never goes back to the program that asked. The actor keeps each key in its own state under a handle,
@@ -28,7 +28,7 @@
 //
 // The extension's one message record, for requests and answers:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
-// and the one state record every actor of the extension has, a table of keys under handles:
+// and the state record of the actors that keep keys (the group PqcKeys), a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
 // Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)

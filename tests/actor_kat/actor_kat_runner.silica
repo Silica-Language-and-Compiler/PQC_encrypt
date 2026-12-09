@@ -24,18 +24,17 @@
 // million bytes of 'a'. The request id carries N, so an answer says which message it is for. The last two
 // requests must be refused: an operation that is not a hash, and a SHAKE with a negative length.
 //
-// The actor's message type is the extension's message record, because the answers are cast back to it, and
-// its state is the extension's state record, because sibling supervisors' children share one type. It keeps
-// no keys: it uses the record's number, `next`, for the number of answers still to come: the first message (op :pqc_kat_start) sends every request
-// and sets it, each answer lowers it by one, and at zero the actor ends the program with status 0.
+// The actor's message type is the extension's message record, because the answers are cast back to it. Its
+// state is its own: the number of answers still to come. The first message (op :pqc_kat_start) sends every
+// request and sets it, each answer lowers it by one, and at zero the actor ends the program with status 0.
 // :pqc_hasher answers in the order it was asked, so the lines come out in the order of the requests.
 
 export run/2;
 
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, waiting_for: int64) -> (:no_reply, int64) {
     case message.op == :pqc_kat_start of {
-        true -> (:no_reply, { next: ask_everything(), keys: state.keys });
-        false -> (:no_reply, { next: show(message, state.next), keys: state.keys })
+        true -> (:no_reply, waiting_for + ask_everything());
+        false -> (:no_reply, show(message, waiting_for))
     }
 }
 

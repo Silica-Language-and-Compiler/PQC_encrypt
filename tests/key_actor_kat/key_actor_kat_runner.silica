@@ -32,10 +32,11 @@
 
 export run/2;
 
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+// The state is the id of the last answer acted on.
+fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, last: int64) -> (:no_reply, int64) {
     case message.op == :pqc_kat_start of {
-        true -> (:no_reply, { next: step_after(message), keys: state.keys });
-        false -> (:no_reply, { next: shown_then_next(message), keys: state.keys })
+        true -> (:no_reply, last + step_after(message));
+        false -> (:no_reply, shown_then_next(message))
     }
 }
 
