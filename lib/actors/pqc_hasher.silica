@@ -15,31 +15,31 @@
    limitations under the License.
 -}
 
-// pqc_hasher: the actor that hashes. It is in the extension's group PqcDigests and is
-// registered as :pqc_hasher.
+// pqc_hasher: the actor that hashes, with SHA-384 or SHA-512, the two hashes CNSA 2.0 names. It is in the
+// extension's group PqcDigests and is registered as :pqc_hasher.
+//
+// The extension also has SHA-256, SHA-3 and SHAKE, because LMS, XMSS, ML-KEM and ML-DSA are built on them, but
+// they are not offered here: CNSA 2.0 does not name them as hashes to use on their own.
 //
 // The next two lines tell tools/package.py about this actor: its registered name and behavior, and what the
 // supervisor's own comment says it does.
 // pqc-actor id=:pqc_hasher behavior=serve group=PqcDigests
-// pqc-actor-does SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256
+// pqc-actor-does SHA-384 and SHA-512, the hashes of CNSA 2.0
 //
 // A request is cast to it and the answer is cast back, both as the extension's one message record:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 //
 // Request fields
-//   op        the hash: :pqc_sha256, :pqc_sha384, :pqc_sha512, :pqc_sha3_256, :pqc_sha3_512, :pqc_shake128
-//             or :pqc_shake256
+//   op        the hash: :pqc_sha384 or :pqc_sha512
 //   id        any number; the answer echoes it, which is how a requester matches answers to requests
 //   reply_to  the registered name of the actor to answer
 //   data      the message to hash
-//   length    for the two SHAKEs, how many bytes to produce; not read otherwise
-//   answer, key, info, nonce and key_id are not read.
+//   answer, key, info, nonce, length and key_id are not read.
 //
 // Answer fields
 //   op, id    echoed from the request
 //   reply_to  :pqc_hasher
-//   answer    :pqc_done, :pqc_unknown_operation (op is not a hash) or :pqc_length_out_of_range (a negative
-//             SHAKE length)
+//   answer    :pqc_done, or :pqc_unknown_operation (op is not one of the two hashes)
 //   data      the digest when answer is :pqc_done, otherwise empty
 //
 // Messages are copied when they are sent, so this actor is for public data: a secret sent to it would be
@@ -48,50 +48,29 @@
 // The actor keeps nothing between requests. Its state is the number of requests it has served.
 // The copies between the message strings and the buffers the hash modules work on are in pqc_strings.
 
-use pqc_sha256, pqc_sha512, pqc_keccak, pqc_strings;
+use pqc_sha512, pqc_strings;
 
 export serve/2;
 
 // The behavior: one request in, one answer cast back.
 fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, served: int64) -> (:no_reply, int64) {
     sequence proc[concurrency]
-        result: { answer: atom, data: string } <- digest(request.op, request.data, request.length);
+        result: { answer: atom, data: string } <- digest(request.op, request.data);
         _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_hasher, answer: result.answer, data: result.data, key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
     produces
         pure (:no_reply, served + 1)
     end
 }
 
-fn digest(op: atom, message: string, length: int64) -> { answer: atom, data: string } {
+fn digest(op: atom, message: string) -> { answer: atom, data: string } {
     case op of {
-        :pqc_sha256 -> sha256_of(message);
         :pqc_sha384 -> sha384_of(message);
         :pqc_sha512 -> sha512_of(message);
-        :pqc_sha3_256 -> sha3_256_of(message);
-        :pqc_sha3_512 -> sha3_512_of(message);
-        :pqc_shake128 -> shake128_of(message, length);
-        :pqc_shake256 -> shake256_of(message, length);
         _: atom -> { answer: :pqc_unknown_operation, data: "" }
     }
 }
 
 // --- one function per hash --------------------------------------------------------------------------------
-
-fn sha256_of(message: string) -> { answer: atom, data: string } {
-    sequence proc[mem(normal)]
-        LM: lifetime <- fresh_lifetime();
-        rm: region(LM, normal) <- alloc_region(normal);
-        msg_n: int64 <- length_bytes(message);
-        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
-        LO: lifetime <- fresh_lifetime();
-        ro: region(LO, normal) <- alloc_region(normal);
-        out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
-        _: atom <- pqc_sha256@sha256(rm, msg_n, msg, 0, msg_n, ro, out)
-    produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out32(ro, out) }
-    end
-}
 
 fn sha384_of(message: string) -> { answer: atom, data: string } {
     sequence proc[mem(normal)]
@@ -122,85 +101,5 @@ fn sha512_of(message: string) -> { answer: atom, data: string } {
         _: atom <- pqc_sha512@sha512(rm, msg_n, msg, 0, msg_n, ro, out)
     produces
         pure { answer: :pqc_done, data: pqc_strings@text_of_out64(ro, out) }
-    end
-}
-
-fn sha3_256_of(message: string) -> { answer: atom, data: string } {
-    sequence proc[mem(normal)]
-        LM: lifetime <- fresh_lifetime();
-        rm: region(LM, normal) <- alloc_region(normal);
-        msg_n: int64 <- length_bytes(message);
-        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
-        LO: lifetime <- fresh_lifetime();
-        ro: region(LO, normal) <- alloc_region(normal);
-        out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
-        _: atom <- pqc_keccak@sha3_256(rm, msg_n, msg, 0, msg_n, ro, out)
-    produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out32(ro, out) }
-    end
-}
-
-fn sha3_512_of(message: string) -> { answer: atom, data: string } {
-    sequence proc[mem(normal)]
-        LM: lifetime <- fresh_lifetime();
-        rm: region(LM, normal) <- alloc_region(normal);
-        msg_n: int64 <- length_bytes(message);
-        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
-        LO: lifetime <- fresh_lifetime();
-        ro: region(LO, normal) <- alloc_region(normal);
-        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_keccak@sha3_512(rm, msg_n, msg, 0, msg_n, ro, out)
-    produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out64(ro, out) }
-    end
-}
-
-fn shake128_of(message: string, length: int64) -> { answer: atom, data: string } {
-    case length < 0 of {
-        true -> { answer: :pqc_length_out_of_range, data: "" };
-        false -> shake128_bytes(message, length)
-    }
-}
-
-fn shake128_bytes(message: string, length: int64) -> { answer: atom, data: string } {
-    sequence proc[mem(normal)]
-        LM: lifetime <- fresh_lifetime();
-        rm: region(LM, normal) <- alloc_region(normal);
-        msg_n: int64 <- length_bytes(message);
-        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
-        LO: lifetime <- fresh_lifetime();
-        ro: region(LO, normal) <- alloc_region(normal);
-        out_n: int64 <- length;
-        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
-        _: atom <- pqc_keccak@shake128(rm, msg_n, msg, 0, msg_n, ro, out_n, out)
-    produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out(ro, out_n, out) }
-    end
-}
-
-fn shake256_of(message: string, length: int64) -> { answer: atom, data: string } {
-    case length < 0 of {
-        true -> { answer: :pqc_length_out_of_range, data: "" };
-        false -> shake256_bytes(message, length)
-    }
-}
-
-fn shake256_bytes(message: string, length: int64) -> { answer: atom, data: string } {
-    sequence proc[mem(normal)]
-        LM: lifetime <- fresh_lifetime();
-        rm: region(LM, normal) <- alloc_region(normal);
-        msg_n: int64 <- length_bytes(message);
-        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
-        LO: lifetime <- fresh_lifetime();
-        ro: region(LO, normal) <- alloc_region(normal);
-        out_n: int64 <- length;
-        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
-        _: atom <- pqc_keccak@shake256(rm, msg_n, msg, 0, msg_n, ro, out_n, out)
-    produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out(ro, out_n, out) }
     end
 }

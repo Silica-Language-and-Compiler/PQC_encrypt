@@ -25,7 +25,7 @@
 // pqc-group id=:pqc_digests
 //
 // Children
-//   :pqc_hasher   SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256 (pqc_hasher.silica)
+//   :pqc_hasher   SHA-384 and SHA-512, the hashes of CNSA 2.0 (pqc_hasher.silica)
 //
 // Every actor of the extension takes and answers with the extension's one message record:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }

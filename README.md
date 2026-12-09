@@ -30,13 +30,13 @@ A program starts the tree in one of two ways:
 - **As a tree of its own:** `PqcEncrypt@start()` from `main`, after the failure reporter is registered. It returns when every group is attached, so requests can be sent at once.
 - **As a child of one of the program's supervisors:** a child row whose behavior is `PqcEncrypt@PqcEncrypt_child_start`, added with `add_child` or listed in the supervisor's `init`. `PqcEncrypt@wait_until_ready(child)` then returns when every group is attached.
 
-The groups exist because their actors have different types: the actors that keep keys have a key table as their state, and the others do not. A supervisor's `init` returns one list with one row type, so it cannot list both groups; children added with `add_child` may have any type. The root's `init` therefore starts a helper actor, hands it the root's own reference, and the helper adds the groups. `init` runs every time the root is started, so a restarted root attaches its groups again by itself. Each group lists its own actors in its `init`, so a restarted group comes back complete. `tests/actor_kat/` restarts the root and then checks 196 answers.
+The groups exist because their actors have different types: the actors that keep keys have a key table as their state, and the others do not. A supervisor's `init` returns one list with one row type, so it cannot list both groups; children added with `add_child` may have any type. The root's `init` therefore starts a helper actor, hands it the root's own reference, and the helper adds the groups. `init` runs every time the root is started, so a restarted root attaches its groups again by itself. Each group lists its own actors in its `init`, so a restarted group comes back complete. `tests/actor_kat/` restarts the root and then checks every answer.
 
 A program's own actors keep whatever state type they like. Only the message record below is shared.
 
 | Actor | Does |
 |---|---|
-| `:pqc_hasher` | SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, SHAKE128, SHAKE256 |
+| `:pqc_hasher` | SHA-384 and SHA-512, the hashes CNSA 2.0 names |
 | `:pqc_key_deriver` | Keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to `:pqc_cipher` |
 | `:pqc_cipher` | AES-256-GCM encryption and decryption under keys it keeps by handle |
 
@@ -82,8 +82,8 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 | `lib/actors/pqc_cipher.silica` | The AES-256-GCM actor, with keys by handle | Done, tested |
 | `lib/actors/pqc_strings.silica` | Copies between message strings and buffers, for the actors | Done |
 | `lib/hash/pqc_sha512.silica` | SHA-512 and SHA-384 (FIPS 180-4), one call or streaming | Done, tested |
-| `lib/hash/pqc_sha256.silica` | SHA-256 (FIPS 180-4), for LMS and XMSS | Done, tested |
-| `lib/hash/pqc_keccak.silica` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202), for ML-KEM and ML-DSA | Done, tested |
+| `lib/hash/pqc_sha256.silica` | SHA-256 (FIPS 180-4), for LMS and XMSS; not offered as an operation | Done, tested |
+| `lib/hash/pqc_keccak.silica` | SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202), for ML-KEM and ML-DSA; not offered as operations | Done, tested |
 | `lib/mac/pqc_hmac.silica` | HMAC-SHA-512 and HMAC-SHA-384 (FIPS 198-1), with tag verification | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/kdf/pqc_hkdf.silica` | HKDF-SHA-384 and HKDF-SHA-512 (RFC 5869) | Done, tested (actor: `:pqc_key_deriver`) |
 | `lib/cipher/pqc_aes256_gcm.silica` | AES-256 in Galois/Counter Mode (FIPS 197, SP 800-38D), constant time | Done, tested (actor: `:pqc_cipher`) |

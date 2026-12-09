@@ -15,14 +15,15 @@
    limitations under the License.
 -}
 
-// The actor that runs the known-answer test of the extension's actors. It asks :pqc_hasher for every digest
-// by message and prints each answer as it comes back:
+// The actor that runs the known-answer test of :pqc_hasher. It asks for every digest, SHA-384 and SHA-512, by
+// message and prints each answer as it comes back:
 //   <operation> <message> <hex digest, or the answer when it is not :pqc_done>
 // tests/actor_kat/expected.py prints the same lines from Python's hashlib.
 //
 // Message "pN" is the first N bytes of the pattern byte(i) = (7 * i + 3) mod 256, and "a1000000" is one
 // million bytes of 'a'. The request id carries N, so an answer says which message it is for. The last two
-// requests must be refused: an operation that is not a hash, and a SHAKE with a negative length.
+// requests must be refused: an operation that does not exist, and SHA-256, which the extension has but does
+// not offer, because CNSA 2.0 names only SHA-384 and SHA-512 as hashes.
 //
 // The actor's message type is the extension's message record, because the answers are cast back to it. Its
 // state is its own: the number of answers still to come. The first message (op :pqc_kat_start) sends every
@@ -41,9 +42,9 @@ fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
 // --- asking -----------------------------------------------------------------------------------------------
 
 // Casts one request to :pqc_hasher. Returns 1, the number of answers it will bring.
-fn ask(op: atom, id: int64, data: string, length: int64) -> int64 {
+fn ask(op: atom, id: int64, data: string) -> int64 {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_hasher, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: length, key_id: 0 } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_hasher, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
     produces
         pure 1
     end
@@ -53,7 +54,7 @@ fn ask(op: atom, id: int64, data: string, length: int64) -> int64 {
 fn ask_each(ops: List[atom, mem(normal)], id: int64, data: string, asked: int64) -> int64 {
     case ops of {
         []: List[atom, mem(normal)] -> asked;
-        [op: atom, rest: List[atom, mem(normal)]] -> ask_each(rest, id, data, asked + ask(op, id, data, 200));
+        [op: atom, rest: List[atom, mem(normal)]] -> ask_each(rest, id, data, asked + ask(op, id, data));
         _: List[atom, mem(normal)] -> asked
     }
 }
@@ -69,14 +70,13 @@ fn ask_each_length(lengths: List[int64, mem(normal)], ops: List[atom, mem(normal
 fn ask_everything() -> int64 {
     sequence proc[mem(normal)]
         lengths: List[int64, mem(normal)] <- [0, 1, 3, 55, 56, 63, 64, 71, 72, 73, 111, 112, 113, 127, 128, 129, 135, 136, 137, 167, 168, 169, 239, 240, 255, 256, 1000];
-        every_op: List[atom, mem(normal)] <- [:pqc_sha256, :pqc_sha384, :pqc_sha512, :pqc_sha3_256, :pqc_sha3_512, :pqc_shake128, :pqc_shake256];
-        long_ops: List[atom, mem(normal)] <- [:pqc_sha256, :pqc_sha384, :pqc_sha512, :pqc_sha3_256, :pqc_shake256];
-        patterns: int64 <- ask_each_length(lengths, every_op, 0);
-        long: int64 <- ask_each(long_ops, 1000000, million_a(), 0);
-        not_a_hash: int64 <- ask(:pqc_not_a_hash, 7, pattern(7), 0);
-        negative_length: int64 <- ask(:pqc_shake128, 7, pattern(7), 0 - 1)
+        ops: List[atom, mem(normal)] <- [:pqc_sha384, :pqc_sha512];
+        patterns: int64 <- ask_each_length(lengths, ops, 0);
+        long: int64 <- ask_each(ops, 1000000, million_a(), 0);
+        not_a_hash: int64 <- ask(:pqc_not_a_hash, 7, pattern(7));
+        not_offered: int64 <- ask(:pqc_sha256, 7, pattern(7))
     produces
-        pure patterns + long + not_a_hash + negative_length
+        pure patterns + long + not_a_hash + not_offered
     end
 }
 
