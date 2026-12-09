@@ -87,14 +87,6 @@ con_time_fn pqc_aes256_gcm_mix(a0: uint8, a1: uint8, a2: uint8, a3: uint8) -> ui
     ((pqc_aes256_gcm_xtime(a0 bxor a1) bxor a1) bxor a2) bxor a3
 }
 
-fn pqc_aes256_gcm_byte_at_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), i: int64) -> uint8 {
-    sequence proc[mem(normal)]
-        b: uint8 <- read_buf(cx, i)
-    produces
-        pure b
-    end
-}
-
 // Writes one byte of cx. Returns 1, the number of bytes written.
 fn pqc_aes256_gcm_put_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), i: int64, b: uint8) -> int64 {
     sequence proc[mem(normal)]
@@ -104,12 +96,14 @@ fn pqc_aes256_gcm_put_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)
     end
 }
 
-// Copies n bytes inside cx.
-fn pqc_aes256_gcm_copy_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), from: int64, to: int64, n: int64) -> atom {
-    case n of {
-        0 -> :pqc_done;
-        left: int64 -> pqc_aes256_gcm_copy_cx(rc, cx, from + 1, to + pqc_aes256_gcm_put_cx(rc, cx, to, pqc_aes256_gcm_byte_at_cx(rc, cx, from)), left - 1)
-    }
+// Copies a 16-byte block inside cx, as two words.
+fn pqc_aes256_gcm_copy_block(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), from: int64, to: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_be64(cx, to, read_buf_be64(cx, from));
+        _: atom <- write_buf_be64(cx, to + 8, read_buf_be64(cx, from + 8))
+    produces
+        pure :pqc_done
+    end
 }
 
 fn pqc_aes256_gcm_zero_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), at: int64, n: int64) -> atom {
@@ -579,15 +573,32 @@ fn pqc_aes256_gcm_absorb_aad(rc: region(LC, normal), gx: buf(LC, normal, uint64,
 
 fn pqc_aes256_gcm_block_aad(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), off: int64) -> int64 {
     sequence
-        _: atom <- pqc_aes256_gcm_fold_aad(rc, gx, ra, aad_n, aad, off, 0);
+        _: atom <- pqc_aes256_gcm_fold_block_aad(rc, gx, ra, aad_n, aad, off, off + 16 <= aad_n);
         _: atom <- pqc_aes256_gcm_multiply(rc, gx)
     produces
         pure 16
     end
 }
 
+// XORs the next block into Y: a whole block as two big-endian words, a last short block byte by byte.
+fn pqc_aes256_gcm_fold_block_aad(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), off: int64, whole: boolean) -> atom {
+    case whole of {
+        true -> pqc_aes256_gcm_fold_words_aad(rc, gx, ra, aad_n, aad, off);
+        false -> pqc_aes256_gcm_fold_aad(rc, gx, ra, aad_n, aad, off, 0)
+    }
+}
+
+fn pqc_aes256_gcm_fold_words_aad(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), off: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(gx, 0, read_buf(gx, 0) bxor read_buf_be64(aad, off));
+        _: atom <- write_buf(gx, 1, read_buf(gx, 1) bxor read_buf_be64(aad, off + 8))
+    produces
+        pure :pqc_done
+    end
+}
+
 fn pqc_aes256_gcm_fold_aad(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), off: int64, j: int64) -> atom {
-    case j >= 16 or off + j >= aad_n of {
+    case off + j >= aad_n of {
         true -> :pqc_done;
         false -> pqc_aes256_gcm_fold_aad(rc, gx, ra, aad_n, aad, off, j + pqc_aes256_gcm_xor_into_y(rc, gx, j, pqc_aes256_gcm_byte_of_aad(ra, aad_n, aad, off + j)))
     }
@@ -612,15 +623,32 @@ fn pqc_aes256_gcm_absorb_msg(rc: region(LC, normal), gx: buf(LC, normal, uint64,
 
 fn pqc_aes256_gcm_block_msg(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> int64 {
     sequence
-        _: atom <- pqc_aes256_gcm_fold_msg(rc, gx, rm, msg_n, msg, off, 0);
+        _: atom <- pqc_aes256_gcm_fold_block_msg(rc, gx, rm, msg_n, msg, off, off + 16 <= msg_n);
         _: atom <- pqc_aes256_gcm_multiply(rc, gx)
     produces
         pure 16
     end
 }
 
+// XORs the next block into Y: a whole block as two big-endian words, a last short block byte by byte.
+fn pqc_aes256_gcm_fold_block_msg(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, whole: boolean) -> atom {
+    case whole of {
+        true -> pqc_aes256_gcm_fold_words_msg(rc, gx, rm, msg_n, msg, off);
+        false -> pqc_aes256_gcm_fold_msg(rc, gx, rm, msg_n, msg, off, 0)
+    }
+}
+
+fn pqc_aes256_gcm_fold_words_msg(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(gx, 0, read_buf(gx, 0) bxor read_buf_be64(msg, off));
+        _: atom <- write_buf(gx, 1, read_buf(gx, 1) bxor read_buf_be64(msg, off + 8))
+    produces
+        pure :pqc_done
+    end
+}
+
 fn pqc_aes256_gcm_fold_msg(rc: region(LC, normal), gx: buf(LC, normal, uint64, 10), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, j: int64) -> atom {
-    case j >= 16 or off + j >= msg_n of {
+    case off + j >= msg_n of {
         true -> :pqc_done;
         false -> pqc_aes256_gcm_fold_msg(rc, gx, rm, msg_n, msg, off, j + pqc_aes256_gcm_xor_into_y(rc, gx, j, pqc_aes256_gcm_byte_of_msg(rm, msg_n, msg, off + j)))
     }
@@ -636,46 +664,11 @@ fn pqc_aes256_gcm_byte_of_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM,
 
 // --- counter mode ---------------------------------------------------------------------------------------------
 
-// The eight bytes of cx from `at`, as a big-endian word.
-fn pqc_aes256_gcm_word_of_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), at: int64) -> uint64 {
-    sequence proc[mem(normal)]
-        c0: uint8 <- read_buf(cx, at);
-        c1: uint8 <- read_buf(cx, at + 1);
-        c2: uint8 <- read_buf(cx, at + 2);
-        c3: uint8 <- read_buf(cx, at + 3);
-        c4: uint8 <- read_buf(cx, at + 4);
-        c5: uint8 <- read_buf(cx, at + 5);
-        c6: uint8 <- read_buf(cx, at + 6);
-        c7: uint8 <- read_buf(cx, at + 7);
-        b0: uint64 <- to_uint64(c0);
-        b1: uint64 <- to_uint64(c1);
-        b2: uint64 <- to_uint64(c2);
-        b3: uint64 <- to_uint64(c3);
-        b4: uint64 <- to_uint64(c4);
-        b5: uint64 <- to_uint64(c5);
-        b6: uint64 <- to_uint64(c6);
-        b7: uint64 <- to_uint64(c7)
-    produces
-        pure (((((((b0 shl 56) bor (b1 shl 48)) bor (b2 shl 40)) bor (b3 shl 32)) bor (b4 shl 24)) bor (b5 shl 16)) bor (b6 shl 8)) bor b7
-    end
-}
-
 // Adds 1 to the 32-bit big-endian counter in the last four bytes of the counter block. The counter is public.
 fn pqc_aes256_gcm_increment(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)) -> atom {
     sequence proc[mem(normal)]
-        c0: uint8 <- read_buf(cx, 252);
-        c1: uint8 <- read_buf(cx, 253);
-        c2: uint8 <- read_buf(cx, 254);
-        c3: uint8 <- read_buf(cx, 255);
-        b0: int64 <- to_int64(c0);
-        b1: int64 <- to_int64(c1);
-        b2: int64 <- to_int64(c2);
-        b3: int64 <- to_int64(c3);
-        next: int64 <- (((b0 * 16777216 + b1 * 65536) + b2 * 256) + b3) + 1;
-        _: atom <- write_buf(cx, 252, to_uint8((next / 16777216) % 256));
-        _: atom <- write_buf(cx, 253, to_uint8((next / 65536) % 256));
-        _: atom <- write_buf(cx, 254, to_uint8((next / 256) % 256));
-        _: atom <- write_buf(cx, 255, to_uint8(next % 256))
+        count: uint32 <- read_buf_be32(cx, 252);
+        _: atom <- write_buf_be32(cx, 252, count + 1)
     produces
         pure :pqc_done
     end
@@ -689,22 +682,39 @@ fn pqc_aes256_gcm_crypt(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288),
     }
 }
 
-// One block: the counter block is encrypted to make 16 bytes of key stream, then the counter moves on.
+// One block: the counter block is encrypted to make 16 bytes of key stream, then the counter moves on. A whole
+// block of message is XORed as two words; a last short block byte by byte.
 fn pqc_aes256_gcm_crypt_block(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> int64 {
     sequence
-        _: atom <- pqc_aes256_gcm_copy_cx(rc, cx, 240, 256, 16);
+        _: atom <- pqc_aes256_gcm_copy_block(rc, cx, 240, 256);
         _: atom <- pqc_aes256_gcm_encrypt_at(rc, cx, 256);
-        _: atom <- pqc_aes256_gcm_xor_stream(rc, cx, rm, msg_n, msg, off, 0);
+        _: atom <- pqc_aes256_gcm_xor_stream(rc, cx, rm, msg_n, msg, off, off + 16 <= msg_n);
         _: atom <- pqc_aes256_gcm_increment(rc, cx)
     produces
         pure 16
     end
 }
 
-fn pqc_aes256_gcm_xor_stream(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, j: int64) -> atom {
-    case j >= 16 or off + j >= msg_n of {
+fn pqc_aes256_gcm_xor_stream(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, whole: boolean) -> atom {
+    case whole of {
+        true -> pqc_aes256_gcm_xor_stream_words(rc, cx, rm, msg_n, msg, off);
+        false -> pqc_aes256_gcm_xor_stream_bytes(rc, cx, rm, msg_n, msg, off, 0)
+    }
+}
+
+fn pqc_aes256_gcm_xor_stream_words(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_be64(msg, off, read_buf_be64(msg, off) bxor read_buf_be64(cx, 256));
+        _: atom <- write_buf_be64(msg, off + 8, read_buf_be64(msg, off + 8) bxor read_buf_be64(cx, 264))
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_aes256_gcm_xor_stream_bytes(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, j: int64) -> atom {
+    case off + j >= msg_n of {
         true -> :pqc_done;
-        false -> pqc_aes256_gcm_xor_stream(rc, cx, rm, msg_n, msg, off, j + pqc_aes256_gcm_xor_stream_byte(rc, cx, rm, msg_n, msg, off + j, 256 + j))
+        false -> pqc_aes256_gcm_xor_stream_bytes(rc, cx, rm, msg_n, msg, off, j + pqc_aes256_gcm_xor_stream_byte(rc, cx, rm, msg_n, msg, off + j, 256 + j))
     }
 }
 
@@ -718,47 +728,25 @@ fn pqc_aes256_gcm_xor_stream_byte(rc: region(LC, normal), cx: buf(LC, normal, ui
 
 // --- the tag ---------------------------------------------------------------------------------------------------
 
-// Finishes GHASH with the two lengths in bits, and writes the tag: the result XOR E(K, J0).
+// Finishes GHASH with the two lengths in bits, and writes the tag: the result XOR E(K, J0), as two words.
 fn pqc_aes256_gcm_make_tag(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {
     sequence proc[mem(normal)]
         _: atom <- write_buf(gx, 0, read_buf(gx, 0) bxor (read_buf(gx, 8) shl 3));
         _: atom <- write_buf(gx, 1, read_buf(gx, 1) bxor (read_buf(gx, 9) shl 3));
         _: atom <- pqc_aes256_gcm_multiply(rc, gx);
-        _: atom <- pqc_aes256_gcm_tag_bytes(rc, cx, gx, rt, tag, 0)
+        _: atom <- write_buf_be64(tag, 0, read_buf(gx, 0) bxor read_buf_be64(cx, 272));
+        _: atom <- write_buf_be64(tag, 8, read_buf(gx, 1) bxor read_buf_be64(cx, 280))
     produces
         pure :pqc_done
     end
 }
 
-fn pqc_aes256_gcm_tag_bytes(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), j: int64) -> atom {
-    case j >= 16 of {
-        true -> :pqc_done;
-        false -> pqc_aes256_gcm_tag_bytes(rc, cx, gx, rt, tag, j + pqc_aes256_gcm_tag_byte(rc, cx, gx, rt, tag, j))
-    }
-}
-
-fn pqc_aes256_gcm_tag_byte(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), j: int64) -> int64 {
+fn pqc_aes256_gcm_copy_tag(rf: region(LF, normal), from: buf(LF, normal, uint8, 16), rt: region(LT, normal), to: buf(LT, normal, uint8, 16)) -> atom {
     sequence proc[mem(normal)]
-        w: uint64 <- read_buf(gx, j / 8);
-        y: uint8 <- to_uint8(to_int64((w shr (56 - 8 * (j % 8))) band 255));
-        _: atom <- write_buf(tag, j, y bxor read_buf(cx, 272 + j))
+        _: atom <- write_buf_be64(to, 0, read_buf_be64(from, 0));
+        _: atom <- write_buf_be64(to, 8, read_buf_be64(from, 8))
     produces
-        pure 1
-    end
-}
-
-fn pqc_aes256_gcm_copy_tag(rf: region(LF, normal), from: buf(LF, normal, uint8, 16), rt: region(LT, normal), to: buf(LT, normal, uint8, 16), j: int64) -> atom {
-    case j >= 16 of {
-        true -> :pqc_done;
-        false -> pqc_aes256_gcm_copy_tag(rf, from, rt, to, j + pqc_aes256_gcm_copy_tag_byte(rf, from, rt, to, j))
-    }
-}
-
-fn pqc_aes256_gcm_copy_tag_byte(rf: region(LF, normal), from: buf(LF, normal, uint8, 16), rt: region(LT, normal), to: buf(LT, normal, uint8, 16), j: int64) -> int64 {
-    sequence proc[mem(normal)]
-        _: atom <- write_buf(to, j, read_buf(from, j))
-    produces
-        pure 1
+        pure :pqc_done
     end
 }
 
@@ -771,7 +759,7 @@ fn pqc_aes256_gcm_tag_matches(rc: region(LC, normal), cx: buf(LC, normal, uint8,
         mine: buf(LE, normal, uint8, 16) <- alloc_buf(re, 16);
         theirs: buf(LE, normal, uint8, 16) <- alloc_buf(re, 16);
         _: atom <- pqc_aes256_gcm_make_tag(rc, cx, gx, re, mine);
-        _: atom <- pqc_aes256_gcm_copy_tag(rt, tag, re, theirs, 0);
+        _: atom <- pqc_aes256_gcm_copy_tag(rt, tag, re, theirs);
         same: uint64 <- con_time_buf_eq(re, mine, theirs);
         _: atom <- zeroize(re, mine)
     produces
@@ -781,33 +769,25 @@ fn pqc_aes256_gcm_tag_matches(rc: region(LC, normal), cx: buf(LC, normal, uint8,
 
 // --- public functions --------------------------------------------------------------------------------------------
 
-fn pqc_aes256_gcm_load_key(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64) -> atom {
-    case i >= 32 of {
-        true -> :pqc_done;
-        false -> pqc_aes256_gcm_load_key(rc, cx, rk, key, i + pqc_aes256_gcm_put_cx(rc, cx, i, pqc_aes256_gcm_key_byte(rk, key, i)))
-    }
-}
-
-fn pqc_aes256_gcm_key_byte(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64) -> uint8 {
+// Copies the 32-byte key into the first four words of the key schedule.
+fn pqc_aes256_gcm_load_key(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf(key, i)
+        _: atom <- write_buf_be64(cx, 0, read_buf_be64(key, 0));
+        _: atom <- write_buf_be64(cx, 8, read_buf_be64(key, 8));
+        _: atom <- write_buf_be64(cx, 16, read_buf_be64(key, 16));
+        _: atom <- write_buf_be64(cx, 24, read_buf_be64(key, 24))
     produces
-        pure b
+        pure :pqc_done
     end
 }
 
-fn pqc_aes256_gcm_load_nonce(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), i: int64) -> atom {
-    case i >= 12 of {
-        true -> :pqc_done;
-        false -> pqc_aes256_gcm_load_nonce(rc, cx, rn, nonce, i + pqc_aes256_gcm_put_cx(rc, cx, 240 + i, pqc_aes256_gcm_nonce_byte(rn, nonce, i)))
-    }
-}
-
-fn pqc_aes256_gcm_nonce_byte(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), i: int64) -> uint8 {
+// Copies the 12-byte nonce into the front of the counter block.
+fn pqc_aes256_gcm_load_nonce(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) -> atom {
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf(nonce, i)
+        _: atom <- write_buf_be64(cx, 240, read_buf_be64(nonce, 0));
+        _: atom <- write_buf_be32(cx, 248, read_buf_be32(nonce, 8))
     produces
-        pure b
+        pure :pqc_done
     end
 }
 
@@ -815,16 +795,16 @@ fn pqc_aes256_gcm_nonce_byte(rn: region(LN, normal), nonce: buf(LN, normal, uint
 // J0 = nonce || 0x00000001 and the tag mask E(K, J0), and starts GHASH at zero.
 fn pqc_aes256_gcm_start(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- pqc_aes256_gcm_load_key(rc, cx, rk, key, 0);
+        _: atom <- pqc_aes256_gcm_load_key(rc, cx, rk, key);
         _: atom <- pqc_aes256_gcm_expand_key(rc, cx, 8);
         _: atom <- pqc_aes256_gcm_zero_cx(rc, cx, 256, 16);
         _: atom <- pqc_aes256_gcm_encrypt_at(rc, cx, 256);
-        _: atom <- write_buf(gx, 2, pqc_aes256_gcm_word_of_cx(rc, cx, 256));
-        _: atom <- write_buf(gx, 3, pqc_aes256_gcm_word_of_cx(rc, cx, 264));
-        _: atom <- pqc_aes256_gcm_load_nonce(rc, cx, rn, nonce, 0);
+        _: atom <- write_buf(gx, 2, read_buf_be64(cx, 256));
+        _: atom <- write_buf(gx, 3, read_buf_be64(cx, 264));
+        _: atom <- pqc_aes256_gcm_load_nonce(rc, cx, rn, nonce);
         _: atom <- pqc_aes256_gcm_zero_cx(rc, cx, 252, 3);
         _: atom <- write_buf(cx, 255, 1);
-        _: atom <- pqc_aes256_gcm_copy_cx(rc, cx, 240, 272, 16);
+        _: atom <- pqc_aes256_gcm_copy_block(rc, cx, 240, 272);
         _: atom <- pqc_aes256_gcm_encrypt_at(rc, cx, 272);
         _: atom <- pqc_aes256_gcm_increment(rc, cx);
         _: atom <- write_buf(gx, 0, 0);
@@ -1594,8 +1574,50 @@ fn pqc_sha256_update(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm
 fn pqc_sha256_absorb(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
-        false -> pqc_sha256_absorb(rc, cx, rm, msg_n, msg, i + pqc_sha256_put_byte(rc, cx, pqc_sha256_read_byte(rm, msg_n, msg, i)), stop)
+        false -> pqc_sha256_absorb(rc, cx, rm, msg_n, msg, i + pqc_sha256_take(rc, cx, rm, msg_n, msg, i, stop - i), stop)
     }
+}
+
+// Takes the next bytes of the message and returns how many it took: a whole 64-byte block when the block
+// buffer is empty and that many bytes are left, otherwise one byte.
+fn pqc_sha256_take(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, left: int64) -> int64 {
+    case left >= 64 and pqc_sha256_block_is_empty(rc, cx) of {
+        true -> pqc_sha256_whole_block(rc, cx, rm, msg_n, msg, i);
+        false -> pqc_sha256_put_byte(rc, cx, pqc_sha256_read_byte(rm, msg_n, msg, i))
+    }
+}
+
+fn pqc_sha256_block_is_empty(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40)) -> boolean {
+    sequence proc[mem(normal)]
+        pos: uint32 <- read_buf(cx, 32)
+    produces
+        pure pos == 0
+    end
+}
+
+// Loads a block's 16 big-endian words straight from the message and compresses it. Returns 64.
+fn pqc_sha256_whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, 16, read_buf_be32(msg, i + 0));
+        _: atom <- write_buf(cx, 17, read_buf_be32(msg, i + 4));
+        _: atom <- write_buf(cx, 18, read_buf_be32(msg, i + 8));
+        _: atom <- write_buf(cx, 19, read_buf_be32(msg, i + 12));
+        _: atom <- write_buf(cx, 20, read_buf_be32(msg, i + 16));
+        _: atom <- write_buf(cx, 21, read_buf_be32(msg, i + 20));
+        _: atom <- write_buf(cx, 22, read_buf_be32(msg, i + 24));
+        _: atom <- write_buf(cx, 23, read_buf_be32(msg, i + 28));
+        _: atom <- write_buf(cx, 24, read_buf_be32(msg, i + 32));
+        _: atom <- write_buf(cx, 25, read_buf_be32(msg, i + 36));
+        _: atom <- write_buf(cx, 26, read_buf_be32(msg, i + 40));
+        _: atom <- write_buf(cx, 27, read_buf_be32(msg, i + 44));
+        _: atom <- write_buf(cx, 28, read_buf_be32(msg, i + 48));
+        _: atom <- write_buf(cx, 29, read_buf_be32(msg, i + 52));
+        _: atom <- write_buf(cx, 30, read_buf_be32(msg, i + 56));
+        _: atom <- write_buf(cx, 31, read_buf_be32(msg, i + 60));
+        _: atom <- pqc_sha256_compress(rc, cx)
+    produces
+        pure 64
+    end
 }
 
 fn pqc_sha256_read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint32 {
@@ -1729,10 +1751,7 @@ fn pqc_sha256_round(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), t: 
 fn pqc_sha256_store_word(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> atom {
     sequence proc[mem(normal)]
         w: uint32 <- read_buf(cx, i);
-        _: atom <- write_buf(out, 4 * i, to_uint8(to_int64(w shr 24)));
-        _: atom <- write_buf(out, 4 * i + 1, to_uint8(to_int64((w shr 16) band 255)));
-        _: atom <- write_buf(out, 4 * i + 2, to_uint8(to_int64((w shr 8) band 255)));
-        _: atom <- write_buf(out, 4 * i + 3, to_uint8(to_int64(w band 255)))
+        _: atom <- write_buf_be32(out, 4 * i, w)
     produces
         pure :pqc_done
     end
@@ -1989,8 +2008,50 @@ fn pqc_sha512_update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm
 fn pqc_sha512_absorb(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
-        false -> pqc_sha512_absorb(rc, cx, rm, msg_n, msg, i + pqc_sha512_put_byte(rc, cx, pqc_sha512_read_byte(rm, msg_n, msg, i)), stop)
+        false -> pqc_sha512_absorb(rc, cx, rm, msg_n, msg, i + pqc_sha512_take(rc, cx, rm, msg_n, msg, i, stop - i), stop)
     }
+}
+
+// Takes the next bytes of the message and returns how many it took: a whole 128-byte block when the block
+// buffer is empty and that many bytes are left, otherwise one byte.
+fn pqc_sha512_take(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, left: int64) -> int64 {
+    case left >= 128 and pqc_sha512_block_is_empty(rc, cx) of {
+        true -> pqc_sha512_whole_block(rc, cx, rm, msg_n, msg, i);
+        false -> pqc_sha512_put_byte(rc, cx, pqc_sha512_read_byte(rm, msg_n, msg, i))
+    }
+}
+
+fn pqc_sha512_block_is_empty(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40)) -> boolean {
+    sequence proc[mem(normal)]
+        pos: uint64 <- read_buf(cx, 32)
+    produces
+        pure pos == 0
+    end
+}
+
+// Loads a block's 16 big-endian words straight from the message and compresses it. Returns 128.
+fn pqc_sha512_whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, 16, read_buf_be64(msg, i + 0));
+        _: atom <- write_buf(cx, 17, read_buf_be64(msg, i + 8));
+        _: atom <- write_buf(cx, 18, read_buf_be64(msg, i + 16));
+        _: atom <- write_buf(cx, 19, read_buf_be64(msg, i + 24));
+        _: atom <- write_buf(cx, 20, read_buf_be64(msg, i + 32));
+        _: atom <- write_buf(cx, 21, read_buf_be64(msg, i + 40));
+        _: atom <- write_buf(cx, 22, read_buf_be64(msg, i + 48));
+        _: atom <- write_buf(cx, 23, read_buf_be64(msg, i + 56));
+        _: atom <- write_buf(cx, 24, read_buf_be64(msg, i + 64));
+        _: atom <- write_buf(cx, 25, read_buf_be64(msg, i + 72));
+        _: atom <- write_buf(cx, 26, read_buf_be64(msg, i + 80));
+        _: atom <- write_buf(cx, 27, read_buf_be64(msg, i + 88));
+        _: atom <- write_buf(cx, 28, read_buf_be64(msg, i + 96));
+        _: atom <- write_buf(cx, 29, read_buf_be64(msg, i + 104));
+        _: atom <- write_buf(cx, 30, read_buf_be64(msg, i + 112));
+        _: atom <- write_buf(cx, 31, read_buf_be64(msg, i + 120));
+        _: atom <- pqc_sha512_compress(rc, cx)
+    produces
+        pure 128
+    end
 }
 
 fn pqc_sha512_read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
@@ -2298,14 +2359,7 @@ fn pqc_sha512_final512(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), 
 fn pqc_sha512_store_word_64(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> atom {
     sequence proc[mem(normal)]
         w: uint64 <- read_buf(cx, i);
-        _: atom <- write_buf(out, 8 * i, to_uint8(to_int64(w shr 56)));
-        _: atom <- write_buf(out, 8 * i + 1, to_uint8(to_int64((w shr 48) band 255)));
-        _: atom <- write_buf(out, 8 * i + 2, to_uint8(to_int64((w shr 40) band 255)));
-        _: atom <- write_buf(out, 8 * i + 3, to_uint8(to_int64((w shr 32) band 255)));
-        _: atom <- write_buf(out, 8 * i + 4, to_uint8(to_int64((w shr 24) band 255)));
-        _: atom <- write_buf(out, 8 * i + 5, to_uint8(to_int64((w shr 16) band 255)));
-        _: atom <- write_buf(out, 8 * i + 6, to_uint8(to_int64((w shr 8) band 255)));
-        _: atom <- write_buf(out, 8 * i + 7, to_uint8(to_int64(w band 255)))
+        _: atom <- write_buf_be64(out, 8 * i, w)
     produces
         pure :pqc_done
     end
@@ -2331,14 +2385,7 @@ fn pqc_sha512_final384(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), 
 fn pqc_sha512_store_word_48(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> atom {
     sequence proc[mem(normal)]
         w: uint64 <- read_buf(cx, i);
-        _: atom <- write_buf(out, 8 * i, to_uint8(to_int64(w shr 56)));
-        _: atom <- write_buf(out, 8 * i + 1, to_uint8(to_int64((w shr 48) band 255)));
-        _: atom <- write_buf(out, 8 * i + 2, to_uint8(to_int64((w shr 40) band 255)));
-        _: atom <- write_buf(out, 8 * i + 3, to_uint8(to_int64((w shr 32) band 255)));
-        _: atom <- write_buf(out, 8 * i + 4, to_uint8(to_int64((w shr 24) band 255)));
-        _: atom <- write_buf(out, 8 * i + 5, to_uint8(to_int64((w shr 16) band 255)));
-        _: atom <- write_buf(out, 8 * i + 6, to_uint8(to_int64((w shr 8) band 255)));
-        _: atom <- write_buf(out, 8 * i + 7, to_uint8(to_int64(w band 255)))
+        _: atom <- write_buf_be64(out, 8 * i, w)
     produces
         pure :pqc_done
     end
@@ -2452,8 +2499,55 @@ fn pqc_keccak_update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm
 fn pqc_keccak_absorb(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
-        false -> pqc_keccak_absorb(rc, cx, rm, msg_n, msg, i + pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte(rm, msg_n, msg, i)), stop)
+        false -> pqc_keccak_absorb(rc, cx, rm, msg_n, msg, i + pqc_keccak_take(rc, cx, rm, msg_n, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
     }
+}
+
+// The rate in bytes when a whole rate block can be absorbed at once: the position is at the start of a block
+// and at least that many bytes are left. Otherwise 0.
+fn pqc_keccak_whole_block_bytes(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), left: int64) -> int64 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos: uint64 <- read_buf(cx, 26)
+    produces
+        pure case pos == 0 and left >= to_int64(rate) of {
+            true -> to_int64(rate);
+            false -> 0
+        }
+    end
+}
+
+// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
+fn pqc_keccak_take(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, whole: int64) -> int64 {
+    case whole of {
+        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte(rm, msg_n, msg, i));
+        n: int64 -> pqc_keccak_whole_block(rc, cx, rm, msg_n, msg, i, n)
+    }
+}
+
+// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
+fn pqc_keccak_whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, rate: int64) -> int64 {
+    sequence
+        _: atom <- pqc_keccak_xor_lanes(rc, cx, rm, msg_n, msg, i, 0, rate / 8);
+        _: atom <- pqc_keccak_permute(rc, cx)
+    produces
+        pure rate
+    end
+}
+
+fn pqc_keccak_xor_lanes(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, k: int64, lanes: int64) -> atom {
+    case k >= lanes of {
+        true -> :pqc_done;
+        false -> pqc_keccak_xor_lanes(rc, cx, rm, msg_n, msg, i, k + pqc_keccak_xor_lane(rc, cx, rm, msg_n, msg, i, k), lanes)
+    }
+}
+
+fn pqc_keccak_xor_lane(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, k: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+    produces
+        pure 1
+    end
 }
 
 fn pqc_keccak_read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
@@ -2535,8 +2629,34 @@ fn pqc_keccak_squeeze(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), r
 fn pqc_keccak_squeeze_range(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
-        false -> pqc_keccak_squeeze_range(rc, cx, ro, out_n, out, i + pqc_keccak_put_out(ro, out_n, out, i, pqc_keccak_take_byte(rc, cx)), stop)
+        false -> pqc_keccak_squeeze_range(rc, cx, ro, out_n, out, i + pqc_keccak_give(rc, cx, ro, out_n, out, i, stop - i), stop)
     }
+}
+
+// Writes the next output and returns how many bytes: a whole lane of 8 when the position is at the start of a
+// lane and 8 bytes are wanted, otherwise one byte. Permutes first when the rate block is used up.
+fn pqc_keccak_give(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, left: int64) -> int64 {
+    sequence proc[mem(normal)]
+        rate: uint64 <- read_buf(cx, 25);
+        pos0: uint64 <- read_buf(cx, 26);
+        _: atom <- pqc_keccak_permute_if_full(rc, cx, pos0 == rate);
+        pos: uint64 <- read_buf(cx, 26);
+        p: int64 <- to_int64(pos)
+    produces
+        pure case p % 8 == 0 and left >= 8 of {
+            true -> pqc_keccak_give_lane(rc, cx, ro, out_n, out, i, p);
+            false -> pqc_keccak_put_out(ro, out_n, out, i, pqc_keccak_take_byte(rc, cx))
+        }
+    end
+}
+
+fn pqc_keccak_give_lane(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, p: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_le64(out, i, read_buf(cx, p / 8));
+        _: atom <- write_buf(cx, 26, to_uint64(p + 8))
+    produces
+        pure 8
+    end
 }
 
 fn pqc_keccak_put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, b: uint8) -> int64 {
@@ -2672,35 +2792,33 @@ fn pqc_keccak_permute(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -
     end
 }
 
-// Squeezes 32 bytes into out (a buf of 32 bytes), from the start.
-fn pqc_keccak_squeeze_32(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> atom {
-    case i >= 32 of {
-        true -> :pqc_done;
-        false -> pqc_keccak_squeeze_32(rc, cx, ro, out, i + pqc_keccak_put_out_32(ro, out, i, pqc_keccak_take_byte(rc, cx)))
-    }
-}
-
-fn pqc_keccak_put_out_32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64, b: uint8) -> int64 {
+// Writes the first 32 bytes of output to out (a buf of 32 bytes): 4 little-endian lanes. It is called
+// once, right after finish, when the output starts at lane 0.
+fn pqc_keccak_squeeze_32(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(out, i, b)
+        _: atom <- write_buf_le64(out, 0, read_buf(cx, 0));
+        _: atom <- write_buf_le64(out, 8, read_buf(cx, 1));
+        _: atom <- write_buf_le64(out, 16, read_buf(cx, 2));
+        _: atom <- write_buf_le64(out, 24, read_buf(cx, 3))
     produces
-        pure 1
+        pure :pqc_done
     end
 }
 
-// Squeezes 64 bytes into out (a buf of 64 bytes), from the start.
-fn pqc_keccak_squeeze_64(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> atom {
-    case i >= 64 of {
-        true -> :pqc_done;
-        false -> pqc_keccak_squeeze_64(rc, cx, ro, out, i + pqc_keccak_put_out_64(ro, out, i, pqc_keccak_take_byte(rc, cx)))
-    }
-}
-
-fn pqc_keccak_put_out_64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64, b: uint8) -> int64 {
+// Writes the first 64 bytes of output to out (a buf of 64 bytes): 8 little-endian lanes. It is called
+// once, right after finish, when the output starts at lane 0.
+fn pqc_keccak_squeeze_64(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(out, i, b)
+        _: atom <- write_buf_le64(out, 0, read_buf(cx, 0));
+        _: atom <- write_buf_le64(out, 8, read_buf(cx, 1));
+        _: atom <- write_buf_le64(out, 16, read_buf(cx, 2));
+        _: atom <- write_buf_le64(out, 24, read_buf(cx, 3));
+        _: atom <- write_buf_le64(out, 32, read_buf(cx, 4));
+        _: atom <- write_buf_le64(out, 40, read_buf(cx, 5));
+        _: atom <- write_buf_le64(out, 48, read_buf(cx, 6));
+        _: atom <- write_buf_le64(out, 56, read_buf(cx, 7))
     produces
-        pure 1
+        pure :pqc_done
     end
 }
 
@@ -2713,7 +2831,7 @@ fn pqc_keccak_init_sha3_256(rc: region(LC, normal), cx: buf(LC, normal, uint64, 
 fn pqc_keccak_final_sha3_256(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
     sequence
         _: atom <- pqc_keccak_finish(rc, cx, 6);
-        _: atom <- pqc_keccak_squeeze_32(rc, cx, ro, out, 0);
+        _: atom <- pqc_keccak_squeeze_32(rc, cx, ro, out);
         _: atom <- pqc_keccak_clear(rc, cx)
     produces
         pure :pqc_done
@@ -2743,7 +2861,7 @@ fn pqc_keccak_init_sha3_512(rc: region(LC, normal), cx: buf(LC, normal, uint64, 
 fn pqc_keccak_final_sha3_512(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
     sequence
         _: atom <- pqc_keccak_finish(rc, cx, 6);
-        _: atom <- pqc_keccak_squeeze_64(rc, cx, ro, out, 0);
+        _: atom <- pqc_keccak_squeeze_64(rc, cx, ro, out);
         _: atom <- pqc_keccak_clear(rc, cx)
     produces
         pure :pqc_done

@@ -91,7 +91,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 | ML-DSA-87 | | Not started |
 | LMS, XMSS | | Not started |
 
-A module is written only once every Silica feature it needs is in a published compiler. Everything above builds with the compilers published in the Silica repository's `binaries/` on 2026-12-08, which have `bxor`, `rotl`/`rotr`, `con_time_fn` and the constant-time builtins, `random_bytes` and `zeroize`. It is built and tested on macOS (Apple Silicon). It has not been built on Linux yet. Packages for the Nucleo compile with its cross compiler; nothing has been run on the board.
+A module is written only once every Silica feature it needs is in a published compiler. Everything above builds with the macOS compiler published on Silica's `pqc-byte-order` branch on 2026-12-09 (`silica-999891`). It needs that branch for the byte-order buffer reads and writes (`read_buf_be64` and the others) and `con_time_buf_eq`, which are not on Silica's `main` yet. It is built and tested on macOS (Apple Silicon) only. It has not been built on Linux, and the Nucleo package check has not been run against a rebuilt Nucleo compiler; nothing has been run on the board.
 
 The changes Silica still needs are listed in [docs/needed-silica-changes.md](docs/needed-silica-changes.md). [docs/cnsa2-flow.html](docs/cnsa2-flow.html) is a diagram of how CNSA 2.0 intends the algorithms to be used together.
 

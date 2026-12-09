@@ -108,8 +108,50 @@ fn update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM
 fn absorb(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
-        false -> absorb(rc, cx, rm, msg_n, msg, i + put_byte(rc, cx, read_byte(rm, msg_n, msg, i)), stop)
+        false -> absorb(rc, cx, rm, msg_n, msg, i + take(rc, cx, rm, msg_n, msg, i, stop - i), stop)
     }
+}
+
+// Takes the next bytes of the message and returns how many it took: a whole 128-byte block when the block
+// buffer is empty and that many bytes are left, otherwise one byte.
+fn take(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, left: int64) -> int64 {
+    case left >= 128 and block_is_empty(rc, cx) of {
+        true -> whole_block(rc, cx, rm, msg_n, msg, i);
+        false -> put_byte(rc, cx, read_byte(rm, msg_n, msg, i))
+    }
+}
+
+fn block_is_empty(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40)) -> boolean {
+    sequence proc[mem(normal)]
+        pos: uint64 <- read_buf(cx, 32)
+    produces
+        pure pos == 0
+    end
+}
+
+// Loads a block's 16 big-endian words straight from the message and compresses it. Returns 128.
+fn whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(cx, 16, read_buf_be64(msg, i + 0));
+        _: atom <- write_buf(cx, 17, read_buf_be64(msg, i + 8));
+        _: atom <- write_buf(cx, 18, read_buf_be64(msg, i + 16));
+        _: atom <- write_buf(cx, 19, read_buf_be64(msg, i + 24));
+        _: atom <- write_buf(cx, 20, read_buf_be64(msg, i + 32));
+        _: atom <- write_buf(cx, 21, read_buf_be64(msg, i + 40));
+        _: atom <- write_buf(cx, 22, read_buf_be64(msg, i + 48));
+        _: atom <- write_buf(cx, 23, read_buf_be64(msg, i + 56));
+        _: atom <- write_buf(cx, 24, read_buf_be64(msg, i + 64));
+        _: atom <- write_buf(cx, 25, read_buf_be64(msg, i + 72));
+        _: atom <- write_buf(cx, 26, read_buf_be64(msg, i + 80));
+        _: atom <- write_buf(cx, 27, read_buf_be64(msg, i + 88));
+        _: atom <- write_buf(cx, 28, read_buf_be64(msg, i + 96));
+        _: atom <- write_buf(cx, 29, read_buf_be64(msg, i + 104));
+        _: atom <- write_buf(cx, 30, read_buf_be64(msg, i + 112));
+        _: atom <- write_buf(cx, 31, read_buf_be64(msg, i + 120));
+        _: atom <- compress(rc, cx)
+    produces
+        pure 128
+    end
 }
 
 fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
@@ -417,14 +459,7 @@ fn final512(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(
 fn store_word_64(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> atom {
     sequence proc[mem(normal)]
         w: uint64 <- read_buf(cx, i);
-        _: atom <- write_buf(out, 8 * i, to_uint8(to_int64(w shr 56)));
-        _: atom <- write_buf(out, 8 * i + 1, to_uint8(to_int64((w shr 48) band 255)));
-        _: atom <- write_buf(out, 8 * i + 2, to_uint8(to_int64((w shr 40) band 255)));
-        _: atom <- write_buf(out, 8 * i + 3, to_uint8(to_int64((w shr 32) band 255)));
-        _: atom <- write_buf(out, 8 * i + 4, to_uint8(to_int64((w shr 24) band 255)));
-        _: atom <- write_buf(out, 8 * i + 5, to_uint8(to_int64((w shr 16) band 255)));
-        _: atom <- write_buf(out, 8 * i + 6, to_uint8(to_int64((w shr 8) band 255)));
-        _: atom <- write_buf(out, 8 * i + 7, to_uint8(to_int64(w band 255)))
+        _: atom <- write_buf_be64(out, 8 * i, w)
     produces
         pure :pqc_done
     end
@@ -450,14 +485,7 @@ fn final384(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(
 fn store_word_48(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> atom {
     sequence proc[mem(normal)]
         w: uint64 <- read_buf(cx, i);
-        _: atom <- write_buf(out, 8 * i, to_uint8(to_int64(w shr 56)));
-        _: atom <- write_buf(out, 8 * i + 1, to_uint8(to_int64((w shr 48) band 255)));
-        _: atom <- write_buf(out, 8 * i + 2, to_uint8(to_int64((w shr 40) band 255)));
-        _: atom <- write_buf(out, 8 * i + 3, to_uint8(to_int64((w shr 32) band 255)));
-        _: atom <- write_buf(out, 8 * i + 4, to_uint8(to_int64((w shr 24) band 255)));
-        _: atom <- write_buf(out, 8 * i + 5, to_uint8(to_int64((w shr 16) band 255)));
-        _: atom <- write_buf(out, 8 * i + 6, to_uint8(to_int64((w shr 8) band 255)));
-        _: atom <- write_buf(out, 8 * i + 7, to_uint8(to_int64(w band 255)))
+        _: atom <- write_buf_be64(out, 8 * i, w)
     produces
         pure :pqc_done
     end
