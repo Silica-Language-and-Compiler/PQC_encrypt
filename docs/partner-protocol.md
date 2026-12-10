@@ -177,7 +177,7 @@ The controller also sends trust lists to both sides of any pair it approves, so 
 
 Firmware images are signed with LMS (NIST SP 800-208), as CNSA 2.0 requires for software and firmware. A device checks the signature against its firmware authority pin before using an image.
 
-LMS signing is stateful: a one-time key must never be used twice. So the **firmware authority** is the build system or a hardware security module, never a board, and it is separate from the controller. Boards only verify. LMS verification is small. It needs SHA-256, which is already written, and the verification module itself, which is not.
+LMS signing is stateful: a one-time key must never be used twice. So the **firmware authority** is the build system or a hardware security module, never a board, and it is separate from the controller. Boards only verify. Verification is `lib/sig/pqc_lms.silica`: every SHA-256/256 and SHA-256/192 parameter set (SHA-256/192 is the one CNSA 2.0 recommends), one to eight HSS levels. It passes its known-answer test on macOS, Linux AArch64 and the Nucleo. The SHAKE256 sets are not supported yet. On the Nucleo a verification takes very roughly a minute (39 minutes for the 88 checks of `lms_kat`, most of which run a full verification), which is acceptable for a firmware update but means it must not run on every start.
 
 ## Signing a device's own data
 
@@ -194,10 +194,10 @@ Cortex-M4 code size of each module, measured on 2026-12-09 with `silica-999960-S
 | `pqc_sha512` (SHA-384, Nucleo pack) | Transcript hash, HKDF | 70 KB (shared module: 120 KB) |
 | `pqc_keccak` (Nucleo pack) | ML-KEM | 100 KB (shared module: 105 KB) |
 | `pqc_mlkem1024` (Nucleo pack) | Handshake, identity | 288 KB (shared module: 389 KB) |
-| `pqc_sha256` + LMS verification | Firmware | 97 KB + not written |
+| `pqc_sha256` + `pqc_lms` | Firmware | 97 KB + 175 KB |
 | `pqc_mldsa87` | Signing own data (optional) | 478 KB |
 
-- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 677 KB without firmware checking, and about 774 KB with SHA-256 for LMS, before the LMS module itself, the protocol, the links and the runtime. All of them pass their known-answer tests on the board. HMAC and HKDF have no pack versions: they were made smaller in `lib/` for every target, using the `zeroize`, `copy_buf`, `fill_buf`, `xor_buf` and `con_time_buf_eq` builtins (HMAC 75 KB to 63 KB, HKDF 58 KB to 56 KB). ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
+- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 677 KB without firmware checking, and about 949 KB with SHA-256 and LMS verification, before the protocol, the links and the runtime. With firmware checking that does not leave enough room: `pqc_lms` (175 KB) and `pqc_sha256` (97 KB) need smaller pack versions. All of them pass their known-answer tests on the board. HMAC and HKDF have no pack versions: they were made smaller in `lib/` for every target, using the `zeroize`, `copy_buf`, `fill_buf`, `xor_buf` and `con_time_buf_eq` builtins (HMAC 75 KB to 63 KB, HKDF 58 KB to 56 KB). ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
 
 Why the code is large on this board: for Cortex-M4 the compiler keeps AArch64-style 64-bit virtual registers in memory and saves them around every function, so even a one-line function costs about 870 bytes, and it emits the body of a tail-recursive function twice. Splitting work into more, smaller functions makes a module larger, not smaller. See item 20 of [needed-silica-changes.md](needed-silica-changes.md).
 - **ESP32-S3** (several MB of external flash, 512 KB SRAM): everything fits, ML-DSA included, once program code runs from flash (`BOARD_FLASH_FILES`).
@@ -297,7 +297,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
 5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.
-6. Write LMS verification and the firmware command.
+6. ~~Write LMS verification.~~ Done: `pqc_lms`, tested on macOS, Linux AArch64 and the Nucleo. Still to do: smaller Nucleo-pack versions of `pqc_lms` and `pqc_sha256`, the SHAKE256 parameter sets, and the firmware command.
 7. Add ML-DSA signing to the ESP32-S3 pack.
 8. Have `tools/package.py` read `pack.json`, and lay variants over packs.
 
