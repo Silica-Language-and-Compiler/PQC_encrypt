@@ -24,9 +24,13 @@
 // buffer, because Silica matches a buffer's size by name and, across modules, a region's lifetime by name:
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
 //           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
-//           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
+//           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)  hs (LH)  cs (LZ)  wire (LW, wire_n)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)  key32 (LK)  nonce12 (LN)
 //           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
+//           hs (LH)  cs (LZ)  wire (LW, wire_n)
+// hs and cs are the handshake and the session of pqc_pqnoise, and wire one of its handshake messages. For a
+// payload inside such a message there are place_wire (text into part of a buffer) and text_of_wire_part (part of
+// a buffer as text).
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
@@ -42,7 +46,7 @@
 // position would keep the list. The most held at once is one piece's list, the pieces and the final string:
 // about three times the bytes, where it was 24 times.
 
-export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2;
+export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, load_hs/4, load_cs/4, load_wire/5, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2, text_of_hs/2, text_of_cs/2, text_of_wire/3, place_wire/5, text_of_wire_part/5;
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -337,6 +341,66 @@ fn fill_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), text: st
 }
 
 fn set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 8112 bytes of text that start at byte `from`.
+fn load_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), text: string, from: int64) -> atom {
+    fill_hs(r, b, text, from, 0)
+}
+
+fn fill_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), text: string, from: int64, i: int64) -> atom {
+    case i >= 8112 of {
+        true -> :pqc_done;
+        false -> fill_hs(r, b, text, from, i + set_hs(r, b, i, text, from + i))
+    }
+}
+
+fn set_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 152 bytes of text that start at byte `from`.
+fn load_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), text: string, from: int64) -> atom {
+    fill_cs(r, b, text, from, 0)
+}
+
+fn fill_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), text: string, from: int64, i: int64) -> atom {
+    case i >= 152 of {
+        true -> :pqc_done;
+        false -> fill_cs(r, b, text, from, i + set_cs(r, b, i, text, from + i))
+    }
+}
+
+fn set_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the wire_n bytes of text that start at byte `from`.
+fn load_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, from: int64) -> atom {
+    fill_wire(r, wire_n, b, text, from, 0)
+}
+
+fn fill_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, from: int64, i: int64) -> atom {
+    case i >= wire_n of {
+        true -> :pqc_done;
+        false -> fill_wire(r, wire_n, b, text, from, i + set_wire(r, wire_n, b, i, text, from + i))
+    }
+}
+
+fn set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal), transport]
         _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
     produces
@@ -1138,4 +1202,215 @@ fn before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int
     produces
         pure longer
     end
+}
+
+// The 8112 bytes of b as a string, made 64 bytes at a time.
+fn text_of_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_hs(r, b, last_piece(8112), none))
+    produces
+        pure text
+    end
+}
+
+fn pieces_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pieces_hs(r, b, start - 64, with_piece_hs(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_hs(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_hs(r, b, piece_end(start, 8112), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_hs(r, b, i - 1, start, before_hs(r, b, i, after))
+    }
+}
+
+fn before_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 152 bytes of b as a string, made 64 bytes at a time.
+fn text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_cs(r, b, last_piece(152), none))
+    produces
+        pure text
+    end
+}
+
+fn pieces_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pieces_cs(r, b, start - 64, with_piece_cs(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_cs(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_cs(r, b, piece_end(start, 152), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_cs(r, b, i - 1, start, before_cs(r, b, i, after))
+    }
+}
+
+fn before_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The wire_n bytes of b as a string, made 64 bytes at a time.
+fn text_of_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_wire(r, wire_n, b, last_piece(wire_n), none))
+    produces
+        pure text
+    end
+}
+
+fn pieces_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pieces_wire(r, wire_n, b, start - 64, with_piece_wire(r, wire_n, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_wire(r, wire_n, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_wire(r, wire_n, b, piece_end(start, wire_n), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_wire(r, wire_n, b, i - 1, start, before_wire(r, wire_n, b, i, after))
+    }
+}
+
+fn before_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// Puts all the bytes of text into b from byte `at` on. b must have room for them.
+fn place_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, at: int64) -> atom {
+    place_wire_from(r, wire_n, b, text, at, 0)
+}
+
+fn place_wire_from(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, at: int64, i: int64) -> atom {
+    case i >= length_bytes(text) of {
+        true -> :pqc_done;
+        false -> place_wire_from(r, wire_n, b, text, at, i + set_wire(r, wire_n, b, at + i, text, i))
+    }
+}
+
+// The n bytes of b from byte `from` on as a string, made 64 bytes at a time.
+fn text_of_wire_part(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(part_pieces_wire(r, wire_n, b, from, from + last_piece(n), from + n, none))
+    produces
+        pure text
+    end
+}
+
+fn part_pieces_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, start: int64, stop: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < from of {
+        true -> after;
+        false -> part_pieces_wire(r, wire_n, b, from, start - 64, stop, with_part_piece_wire(r, wire_n, b, start, stop, after))
+    }
+}
+
+fn with_part_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- part_piece_wire(r, wire_n, b, start, stop);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn part_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_wire(r, wire_n, b, part_end(start, stop), start, none))
+    produces
+        pure text
+    end
+}
+
+// The index of the last byte of the piece that starts at `start`, in a part that ends before `stop`.
+fn part_end(start: int64, stop: int64) -> int64 {
+    case start + 64 > stop of {
+        true -> stop - 1;
+        false -> start + 63
+    }
 }

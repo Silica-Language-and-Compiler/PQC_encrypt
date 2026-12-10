@@ -25,10 +25,10 @@
 // private to this module, so a program reaches the extension through its actors and cannot call the
 // buffer functions directly. A function of source module M named F is M_F here.
 //
-// Actors: :pqc_cipher, :pqc_hasher, :pqc_kem, :pqc_key_deriver, :pqc_signer.
-// Merged, dependencies first: pqc_aes256_gcm, pqc_strings, pqc_cipher, pqc_sha512, pqc_hasher, pqc_keccak, pqc_mlkem1024, pqc_kem, pqc_hmac, pqc_hkdf, pqc_key_deriver, pqc_mldsa87, pqc_signer.
+// Actors: :pqc_cipher, :pqc_hasher, :pqc_kem, :pqc_key_deriver, :pqc_session, :pqc_signer.
+// Merged, dependencies first: pqc_aes256_gcm, pqc_strings, pqc_cipher, pqc_sha512, pqc_hasher, pqc_keccak, pqc_mlkem1024, pqc_kem, pqc_hmac, pqc_hkdf, pqc_key_deriver, pqc_pqnoise, pqc_session, pqc_mldsa87, pqc_signer.
 
-export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_kem_serve/2, pqc_key_deriver_serve/2, pqc_signer_serve/2;
+export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_kem_serve/2, pqc_key_deriver_serve/2, pqc_session_serve/2, pqc_signer_serve/2;
 
 // ====================================================================================================
 // From lib/cipher/pqc_aes256_gcm.silica
@@ -950,9 +950,13 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 // buffer, because Silica matches a buffer's size by name and, across modules, a region's lifetime by name:
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
 //           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
-//           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
+//           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)  hs (LH)  cs (LZ)  wire (LW, wire_n)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)  key32 (LK)  nonce12 (LN)
 //           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
+//           hs (LH)  cs (LZ)  wire (LW, wire_n)
+// hs and cs are the handshake and the session of pqc_pqnoise, and wire one of its handshake messages. For a
+// payload inside such a message there are place_wire (text into part of a buffer) and text_of_wire_part (part of
+// a buffer as text).
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
@@ -1261,6 +1265,66 @@ fn pqc_strings_fill_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 462
 }
 
 fn pqc_strings_set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 8112 bytes of text that start at byte `from`.
+fn pqc_strings_load_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), text: string, from: int64) -> atom {
+    pqc_strings_fill_hs(r, b, text, from, 0)
+}
+
+fn pqc_strings_fill_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), text: string, from: int64, i: int64) -> atom {
+    case i >= 8112 of {
+        true -> :pqc_done;
+        false -> pqc_strings_fill_hs(r, b, text, from, i + pqc_strings_set_hs(r, b, i, text, from + i))
+    }
+}
+
+fn pqc_strings_set_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the 152 bytes of text that start at byte `from`.
+fn pqc_strings_load_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), text: string, from: int64) -> atom {
+    pqc_strings_fill_cs(r, b, text, from, 0)
+}
+
+fn pqc_strings_fill_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), text: string, from: int64, i: int64) -> atom {
+    case i >= 152 of {
+        true -> :pqc_done;
+        false -> pqc_strings_fill_cs(r, b, text, from, i + pqc_strings_set_cs(r, b, i, text, from + i))
+    }
+}
+
+fn pqc_strings_set_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, text: string, at: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    produces
+        pure 1
+    end
+}
+
+// Fills b with the wire_n bytes of text that start at byte `from`.
+fn pqc_strings_load_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, from: int64) -> atom {
+    pqc_strings_fill_wire(r, wire_n, b, text, from, 0)
+}
+
+fn pqc_strings_fill_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, from: int64, i: int64) -> atom {
+    case i >= wire_n of {
+        true -> :pqc_done;
+        false -> pqc_strings_fill_wire(r, wire_n, b, text, from, i + pqc_strings_set_wire(r, wire_n, b, i, text, from + i))
+    }
+}
+
+fn pqc_strings_set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal), transport]
         _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
     produces
@@ -2062,6 +2126,217 @@ fn pqc_strings_before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4
     produces
         pure longer
     end
+}
+
+// The 8112 bytes of b as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_hs(r, b, pqc_strings_last_piece(8112), none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_pieces_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pqc_strings_pieces_hs(r, b, start - 64, pqc_strings_with_piece_hs(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_hs(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_hs(r, b, pqc_strings_piece_end(start, 8112), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_hs(r, b, i - 1, start, pqc_strings_before_hs(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 152 bytes of b as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_cs(r, b, pqc_strings_last_piece(152), none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_pieces_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pqc_strings_pieces_cs(r, b, start - 64, pqc_strings_with_piece_cs(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_cs(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_cs(r, b, pqc_strings_piece_end(start, 152), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_cs(r, b, i - 1, start, pqc_strings_before_cs(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The wire_n bytes of b as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_wire(r, wire_n, b, pqc_strings_last_piece(wire_n), none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_pieces_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pqc_strings_pieces_wire(r, wire_n, b, start - 64, pqc_strings_with_piece_wire(r, wire_n, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_wire(r, wire_n, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_wire(r, wire_n, b, pqc_strings_piece_end(start, wire_n), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_wire(r, wire_n, b, i - 1, start, pqc_strings_before_wire(r, wire_n, b, i, after))
+    }
+}
+
+fn pqc_strings_before_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// Puts all the bytes of text into b from byte `at` on. b must have room for them.
+fn pqc_strings_place_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, at: int64) -> atom {
+    pqc_strings_place_wire_from(r, wire_n, b, text, at, 0)
+}
+
+fn pqc_strings_place_wire_from(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, at: int64, i: int64) -> atom {
+    case i >= length_bytes(text) of {
+        true -> :pqc_done;
+        false -> pqc_strings_place_wire_from(r, wire_n, b, text, at, i + pqc_strings_set_wire(r, wire_n, b, at + i, text, i))
+    }
+}
+
+// The n bytes of b from byte `from` on as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_wire_part(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_part_pieces_wire(r, wire_n, b, from, from + pqc_strings_last_piece(n), from + n, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_part_pieces_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, start: int64, stop: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < from of {
+        true -> after;
+        false -> pqc_strings_part_pieces_wire(r, wire_n, b, from, start - 64, stop, pqc_strings_with_part_piece_wire(r, wire_n, b, start, stop, after))
+    }
+}
+
+fn pqc_strings_with_part_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_part_piece_wire(r, wire_n, b, start, stop);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_part_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_wire(r, wire_n, b, pqc_strings_part_end(start, stop), start, none))
+    produces
+        pure text
+    end
+}
+
+// The index of the last byte of the piece that starts at `start`, in a part that ends before `stop`.
+fn pqc_strings_part_end(start: int64, stop: int64) -> int64 {
+    case start + 64 > stop of {
+        true -> stop - 1;
+        false -> start + 63
+    }
 }
 
 // ====================================================================================================
@@ -3670,6 +3945,7 @@ fn pqc_keccak_shake256(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal
 //   pqc_mlkem1024_keygen(re, ek, rk, dk)                       a new key pair, from the system's random source
 //   pqc_mlkem1024_encaps(re, ek, rx, ct, rs, ss)               a shared secret and its ciphertext, for the holder of dk
 //   pqc_mlkem1024_decaps(rk, dk, rx, ct, rs, ss)               the shared secret, from the ciphertext
+//   pqc_mlkem1024_check_encapsulation_key(re, ek)              whether ek may be used: the check encaps makes first, alone
 //
 //   ek   the encapsulation key (public): a buf of 1568 bytes       dk   the decapsulation key (secret): 3168 bytes
 //   ct   the ciphertext: 1568 bytes                                 ss   the shared secret: 32 bytes
@@ -5286,11 +5562,21 @@ fn pqc_mlkem1024_not_below_q(c: int64) -> int64 {
     }
 }
 
+// The check of an encapsulation key that FIPS 203 section 7.2 requires before it is used: every coefficient is
+// below q. (The section's other check, the key's length, is the buffer's type.) encaps makes this check itself;
+// it is offered alone for a program that wants to refuse a peer's key when it first receives it.
+fn pqc_mlkem1024_check_encapsulation_key(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568)) -> :pqc_done | :pqc_mlkem_bad_encapsulation_key {
+    case pqc_mlkem1024_bad_coefficients(re, ek, 0, 0) of {
+        0 -> :pqc_done;
+        _: int64 -> :pqc_mlkem_bad_encapsulation_key
+    }
+}
+
 // ML-KEM.Encaps_internal, after the check of ek. The 32 random bytes are m.
 fn pqc_mlkem1024_encaps_from_seed(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rm: region(LM, normal), m: buf(LM, normal, uint8, 32), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> :pqc_done | :pqc_mlkem_bad_encapsulation_key {
-    case pqc_mlkem1024_bad_coefficients(re, ek, 0, 0) of {
-        0 -> pqc_mlkem1024_encapsulated(re, ek, rm, m, rx, ct, rs, ss);
-        _: int64 -> :pqc_mlkem_bad_encapsulation_key
+    case pqc_mlkem1024_check_encapsulation_key(re, ek) of {
+        :pqc_done -> pqc_mlkem1024_encapsulated(re, ek, rm, m, rx, ct, rs, ss);
+        :pqc_mlkem_bad_encapsulation_key -> :pqc_mlkem_bad_encapsulation_key
     }
 }
 
@@ -6834,6 +7120,2479 @@ fn pqc_key_deriver_hmac512(key_text: string, message: string) -> string {
     produces
         pure tag
     end
+}
+
+// ====================================================================================================
+// From lib/noise/pqc_pqnoise.silica
+// ====================================================================================================
+
+// pqc_pqnoise: the PQNoise handshakes pqKK and pqIK with ML-KEM-1024, AES-256-GCM and SHA-512, and the session
+// of transport messages that follows a handshake. The protocol names are
+//   Noise_pqKK_MLKEM1024_AESGCM_SHA512        Noise_pqIK_MLKEM1024_AESGCM_SHA512
+//
+// GENERATED by tools/gen_pqnoise.py. Do not edit by hand: change the generator and run it again.
+//
+// Sources
+//   - Post Quantum Noise (Angel, Dowling, Huelsing, Schwabe, Weber, ACM CCS 2022, IACR ePrint 2022/539): the
+//     patterns (figure 2), the tokens (section 2.1, algorithm 1) and PRP-SEEC (appendix E).
+//         pqKK:  -> s   <- s   ...   -> skem, e      <- ekem, skem
+//         pqIK:         <- s   ...   -> skem, e, s   <- ekem, skem
+//   - The Noise Protocol Framework, revision 34: everything else. The symmetric state (section 5.2: the
+//     protocol name, MixHash, MixKey, MixKeyAndHash, EncryptAndHash, DecryptAndHash, Split), HKDF with
+//     HMAC-SHA-512 (4.3), the AESGCM nonce of 32 zero bits and the 64-bit big-endian counter (12.4), the
+//     prologue and the pre-messages (5.3), the limit of 65535 bytes on a message (3) and the reserved nonce
+//     2^64 - 1 (5.1).
+//
+// The tokens, as this module processes them (the writer's side; the reader mirrors it):
+//   e      a new ML-KEM-1024 key pair; the encapsulation key goes out in the clear; MixHash(key)
+//   s      EncryptAndHash(the sender's long-term encapsulation key)
+//   ekem   encapsulate to the peer's ephemeral key; the ciphertext goes out in the clear; MixHash(ciphertext);
+//          MixKey(shared secret)
+//   skem   encapsulate to the peer's long-term key; EncryptAndHash(ciphertext); MixKeyAndHash(shared secret)
+//   and after the tokens of a message, EncryptAndHash(payload).
+// EncryptAndHash encrypts only once a key exists, so the first skem ciphertext of a handshake goes out in the
+// clear. The paper's text gives these rules in words (ephemeral keys and ephemeral ciphertexts are never
+// encrypted; a long-term ciphertext is, once there is a key) and leaves the exact calls to implementations.
+// The calls above are those of the authors' own implementation (the Go package nyquist, branch
+// experimental/pqnoise) and of the Rust crate Clatter, which agree with each other; the appendix of the paper
+// shows the patterns in a more abstract form that is not a wire format (docs/partner-protocol.md says more).
+//
+// A handshake, for both sides
+//   pqc_pqnoise_set_identity(rh, hs, rk, dk, seec)      this side's long-term decapsulation key and its SEEC key
+//   pqc_pqnoise_set_peer(rh, hs, re, ek)                the peer's long-term encapsulation key, when it is known in advance
+//                                           (both sides of pqKK, the initiator of pqIK)
+//   pqc_pqnoise_begin(rh, hs, pattern, role, rm, msg_n, prologue)
+//   initiator                                   responder
+//     pqc_pqnoise_write_1(rh, hs, rw, wire_n, wire)   --->    pqc_pqnoise_read_1(rh, hs, rw, wire_n, wire)
+//     pqc_pqnoise_read_2(rh, hs, rw, wire_n, wire)    <---    pqc_pqnoise_write_2(rh, hs, rw, wire_n, wire)
+//     pqc_pqnoise_split(rh, hs, rz, cs)                       pqc_pqnoise_split(rh, hs, rz, cs)
+// hs is a buf(LH, normal, uint8, 8112) that the caller allocates and clears (zeroize) before set_identity. cs
+// is a buf(LZ, normal, uint8, 152): the session.
+//
+// A message is built and read in place, in a buffer `wire` of exactly the message's length (wire_n):
+//   message 1 of pqKK   ciphertext 1568, e 1568, payload, tag 16                        payload at 3136
+//   message 1 of pqIK   ciphertext 1568, e 1568, s 1568, tag 16, payload, tag 16        payload at 4720
+//   message 2           ciphertext 1568, ciphertext 1568, tag 16, payload, tag 16       payload at 3152
+// To write, the caller puts the payload at its place (pqc_pqnoise_payload_at_1(rh, hs), pqc_pqnoise_payload_at_2()) and the function
+// fills in the rest and encrypts the payload where it lies. To read, the caller gives the message, and on
+// :pqc_done finds the payload at the same place, decrypted. A message with an empty payload is 16 bytes
+// longer than the payload's offset.
+//
+// Answers of the four message functions
+//   :pqc_done
+//   :pqc_noise_out_of_turn             the handshake is not at this step, or has failed, or was never begun
+//   :pqc_noise_bad_message_length      wire_n is less than the shortest message of this kind
+//   :pqc_noise_message_too_long        wire_n is more than 65535
+//   :pqc_gcm_tag_mismatch              (reading) the message is not one the peer made for this handshake: it was
+//                                      altered, or the two sides differ in a key, the prologue or the pattern
+//   :pqc_mlkem_bad_encapsulation_key   (writing) the peer's key fails the check of FIPS 203 section 7.2
+//   :pqc_mlkem_bad_decapsulation_key   (reading) this side's own key fails the check of section 7.3
+// After the first three the handshake is as it was. After the last three it is over: hs and wire are cleared,
+// and every later call answers :pqc_noise_out_of_turn.
+//
+// The session
+//   pqc_pqnoise_seal(rz, cs, rm, msg_n, msg, rt, tag)    encrypts msg in place with this side's sending key and counter
+//   pqc_pqnoise_open(rz, cs, rm, msg_n, msg, rt, tag)    checks the tag with the receiving key and counter, and only if
+//                                            it is right decrypts msg in place
+//   A transport message on the wire is msg followed by the 16 bytes of tag. Each direction has its own key
+//   and its own counter, which starts at 0 and goes up by one with each message sealed or opened, so a
+//   message opens only in the order it was sealed: one that is replayed, out of order or altered answers
+//   :pqc_gcm_tag_mismatch, with msg untouched and the counter where it was. A counter of 2^64 - 1 is never
+//   used: seal and open then answer :pqc_noise_session_used_up. msg may be at most 65519 bytes
+//   (:pqc_noise_message_too_long).
+//   pqc_pqnoise_peer_authenticated(rz, cs)               see "When the peer is authenticated"
+//   pqc_pqnoise_handshake_hash(rz, cs, ro, out)          the 64 bytes of the handshake hash, the same on both sides,
+//                                            and not a secret
+//
+// When the peer is authenticated (table 2 of the paper, the same for pqKK and pqIK). The initiator knows it
+// is talking to the holder of the responder's long-term key when read_2 answers :pqc_done. The responder knows
+// nothing about who sent message 1 until it has opened the initiator's first transport message: only the
+// holder of the initiator's long-term key can have sealed it. peer_authenticated is true for an initiator's
+// session from the start, and for a responder's only after its first open that answered :pqc_done. In pqIK the
+// responder learns the initiator's long-term key from message 1 (peer_static after read_1); until that first
+// open, it is only the key somebody claimed.
+//
+// SEEC (static-ephemeral entropy combination, section 2.2 and appendix E of the paper). The random bytes of
+// an ephemeral key pair and of every encapsulation are not used as the system gave them: they are first
+// encrypted with AES-256 under the SEEC key, a long-term secret used for nothing else, so the coins stay
+// secret from someone who learns or predicts the system's random bytes but does not have that key. The
+// paper's PRP-SEEC is GenRand(sk, r) = PRP.enc(sk, r) and leaves the permutation open. Here it is AES-256
+// applied to each 16-byte block of r in turn. That is a permutation of the whole of r, so good random bytes
+// stay uniformly random, and with a secret key its output cannot be told from random as long as no 16-byte
+// block of the input repeats. It is not a pseudorandom permutation of the whole string, which the authors'
+// implementation gets from the wide-block mode EME: the two differ only when blocks of the random input repeat.
+// write_1 and write_2 draw 96 bytes from the system's random source and pass them through seec_coins.
+//
+// write_1_with_coins and write_2_with_coins take the coins as an argument (after SEEC: bytes 0..31 for the
+// first encapsulation, then 32..95 for the ephemeral key pair in message 1, or 32..63 for the second
+// encapsulation in message 2). They exist for known-answer tests, as pqc_mlkem1024's *_from_seed functions
+// do: a program must never call them, because coins used twice or known to anyone else give the session away.
+//
+// Secrets do not outlive their use. The ephemeral decapsulation key, the copy of the long-term key and the
+// SEEC key are cleared from hs as soon as the last step that needs them is done, hs is cleared whole by split
+// and by a failed step, and every working buffer that held a key or a shared secret is cleared with zeroize.
+//
+// Layout of hs (bytes)
+//   0 .. 63 h, the handshake hash      64 .. 127 ck, the chaining key      128 .. 159 k, the cipher key
+//   160 .. 167 n, its counter (big-endian)      168 whether there is a key      169 the pattern (1 pqKK, 2 pqIK)
+//   170 the role (1 initiator, 2 responder)      171 the step that comes next (0 none, 1 write_1, 2 read_1,
+//   3 write_2, 4 read_2, 5 split)
+//   176 .. 3343 this side's long-term decapsulation key (its encapsulation key is bytes 1712 .. 3279)
+//   3344 .. 3375 the SEEC key      3376 .. 4943 the peer's long-term encapsulation key
+//   4944 .. 8111 the initiator's ephemeral decapsulation key; for a responder, the initiator's ephemeral
+//   encapsulation key in the first 1568 of these bytes
+// Layout of cs (bytes)
+//   0 .. 31 the sending key      32 .. 39 its counter      40 .. 71 the receiving key      72 .. 79 its counter
+//   80 .. 143 the handshake hash      144 the role      145 whether the peer is authenticated
+//
+// Across modules, lifetimes are matched by name: LH the handshake state, LZ the session, LW a handshake
+// message (wire_n), LD the coins, LM a transport message or the prologue (msg_n), LT a tag, LK this side's
+// keys, LE an encapsulation key, LO the output of handshake_hash.
+//
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the count reduced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack.
+
+// --- the other modules, under this module's own lifetime names ---------------------------------------------------
+// Silica matches lifetime names across modules, and within a module it matches them by position. Each function
+// here only passes its arguments on, so that the rest of the module can name its regions freely.
+
+fn pqc_pqnoise_sha_init(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40)) -> atom {
+    pqc_sha512_init512(rc, cx)
+}
+
+fn pqc_pqnoise_sha_update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+    pqc_sha512_update(rc, cx, rm, msg_n, msg, 0, msg_n)
+}
+
+fn pqc_pqnoise_sha_final(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
+    pqc_sha512_final512(rc, cx, ro, out)
+}
+
+fn pqc_pqnoise_hkdf_extract(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), ro: region(LO, normal), prk: buf(LO, normal, uint8, 64)) -> atom {
+    pqc_hkdf_extract_sha512(rk, key_n, key, rm, msg_n, msg, ro, prk)
+}
+
+fn pqc_pqnoise_hkdf_expand(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+    sequence
+        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf_expand_sha512(rk, prk, rm, info_n, info, ro, out_n, out)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_gcm_start(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) -> atom {
+    pqc_aes256_gcm_start(rc, cx, gx, rk, key, rn, nonce)
+}
+
+fn pqc_pqnoise_gcm_aad(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n)) -> atom {
+    pqc_aes256_gcm_aad(rc, cx, gx, ra, aad_n, aad)
+}
+
+fn pqc_pqnoise_gcm_seal(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {
+    sequence
+        answer: :pqc_done | :pqc_gcm_message_too_long <- pqc_aes256_gcm_seal(rc, cx, gx, rm, msg_n, msg, rt, tag)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_gcm_open(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {
+    sequence
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm_open(rc, cx, gx, rm, msg_n, msg, rt, tag)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_gcm_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10)) -> atom {
+    pqc_aes256_gcm_wipe(rc, cx, gx)
+}
+
+fn pqc_pqnoise_aes_key(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {
+    pqc_aes256_gcm_block_key(rc, cx, rk, key)
+}
+
+fn pqc_pqnoise_aes_block(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {
+    pqc_aes256_gcm_block_encrypt(rc, cx, rb, block)
+}
+
+fn pqc_pqnoise_aes_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)) -> atom {
+    pqc_aes256_gcm_block_wipe(rc, cx)
+}
+
+fn pqc_pqnoise_kem_keygen(rd: region(LD, normal), seed: buf(LD, normal, uint8, 64), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> atom {
+    pqc_mlkem1024_keygen_from_seed(rd, seed, re, ek, rk, dk)
+}
+
+fn pqc_pqnoise_kem_encaps(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rm: region(LM, normal), m: buf(LM, normal, uint8, 32), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> atom {
+    sequence
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024_encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_kem_decaps(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> atom {
+    sequence
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024_decaps(rk, dk, rx, ct, rs, ss)
+    produces
+        pure answer
+    end
+}
+
+// --- single bytes of the handshake state ---------------------------------------------------------------------------
+
+fn pqc_pqnoise_byte_of(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i)
+    produces
+        pure to_int64(v)
+    end
+}
+
+fn pqc_pqnoise_set_byte(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64, v: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(hs, i, to_uint8(v))
+    produces
+        pure :pqc_done
+    end
+}
+
+// Clears n bytes of hs from `from`.
+fn pqc_pqnoise_forget(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), from: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_forget(rh, hs, from, n - pqc_pqnoise_forget_1(rh, hs, (from + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_forget_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(hs, i, 0)
+    produces
+        pure 1
+    end
+}
+
+// --- the symmetric state (Noise section 5.2) ---------------------------------------------------------------------
+
+// MixHash(msg): h = SHA-512(h || msg).
+fn pqc_pqnoise_mix_hash_msg(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint64, 40) <- alloc_buf(rc, 40);
+        _: atom <- pqc_pqnoise_sha_init(rc, cx);
+        _: atom <- pqc_pqnoise_absorb_h(rc, cx, rh, hs);
+        _: atom <- pqc_pqnoise_sha_update(rc, cx, rm, msg_n, msg);
+        _: atom <- pqc_pqnoise_finish_h(rc, cx, rh, hs)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_pqnoise_absorb_h(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 64;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_hs_to_msg(rh, hs, 0, rm, msg_n, msg, 64);
+        _: atom <- pqc_pqnoise_sha_update(rc, cx, rm, msg_n, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_pqnoise_finish_h(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> atom {
+    sequence proc[mem(normal)]
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_pqnoise_sha_final(rc, cx, ro, out);
+        _: atom <- pqc_pqnoise_b64_to_hs(ro, out, rh, hs, 0, 64)
+    produces
+        pure :pqc_done
+    end
+}
+
+// MixHash of n bytes of hs itself, from `from`: a key this side holds.
+fn pqc_pqnoise_mix_hash_hs(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), from: int64, n: int64) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- n;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_hs_to_msg(rh, hs, from, rm, msg_n, msg, n);
+        _: atom <- pqc_pqnoise_mix_hash_msg(rh, hs, rm, msg_n, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+// MixHash of n bytes of the message, from `from`.
+fn pqc_pqnoise_mix_hash_wire(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), from: int64, n: int64) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- n;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_wire_to_msg(rw, wire_n, wire, from, rm, msg_n, msg, n);
+        _: atom <- pqc_pqnoise_mix_hash_msg(rh, hs, rm, msg_n, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Noise's HKDF (section 4.3): out_n bytes, 64 for each output, from the chaining key and the first ikm_n bytes
+// of ss (32 for a shared secret, 0 for Split). It is RFC 5869's HKDF with the chaining key as the salt and no info.
+fn pqc_pqnoise_kdf(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), ikm_n: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key_n: int64 <- 64;
+        key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
+        _: atom <- pqc_pqnoise_hs_to_key(rh, hs, 64, rk, key_n, key, 64);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- ikm_n;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_b32_to_msg(rs, ss, rm, msg_n, msg, msg_n);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        prk: buf(LP, normal, uint8, 64) <- alloc_buf(rp, 64);
+        _: atom <- pqc_pqnoise_hkdf_extract(rk, key_n, key, rm, msg_n, msg, rp, prk);
+        LI: lifetime <- fresh_lifetime();
+        ri: region(LI, normal) <- alloc_region(normal);
+        info_n: int64 <- 0;
+        info: buf(LI, normal, uint8, info_n) <- alloc_buf(ri, info_n);
+        _: atom <- pqc_pqnoise_hkdf_expand(rp, prk, ri, info_n, info, ro, out_n, out);
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(rm, msg);
+        _: atom <- zeroize(rp, prk)
+    produces
+        pure :pqc_done
+    end
+}
+
+// MixKey(ss): ck, k = HKDF(ck, ss, 2); k is the first 32 bytes of its output; n = 0.
+fn pqc_pqnoise_mix_key(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> atom {
+    sequence proc[mem(normal)]
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- 128;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_pqnoise_kdf(rh, hs, rs, ss, 32, ro, out_n, out);
+        _: atom <- pqc_pqnoise_out_to_hs(ro, out_n, out, 0, rh, hs, 64, 64);
+        _: atom <- pqc_pqnoise_out_to_hs(ro, out_n, out, 64, rh, hs, 128, 32);
+        _: atom <- write_buf_be64(hs, 160, 0);
+        _: atom <- write_buf(hs, 168, 1);
+        _: atom <- zeroize(ro, out)
+    produces
+        pure :pqc_done
+    end
+}
+
+// MixKeyAndHash(ss): ck, temp_h, k = HKDF(ck, ss, 3); MixHash(temp_h); n = 0.
+fn pqc_pqnoise_mix_key_and_hash(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)) -> atom {
+    sequence proc[mem(normal)]
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- 192;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_pqnoise_kdf(rh, hs, rs, ss, 32, ro, out_n, out);
+        _: atom <- pqc_pqnoise_out_to_hs(ro, out_n, out, 0, rh, hs, 64, 64);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 64;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_out_to_msg(ro, out_n, out, 64, rm, msg_n, msg, 64);
+        _: atom <- pqc_pqnoise_mix_hash_msg(rh, hs, rm, msg_n, msg);
+        _: atom <- pqc_pqnoise_out_to_hs(ro, out_n, out, 128, rh, hs, 128, 32);
+        _: atom <- write_buf_be64(hs, 160, 0);
+        _: atom <- write_buf(hs, 168, 1);
+        _: atom <- zeroize(ro, out);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+// The working buffers of AES-256-GCM, started with the handshake's key k, the nonce of its counter n (four
+// zero bytes, then n, big-endian) and h as the additional data. The counter then goes up by one.
+fn pqc_pqnoise_cipher_ready(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10)) -> atom {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_pqnoise_hs_to_b32(rh, hs, 128, rk, key, 32);
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- zeroize(rn, nonce);
+        n: uint64 <- read_buf_be64(hs, 160);
+        _: atom <- write_buf_be64(nonce, 4, n);
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        aad_n: int64 <- 64;
+        aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
+        _: atom <- pqc_pqnoise_hs_to_aad(rh, hs, 0, ra, aad_n, aad, 64);
+        _: atom <- pqc_pqnoise_gcm_start(rc, cx, gx, rk, key, rn, nonce);
+        _: atom <- pqc_pqnoise_gcm_aad(rc, cx, gx, ra, aad_n, aad);
+        _: atom <- write_buf_be64(hs, 160, n + 1);
+        _: atom <- zeroize(rk, key)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_pqnoise_has_key(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> boolean {
+    pqc_pqnoise_byte_of(rh, hs, 168) == 1
+}
+
+// The length on the wire of n bytes that go through EncryptAndHash: 16 more once there is a key.
+fn pqc_pqnoise_sealed_length(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), n: int64) -> int64 {
+    case pqc_pqnoise_has_key(rh, hs) of {
+        true -> n + 16;
+        false -> n
+    }
+}
+
+// EncryptAndHash of the n bytes of the message at `at`, in place. With a key, the 16 bytes after them receive
+// the tag. Returns the number of bytes now on the wire: n, or n + 16.
+fn pqc_pqnoise_encrypt_and_hash(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64, n: int64) -> int64 {
+    case pqc_pqnoise_has_key(rh, hs) of {
+        true -> pqc_pqnoise_sealed_and_hashed(rh, hs, rw, wire_n, wire, at, n);
+        false -> pqc_pqnoise_hashed(rh, hs, rw, wire_n, wire, at, n)
+    }
+}
+
+fn pqc_pqnoise_hashed(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64, n: int64) -> int64 {
+    sequence
+        _: atom <- pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, at, n)
+    produces
+        pure n
+    end
+}
+
+fn pqc_pqnoise_sealed_and_hashed(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64, n: int64) -> int64 {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- n;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_wire_to_msg(rw, wire_n, wire, at, rm, msg_n, msg, n);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        _: atom <- pqc_pqnoise_cipher_ready(rh, hs, rc, cx, gx);
+        _: atom <- pqc_pqnoise_gcm_seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_pqnoise_gcm_wipe(rc, cx, gx);
+        _: atom <- pqc_pqnoise_msg_to_wire(rm, msg_n, msg, rw, wire_n, wire, at, n);
+        _: atom <- pqc_pqnoise_b16_to_wire(rt, tag, rw, wire_n, wire, at + n, 16);
+        _: atom <- pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, at, n + 16)
+    produces
+        pure n + 16
+    end
+}
+
+// DecryptAndHash of the n bytes of the message at `at`, in place. With a key, the last 16 of them are the tag,
+// and the n - 16 before it are decrypted only if the tag is right. h takes in the bytes as they arrived.
+fn pqc_pqnoise_decrypt_and_hash(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    case pqc_pqnoise_has_key(rh, hs) of {
+        true -> pqc_pqnoise_opened_and_hashed(rh, hs, rw, wire_n, wire, at, n);
+        false -> pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, at, n)
+    }
+}
+
+fn pqc_pqnoise_opened_and_hashed(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- n - 16;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_pqnoise_wire_to_msg(rw, wire_n, wire, at, rm, msg_n, msg, msg_n);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_pqnoise_wire_to_b16(rw, wire_n, wire, at + msg_n, rt, tag, 16);
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        _: atom <- pqc_pqnoise_cipher_ready(rh, hs, rc, cx, gx);
+        answer: atom <- pqc_pqnoise_gcm_open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_pqnoise_gcm_wipe(rc, cx, gx);
+        result: atom <- pqc_pqnoise_opened(answer, rh, hs, rw, wire_n, wire, at, n);
+        _: atom <- pqc_pqnoise_plaintext_back(result, rm, msg_n, msg, rw, wire_n, wire, at);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure result
+    end
+}
+
+// After the tag is found right, h takes in the n bytes that arrived, which are still in the message.
+fn pqc_pqnoise_opened(answer: atom, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, at, n);
+        false -> :pqc_gcm_tag_mismatch
+    }
+}
+
+fn pqc_pqnoise_plaintext_back(result: atom, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> atom {
+    case result == :pqc_done of {
+        true -> pqc_pqnoise_msg_to_wire(rm, msg_n, msg, rw, wire_n, wire, at, msg_n);
+        false -> :pqc_done
+    }
+}
+
+// --- the tokens ----------------------------------------------------------------------------------------------------
+
+// The offset in the coins of the 32 bytes for a long-term encapsulation: the first encapsulation of message 1
+// (at 0 in the message), the second of message 2.
+fn pqc_pqnoise_skem_coins(at: int64) -> int64 {
+    case at == 0 of {
+        true -> 0;
+        false -> 32
+    }
+}
+
+// skem, written at `at`: encapsulates to the peer's long-term key; EncryptAndHash(ciphertext);
+// MixKeyAndHash(shared secret). When the key is refused there is no ciphertext and no secret; the steps still
+// run, on cleared buffers, and the answer makes the caller end the handshake and clear the message.
+fn pqc_pqnoise_skem_write(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> atom {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_pqnoise_hs_to_b1568(rh, hs, 3376, re, ek, 1568);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        m: buf(LM, normal, uint8, 32) <- alloc_buf(rm, 32);
+        _: atom <- pqc_pqnoise_coins_to_b32(rd, coins, pqc_pqnoise_skem_coins(at), rm, m, 32);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- zeroize(rx, ct);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        _: atom <- zeroize(rs, ss);
+        answer: atom <- pqc_pqnoise_kem_encaps(re, ek, rm, m, rx, ct, rs, ss);
+        _: atom <- pqc_pqnoise_b1568_to_wire(rx, ct, rw, wire_n, wire, at, 1568);
+        _: int64 <- pqc_pqnoise_encrypt_and_hash(rh, hs, rw, wire_n, wire, at, 1568);
+        _: atom <- pqc_pqnoise_mix_key_and_hash(rh, hs, rs, ss);
+        _: atom <- zeroize(rm, m);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure answer
+    end
+}
+
+// skem, read at `at`: DecryptAndHash(ciphertext); decapsulate with this side's long-term key;
+// MixKeyAndHash(shared secret).
+fn pqc_pqnoise_skem_read(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> atom {
+    answer: atom <- pqc_pqnoise_decrypt_and_hash(rh, hs, rw, wire_n, wire, at, pqc_pqnoise_sealed_length(rh, hs, 1568));
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_skem_decapsulated(rh, hs, rw, wire_n, wire, at);
+        false -> answer
+    }
+}
+
+fn pqc_pqnoise_skem_decapsulated(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> atom {
+    sequence proc[mem(normal)]
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- pqc_pqnoise_wire_to_b1568(rw, wire_n, wire, at, rx, ct, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_pqnoise_hs_to_b3168(rh, hs, 176, rk, dk, 3168);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        _: atom <- zeroize(rs, ss);
+        answer: atom <- pqc_pqnoise_kem_decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- pqc_pqnoise_mix_key_and_hash(rh, hs, rs, ss);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure answer
+    end
+}
+
+// e, written after the first ciphertext of message 1: a new key pair from coins 32 .. 95; the encapsulation
+// key goes out in the clear; MixHash(key). The decapsulation key stays in hs until read_2.
+fn pqc_pqnoise_e_write(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        seed: buf(LS, normal, uint8, 64) <- alloc_buf(rs, 64);
+        _: atom <- pqc_pqnoise_coins_to_b64(rd, coins, 32, rs, seed, 64);
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_pqnoise_kem_keygen(rs, seed, re, ek, rk, dk);
+        _: atom <- pqc_pqnoise_b3168_to_hs(rk, dk, rh, hs, 4944, 3168);
+        _: atom <- pqc_pqnoise_b1568_to_wire(re, ek, rw, wire_n, wire, 1568, 1568);
+        _: atom <- pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, 1568, 1568);
+        _: atom <- zeroize(rs, seed);
+        _: atom <- zeroize(rk, dk)
+    produces
+        pure :pqc_done
+    end
+}
+
+// s, written in message 1 of pqIK: EncryptAndHash(this side's long-term encapsulation key). Returns the
+// offset of the payload.
+fn pqc_pqnoise_s_write(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> int64 {
+    case pqc_pqnoise_byte_of(rh, hs, 169) == 2 of {
+        true -> pqc_pqnoise_s_written(rh, hs, rw, wire_n, wire);
+        false -> 3136
+    }
+}
+
+fn pqc_pqnoise_s_written(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> int64 {
+    sequence
+        _: atom <- pqc_pqnoise_hs_to_wire(rh, hs, 1712, rw, wire_n, wire, 3136, 1568);
+        used: int64 <- pqc_pqnoise_encrypt_and_hash(rh, hs, rw, wire_n, wire, 3136, 1568)
+    produces
+        pure 3136 + used
+    end
+}
+
+// ekem, written at the start of message 2: encapsulates to the initiator's ephemeral key with coins 0 .. 31;
+// the ciphertext goes out in the clear; MixHash(ciphertext); MixKey(shared secret).
+fn pqc_pqnoise_ekem_write(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_pqnoise_hs_to_b1568(rh, hs, 4944, re, ek, 1568);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        m: buf(LM, normal, uint8, 32) <- alloc_buf(rm, 32);
+        _: atom <- pqc_pqnoise_coins_to_b32(rd, coins, 0, rm, m, 32);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- zeroize(rx, ct);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        _: atom <- zeroize(rs, ss);
+        answer: atom <- pqc_pqnoise_kem_encaps(re, ek, rm, m, rx, ct, rs, ss);
+        _: atom <- pqc_pqnoise_b1568_to_wire(rx, ct, rw, wire_n, wire, 0, 1568);
+        _: atom <- pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, 0, 1568);
+        _: atom <- pqc_pqnoise_mix_key(rh, hs, rs, ss);
+        _: atom <- zeroize(rm, m);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure answer
+    end
+}
+
+// ekem, read at the start of message 2: MixHash(ciphertext); decapsulate with the ephemeral key;
+// MixKey(shared secret).
+fn pqc_pqnoise_ekem_read(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, 0, 1568);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- pqc_pqnoise_wire_to_b1568(rw, wire_n, wire, 0, rx, ct, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_pqnoise_hs_to_b3168(rh, hs, 4944, rk, dk, 3168);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        _: atom <- zeroize(rs, ss);
+        answer: atom <- pqc_pqnoise_kem_decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- pqc_pqnoise_mix_key(rh, hs, rs, ss);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure answer
+    end
+}
+
+// --- starting a handshake ------------------------------------------------------------------------------------------
+
+// Puts this side's long-term decapsulation key and its SEEC key into hs, which the caller has cleared.
+fn pqc_pqnoise_set_identity(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), seec: buf(LK, normal, uint8, 32)) -> atom {
+    sequence
+        _: atom <- pqc_pqnoise_b3168_to_hs(rk, dk, rh, hs, 176, 3168);
+        _: atom <- pqc_pqnoise_b32_to_hs(rk, seec, rh, hs, 3344, 32)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Puts the peer's long-term encapsulation key into hs.
+fn pqc_pqnoise_set_peer(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568)) -> atom {
+    pqc_pqnoise_b1568_to_hs(re, ek, rh, hs, 3376, 1568)
+}
+
+// Copies the peer's long-term encapsulation key out of hs: for the responder of pqIK, after read_1, the key
+// that message 1 carried.
+fn pqc_pqnoise_peer_static(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568)) -> atom {
+    pqc_pqnoise_hs_to_b1568(rh, hs, 3376, re, ek, 1568)
+}
+
+fn pqc_pqnoise_pattern_number(pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> int64 {
+    case pattern of {
+        :pqc_noise_pqkk -> 1;
+        :pqc_noise_pqik -> 2
+    }
+}
+
+fn pqc_pqnoise_role_number(role: :pqc_noise_initiator | :pqc_noise_responder) -> int64 {
+    case role of {
+        :pqc_noise_initiator -> 1;
+        :pqc_noise_responder -> 2
+    }
+}
+
+// Writes the protocol name into h. It is 34 bytes, less than a hash, so h is the name followed by zeros
+// (Noise section 5.2), and the two names differ in one letter.
+fn pqc_pqnoise_write_name(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -> atom {
+    case i >= 34 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_write_name(rh, hs, i + pqc_pqnoise_write_name_1(rh, hs, i))
+    }
+}
+
+fn pqc_pqnoise_write_name_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -> int64 {
+    sequence proc[mem(normal), transport]
+        _: atom <- write_buf(hs, i, to_uint8(byte_at("Noise_pqKK_MLKEM1024_AESGCM_SHA512", i)))
+    produces
+        pure 1
+    end
+}
+
+// The letter that differs: K (75) in pqKK, I (73) in pqIK.
+fn pqc_pqnoise_name_letter(pattern: int64) -> int64 {
+    case pattern == 2 of {
+        true -> 73;
+        false -> 75
+    }
+}
+
+// Starts a handshake in hs, which holds this side's keys (set_identity) and, when the pattern has the peer's
+// key known in advance, that key (set_peer). msg is the prologue: bytes both sides must agree on, which may be
+// none. h and ck start as the protocol name; then MixHash(prologue); then MixHash of each key known in
+// advance, the initiator's first (Noise section 5.3).
+fn pqc_pqnoise_begin(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), pattern: :pqc_noise_pqkk | :pqc_noise_pqik, role: :pqc_noise_initiator | :pqc_noise_responder, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+    sequence
+        _: atom <- pqc_pqnoise_forget(rh, hs, 0, 176);
+        _: atom <- pqc_pqnoise_forget(rh, hs, 4944, 3168);
+        _: atom <- pqc_pqnoise_write_name(rh, hs, 0);
+        _: atom <- pqc_pqnoise_set_byte(rh, hs, 8, pqc_pqnoise_name_letter(pqc_pqnoise_pattern_number(pattern)));
+        _: atom <- pqc_pqnoise_hs_to_hs_ck(rh, hs, 64);
+        _: atom <- pqc_pqnoise_set_byte(rh, hs, 169, pqc_pqnoise_pattern_number(pattern));
+        _: atom <- pqc_pqnoise_set_byte(rh, hs, 170, pqc_pqnoise_role_number(role));
+        _: atom <- pqc_pqnoise_set_byte(rh, hs, 171, pqc_pqnoise_role_number(role));
+        _: atom <- pqc_pqnoise_mix_hash_msg(rh, hs, rm, msg_n, msg);
+        _: atom <- pqc_pqnoise_pre_messages(rh, hs, pqc_pqnoise_pattern_number(pattern), pqc_pqnoise_role_number(role))
+    produces
+        pure :pqc_done
+    end
+}
+
+// ck = h, at the start.
+fn pqc_pqnoise_hs_to_hs_ck(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_hs_ck(rh, hs, n - pqc_pqnoise_hs_to_hs_ck_1(rh, hs, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_hs_ck_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, 0 + i);
+        _: atom <- write_buf(hs, 64 + i, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_pre_messages(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), pattern: int64, role: int64) -> atom {
+    case pattern == 1 of {
+        true -> pqc_pqnoise_pre_messages_kk(rh, hs, role);
+        false -> pqc_pqnoise_pre_messages_ik(rh, hs, role)
+    }
+}
+
+// pqKK:  -> s, then <- s.
+fn pqc_pqnoise_pre_messages_kk(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), role: int64) -> atom {
+    case role == 1 of {
+        true -> pqc_pqnoise_mixed_twice(rh, hs, 1712, 3376);
+        false -> pqc_pqnoise_mixed_twice(rh, hs, 3376, 1712)
+    }
+}
+
+fn pqc_pqnoise_mixed_twice(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), first: int64, second: int64) -> atom {
+    sequence
+        _: atom <- pqc_pqnoise_mix_hash_hs(rh, hs, first, 1568);
+        _: atom <- pqc_pqnoise_mix_hash_hs(rh, hs, second, 1568)
+    produces
+        pure :pqc_done
+    end
+}
+
+// pqIK:  <- s only.
+fn pqc_pqnoise_pre_messages_ik(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), role: int64) -> atom {
+    case role == 1 of {
+        true -> pqc_pqnoise_mix_hash_hs(rh, hs, 3376, 1568);
+        false -> pqc_pqnoise_mix_hash_hs(rh, hs, 1712, 1568)
+    }
+}
+
+// The offset of the payload in message 1: 3136 in pqKK, 4720 in pqIK.
+fn pqc_pqnoise_payload_at_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> int64 {
+    case pqc_pqnoise_byte_of(rh, hs, 169) == 2 of {
+        true -> 4720;
+        false -> 3136
+    }
+}
+
+// The offset of the payload in message 2.
+fn pqc_pqnoise_payload_at_2() -> int64 {
+    3152
+}
+
+// --- SEEC ----------------------------------------------------------------------------------------------------------
+
+// Replaces the 96 random bytes in coins with their encryption under the SEEC key in hs, AES-256 on each of the
+// six blocks: the coins.
+fn pqc_pqnoise_seec_coins(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96)) -> atom {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_pqnoise_hs_to_b32(rh, hs, 3344, rk, key, 32);
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        _: atom <- pqc_pqnoise_aes_key(rc, cx, rk, key);
+        LB: lifetime <- fresh_lifetime();
+        rb: region(LB, normal) <- alloc_region(normal);
+        block: buf(LB, normal, uint8, 16) <- alloc_buf(rb, 16);
+        _: atom <- pqc_pqnoise_seec_blocks(rc, cx, rd, coins, rb, block, 0);
+        _: atom <- pqc_pqnoise_aes_wipe(rc, cx);
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(rb, block)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_pqnoise_seec_blocks(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), at: int64) -> atom {
+    case at >= 96 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_seec_blocks(rc, cx, rd, coins, rb, block, at + pqc_pqnoise_seec_block(rc, cx, rd, coins, rb, block, at))
+    }
+}
+
+fn pqc_pqnoise_seec_block(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), at: int64) -> int64 {
+    sequence
+        _: atom <- pqc_pqnoise_coins_to_b16(rd, coins, at, rb, block, 16);
+        _: atom <- pqc_pqnoise_aes_block(rc, cx, rb, block);
+        _: atom <- pqc_pqnoise_b16_to_coins(rb, block, rd, coins, at, 16)
+    produces
+        pure 16
+    end
+}
+
+// --- the messages --------------------------------------------------------------------------------------------------
+
+// What every message function does last. When the step is done, the handshake moves to its next step. When
+// it is not, the handshake is over: hs and the message are cleared.
+fn pqc_pqnoise_concluded(answer: atom, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), next: int64, rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_set_byte(rh, hs, 171, next);
+        false -> pqc_pqnoise_ended(rh, hs, rw, wire_n, wire)
+    }
+}
+
+fn pqc_pqnoise_ended(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Whether a message function may run: the handshake is at `stage` and the message has a length the step can have.
+fn pqc_pqnoise_admitted(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), stage: int64, wire_n: int64, least: int64) -> atom {
+    case pqc_pqnoise_byte_of(rh, hs, 171) == stage of {
+        false -> :pqc_noise_out_of_turn;
+        true -> case wire_n > 65535 of {
+            true -> :pqc_noise_message_too_long;
+            false -> case wire_n < least of {
+                true -> :pqc_noise_bad_message_length;
+                false -> :pqc_done
+            }
+        }
+    }
+}
+
+fn pqc_pqnoise_write_answer(answer: atom) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key {
+    case answer of {
+        :pqc_done -> :pqc_done;
+        :pqc_noise_bad_message_length -> :pqc_noise_bad_message_length;
+        :pqc_noise_message_too_long -> :pqc_noise_message_too_long;
+        :pqc_mlkem_bad_encapsulation_key -> :pqc_mlkem_bad_encapsulation_key;
+        _: atom -> :pqc_noise_out_of_turn
+    }
+}
+
+fn pqc_pqnoise_read_answer(answer: atom) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key {
+    case answer of {
+        :pqc_done -> :pqc_done;
+        :pqc_noise_bad_message_length -> :pqc_noise_bad_message_length;
+        :pqc_noise_message_too_long -> :pqc_noise_message_too_long;
+        :pqc_gcm_tag_mismatch -> :pqc_gcm_tag_mismatch;
+        :pqc_mlkem_bad_decapsulation_key -> :pqc_mlkem_bad_decapsulation_key;
+        _: atom -> :pqc_noise_out_of_turn
+    }
+}
+
+// Message 1, written by the initiator, with random bytes from the system passed through SEEC.
+//   pqKK: skem, e, payload          pqIK: skem, e, s, payload
+fn pqc_pqnoise_write_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key {
+    sequence proc[mem(normal), entropy]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
+        _: atom <- random_bytes(rd, coins, 96);
+        _: atom <- pqc_pqnoise_seec_coins(rh, hs, rd, coins);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise_write_1_with_coins(rh, hs, rd, coins, rw, wire_n, wire);
+        _: atom <- zeroize(rd, coins)
+    produces
+        pure answer
+    end
+}
+
+// Message 1 with the coins given. For known-answer tests only: see the header.
+fn pqc_pqnoise_write_1_with_coins(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key {
+    admission: atom <- pqc_pqnoise_admitted(rh, hs, 1, wire_n, pqc_pqnoise_payload_at_1(rh, hs) + 16);
+    case admission == :pqc_done of {
+        true -> pqc_pqnoise_write_answer(pqc_pqnoise_written_1(rh, hs, rd, coins, rw, wire_n, wire));
+        false -> pqc_pqnoise_write_answer(admission)
+    }
+}
+
+fn pqc_pqnoise_written_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence
+        answer: atom <- pqc_pqnoise_skem_write(rh, hs, rd, coins, rw, wire_n, wire, 0);
+        _: atom <- pqc_pqnoise_e_write(rh, hs, rd, coins, rw, wire_n, wire);
+        at: int64 <- pqc_pqnoise_s_write(rh, hs, rw, wire_n, wire);
+        _: int64 <- pqc_pqnoise_encrypt_and_hash(rh, hs, rw, wire_n, wire, at, (wire_n - at) - 16);
+        _: atom <- pqc_pqnoise_forget(rh, hs, 3344, 32);
+        _: atom <- pqc_pqnoise_concluded(answer, rh, hs, 4, rw, wire_n, wire)
+    produces
+        pure answer
+    end
+}
+
+// Message 1, read by the responder. On :pqc_done the payload is at pqc_pqnoise_payload_at_1(rh, hs), decrypted, and in
+// pqIK peer_static gives the initiator's long-term key. Nothing in this message is authenticated yet.
+fn pqc_pqnoise_read_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key {
+    admission: atom <- pqc_pqnoise_admitted(rh, hs, 2, wire_n, pqc_pqnoise_payload_at_1(rh, hs) + 16);
+    case admission == :pqc_done of {
+        true -> pqc_pqnoise_read_answer(pqc_pqnoise_was_read_1(rh, hs, rw, wire_n, wire));
+        false -> pqc_pqnoise_read_answer(admission)
+    }
+}
+
+fn pqc_pqnoise_was_read_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence
+        answer: atom <- pqc_pqnoise_tokens_1(rh, hs, rw, wire_n, wire);
+        _: atom <- pqc_pqnoise_concluded(answer, rh, hs, 3, rw, wire_n, wire);
+        _: atom <- pqc_pqnoise_forget(rh, hs, 176, 3168)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_tokens_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    answer: atom <- pqc_pqnoise_skem_read(rh, hs, rw, wire_n, wire, 0);
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_tokens_1_e(rh, hs, rw, wire_n, wire);
+        false -> answer
+    }
+}
+
+// e: the initiator's ephemeral key, kept for message 2; MixHash(key).
+fn pqc_pqnoise_tokens_1_e(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence
+        _: atom <- pqc_pqnoise_wire_to_hs(rw, wire_n, wire, 1568, rh, hs, 4944, 1568);
+        _: atom <- pqc_pqnoise_mix_hash_wire(rh, hs, rw, wire_n, wire, 1568, 1568)
+    produces
+        pure pqc_pqnoise_tokens_1_s(rh, hs, rw, wire_n, wire)
+    end
+}
+
+fn pqc_pqnoise_tokens_1_s(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    case pqc_pqnoise_byte_of(rh, hs, 169) == 2 of {
+        true -> pqc_pqnoise_tokens_1_s_ik(rh, hs, rw, wire_n, wire);
+        false -> pqc_pqnoise_decrypt_and_hash(rh, hs, rw, wire_n, wire, 3136, wire_n - 3136)
+    }
+}
+
+// s, in pqIK: DecryptAndHash gives the initiator's long-term key, which is kept as the peer's.
+fn pqc_pqnoise_tokens_1_s_ik(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    answer: atom <- pqc_pqnoise_decrypt_and_hash(rh, hs, rw, wire_n, wire, 3136, 1584);
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_tokens_1_payload_ik(rh, hs, rw, wire_n, wire);
+        false -> answer
+    }
+}
+
+fn pqc_pqnoise_tokens_1_payload_ik(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence
+        _: atom <- pqc_pqnoise_wire_to_hs(rw, wire_n, wire, 3136, rh, hs, 3376, 1568)
+    produces
+        pure pqc_pqnoise_decrypt_and_hash(rh, hs, rw, wire_n, wire, 4720, wire_n - 4720)
+    end
+}
+
+// Message 2, written by the responder, with random bytes from the system passed through SEEC.
+//   ekem, skem, payload
+fn pqc_pqnoise_write_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key {
+    sequence proc[mem(normal), entropy]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
+        _: atom <- random_bytes(rd, coins, 96);
+        _: atom <- pqc_pqnoise_seec_coins(rh, hs, rd, coins);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise_write_2_with_coins(rh, hs, rd, coins, rw, wire_n, wire);
+        _: atom <- zeroize(rd, coins)
+    produces
+        pure answer
+    end
+}
+
+// Message 2 with the coins given. For known-answer tests only: see the header.
+fn pqc_pqnoise_write_2_with_coins(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key {
+    admission: atom <- pqc_pqnoise_admitted(rh, hs, 3, wire_n, 3168);
+    case admission == :pqc_done of {
+        true -> pqc_pqnoise_write_answer(pqc_pqnoise_written_2(rh, hs, rd, coins, rw, wire_n, wire));
+        false -> pqc_pqnoise_write_answer(admission)
+    }
+}
+
+fn pqc_pqnoise_written_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rd: region(LD, normal), coins: buf(LD, normal, uint8, 96), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence
+        first: atom <- pqc_pqnoise_ekem_write(rh, hs, rd, coins, rw, wire_n, wire);
+        second: atom <- pqc_pqnoise_skem_write(rh, hs, rd, coins, rw, wire_n, wire, 1568);
+        _: int64 <- pqc_pqnoise_encrypt_and_hash(rh, hs, rw, wire_n, wire, 3152, (wire_n - 3152) - 16);
+        answer: atom <- pqc_pqnoise_first_failure(first, second);
+        _: atom <- pqc_pqnoise_concluded(answer, rh, hs, 5, rw, wire_n, wire);
+        _: atom <- pqc_pqnoise_forget(rh, hs, 176, 7936)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_first_failure(first: atom, second: atom) -> atom {
+    case first == :pqc_done of {
+        true -> second;
+        false -> first
+    }
+}
+
+// Message 2, read by the initiator. On :pqc_done the payload is at pqc_pqnoise_payload_at_2(), decrypted, and the
+// responder is authenticated: it holds the long-term key this side began with.
+fn pqc_pqnoise_read_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key {
+    admission: atom <- pqc_pqnoise_admitted(rh, hs, 4, wire_n, 3168);
+    case admission == :pqc_done of {
+        true -> pqc_pqnoise_read_answer(pqc_pqnoise_was_read_2(rh, hs, rw, wire_n, wire));
+        false -> pqc_pqnoise_read_answer(admission)
+    }
+}
+
+fn pqc_pqnoise_was_read_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    sequence
+        answer: atom <- pqc_pqnoise_tokens_2(rh, hs, rw, wire_n, wire);
+        _: atom <- pqc_pqnoise_concluded(answer, rh, hs, 5, rw, wire_n, wire);
+        _: atom <- pqc_pqnoise_forget(rh, hs, 176, 7936)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_pqnoise_tokens_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    answer: atom <- pqc_pqnoise_ekem_read(rh, hs, rw, wire_n, wire);
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_tokens_2_skem(rh, hs, rw, wire_n, wire);
+        false -> answer
+    }
+}
+
+fn pqc_pqnoise_tokens_2_skem(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> atom {
+    answer: atom <- pqc_pqnoise_skem_read(rh, hs, rw, wire_n, wire, 1568);
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_decrypt_and_hash(rh, hs, rw, wire_n, wire, 3152, wire_n - 3152);
+        false -> answer
+    }
+}
+
+// --- the session ---------------------------------------------------------------------------------------------------
+
+// Split (Noise section 5.2): two keys from HKDF(ck, nothing, 2), the first for what the initiator sends, the
+// second for what the responder sends, each with a counter of 0. Writes the session into cs and clears hs.
+fn pqc_pqnoise_split(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152)) -> :pqc_done | :pqc_noise_out_of_turn {
+    case pqc_pqnoise_byte_of(rh, hs, 171) == 5 of {
+        true -> pqc_pqnoise_was_split(rh, hs, rz, cs, pqc_pqnoise_byte_of(rh, hs, 170));
+        false -> :pqc_noise_out_of_turn
+    }
+}
+
+fn pqc_pqnoise_was_split(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), role: int64) -> :pqc_done | :pqc_noise_out_of_turn {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        none: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out_n: int64 <- 128;
+        out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
+        _: atom <- pqc_pqnoise_kdf(rh, hs, rs, none, 0, ro, out_n, out);
+        _: atom <- zeroize(rz, cs);
+        _: atom <- pqc_pqnoise_out_to_cs(ro, out_n, out, pqc_pqnoise_sending_half(role), rz, cs, 0, 32);
+        _: atom <- pqc_pqnoise_out_to_cs(ro, out_n, out, 64 - pqc_pqnoise_sending_half(role), rz, cs, 40, 32);
+        _: atom <- pqc_pqnoise_hs_to_cs(rh, hs, 0, rz, cs, 80, 64);
+        _: atom <- write_buf(cs, 144, to_uint8(role));
+        _: atom <- write_buf(cs, 145, to_uint8(2 - role));
+        _: atom <- zeroize(ro, out);
+        _: atom <- zeroize(rh, hs)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Where the key this side sends with lies in the output of Split: the first half for the initiator.
+fn pqc_pqnoise_sending_half(role: int64) -> int64 {
+    case role == 1 of {
+        true -> 0;
+        false -> 64
+    }
+}
+
+// The working buffers of AES-256-GCM, started with the key at key_at in cs and the nonce of the counter after it.
+fn pqc_pqnoise_session_cipher(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), key_at: int64, rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10)) -> atom {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_pqnoise_cs_to_b32(rz, cs, key_at, rk, key, 32);
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- zeroize(rn, nonce);
+        n: uint64 <- read_buf_be64(cs, key_at + 32);
+        _: atom <- write_buf_be64(nonce, 4, n);
+        _: atom <- pqc_pqnoise_gcm_start(rc, cx, gx, rk, key, rn, nonce);
+        _: atom <- zeroize(rk, key)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_pqnoise_counter_of(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), key_at: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        n: uint64 <- read_buf_be64(cs, key_at + 32)
+    produces
+        pure n
+    end
+}
+
+// Whether a transport message may be sealed or opened with the key at key_at: its counter is not the reserved
+// value 2^64 - 1, and the message is no longer than a Noise message may be.
+fn pqc_pqnoise_session_admitted(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), key_at: int64, msg_n: int64) -> atom {
+    case pqc_pqnoise_counter_of(rz, cs, key_at) == 18446744073709551615 of {
+        true -> :pqc_noise_session_used_up;
+        false -> case msg_n > 65519 of {
+            true -> :pqc_noise_message_too_long;
+            false -> :pqc_done
+        }
+    }
+}
+
+// Seals a transport message: encrypts all of msg in place with this side's sending key and the nonce of its
+// counter, writes the tag, and moves the counter on. There is no additional data.
+fn pqc_pqnoise_seal(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long {
+    case pqc_pqnoise_session_admitted(rz, cs, 0, msg_n) of {
+        :pqc_done -> pqc_pqnoise_sealed(rz, cs, rm, msg_n, msg, rt, tag);
+        :pqc_noise_session_used_up -> :pqc_noise_session_used_up;
+        _: atom -> :pqc_noise_message_too_long
+    }
+}
+
+fn pqc_pqnoise_sealed(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        _: atom <- pqc_pqnoise_session_cipher(rz, cs, 0, rc, cx, gx);
+        _: atom <- pqc_pqnoise_gcm_seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_pqnoise_gcm_wipe(rc, cx, gx);
+        n: uint64 <- read_buf_be64(cs, 32);
+        _: atom <- write_buf_be64(cs, 32, n + 1)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Opens a transport message: checks the tag with this side's receiving key and the nonce of its counter, and
+// only if it is right decrypts all of msg in place and moves the counter on. A responder's first message
+// opened is what authenticates the initiator.
+fn pqc_pqnoise_open(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long {
+    case pqc_pqnoise_session_admitted(rz, cs, 40, msg_n) of {
+        :pqc_done -> pqc_pqnoise_opened_message(rz, cs, rm, msg_n, msg, rt, tag);
+        :pqc_noise_session_used_up -> :pqc_noise_session_used_up;
+        _: atom -> :pqc_noise_message_too_long
+    }
+}
+
+fn pqc_pqnoise_opened_message(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long {
+    sequence proc[mem(normal)]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        _: atom <- pqc_pqnoise_session_cipher(rz, cs, 40, rc, cx, gx);
+        answer: atom <- pqc_pqnoise_gcm_open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_pqnoise_gcm_wipe(rc, cx, gx)
+    produces
+        pure pqc_pqnoise_received(rz, cs, answer)
+    end
+}
+
+fn pqc_pqnoise_received(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), answer: atom) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long {
+    case answer == :pqc_done of {
+        true -> pqc_pqnoise_counted(rz, cs);
+        false -> :pqc_gcm_tag_mismatch
+    }
+}
+
+fn pqc_pqnoise_counted(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long {
+    sequence proc[mem(normal)]
+        n: uint64 <- read_buf_be64(cs, 72);
+        _: atom <- write_buf_be64(cs, 72, n + 1);
+        _: atom <- write_buf(cs, 145, 1)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Whether the peer is authenticated: always for an initiator's session; for a responder's, once it has opened
+// a transport message.
+fn pqc_pqnoise_peer_authenticated(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152)) -> boolean {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(cs, 145)
+    produces
+        pure v == 1
+    end
+}
+
+// Copies the handshake hash out of the session.
+fn pqc_pqnoise_handshake_hash(rz: region(LZ, normal), cs: buf(LZ, normal, uint8, 152), ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> atom {
+    pqc_pqnoise_cs_to_b64(rz, cs, 80, ro, out, 64)
+}
+
+// --- copies between buffers (generated from a table) -------------------------------------------------------------
+
+fn pqc_pqnoise_hs_to_msg(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_msg(rh, hs, from, rm, msg_n, msg, n - pqc_pqnoise_hs_to_msg_1(rh, hs, (from + n) - 1, rm, msg_n, msg, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_msg_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(msg, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_key(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, rk: region(LB, normal), key_n: int64, key: buf(LB, normal, uint8, key_n), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_key(rh, hs, from, rk, key_n, key, n - pqc_pqnoise_hs_to_key_1(rh, hs, (from + n) - 1, rk, key_n, key, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_key_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, rk: region(LB, normal), key_n: int64, key: buf(LB, normal, uint8, key_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(key, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_aad(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, ra: region(LB, normal), aad_n: int64, aad: buf(LB, normal, uint8, aad_n), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_aad(rh, hs, from, ra, aad_n, aad, n - pqc_pqnoise_hs_to_aad_1(rh, hs, (from + n) - 1, ra, aad_n, aad, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_aad_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, ra: region(LB, normal), aad_n: int64, aad: buf(LB, normal, uint8, aad_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(aad, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_b32(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, r32: region(LB, normal), b32: buf(LB, normal, uint8, 32), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_b32(rh, hs, from, r32, b32, n - pqc_pqnoise_hs_to_b32_1(rh, hs, (from + n) - 1, r32, b32, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_b32_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, r32: region(LB, normal), b32: buf(LB, normal, uint8, 32), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(b32, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_b1568(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, r1568: region(LB, normal), b1568: buf(LB, normal, uint8, 1568), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_b1568(rh, hs, from, r1568, b1568, n - pqc_pqnoise_hs_to_b1568_1(rh, hs, (from + n) - 1, r1568, b1568, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_b1568_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, r1568: region(LB, normal), b1568: buf(LB, normal, uint8, 1568), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(b1568, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_b3168(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, r3168: region(LB, normal), b3168: buf(LB, normal, uint8, 3168), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_b3168(rh, hs, from, r3168, b3168, n - pqc_pqnoise_hs_to_b3168_1(rh, hs, (from + n) - 1, r3168, b3168, n - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_b3168_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, r3168: region(LB, normal), b3168: buf(LB, normal, uint8, 3168), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(b3168, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_wire(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_wire(rh, hs, from, rw, wire_n, wire, at, n - pqc_pqnoise_hs_to_wire_1(rh, hs, (from + n) - 1, rw, wire_n, wire, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_wire_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(wire, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_wire_to_hs(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), from: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_wire_to_hs(rw, wire_n, wire, from, rh, hs, at, n - pqc_pqnoise_wire_to_hs_1(rw, wire_n, wire, (from + n) - 1, rh, hs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_wire_to_hs_1(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), i: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(wire, i);
+        _: atom <- write_buf(hs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_hs_to_cs(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), from: int64, rz: region(LB, normal), cs: buf(LB, normal, uint8, 152), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_hs_to_cs(rh, hs, from, rz, cs, at, n - pqc_pqnoise_hs_to_cs_1(rh, hs, (from + n) - 1, rz, cs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_hs_to_cs_1(rh: region(LA, normal), hs: buf(LA, normal, uint8, 8112), i: int64, rz: region(LB, normal), cs: buf(LB, normal, uint8, 152), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(hs, i);
+        _: atom <- write_buf(cs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b64_to_hs(r64: region(LA, normal), b64: buf(LA, normal, uint8, 64), rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b64_to_hs(r64, b64, rh, hs, at, n - pqc_pqnoise_b64_to_hs_1(r64, b64, n - 1, rh, hs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b64_to_hs_1(r64: region(LA, normal), b64: buf(LA, normal, uint8, 64), i: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b64, i);
+        _: atom <- write_buf(hs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b32_to_hs(r32: region(LA, normal), b32: buf(LA, normal, uint8, 32), rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b32_to_hs(r32, b32, rh, hs, at, n - pqc_pqnoise_b32_to_hs_1(r32, b32, n - 1, rh, hs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b32_to_hs_1(r32: region(LA, normal), b32: buf(LA, normal, uint8, 32), i: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b32, i);
+        _: atom <- write_buf(hs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b1568_to_hs(r1568: region(LA, normal), b1568: buf(LA, normal, uint8, 1568), rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b1568_to_hs(r1568, b1568, rh, hs, at, n - pqc_pqnoise_b1568_to_hs_1(r1568, b1568, n - 1, rh, hs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b1568_to_hs_1(r1568: region(LA, normal), b1568: buf(LA, normal, uint8, 1568), i: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b1568, i);
+        _: atom <- write_buf(hs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b3168_to_hs(r3168: region(LA, normal), b3168: buf(LA, normal, uint8, 3168), rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b3168_to_hs(r3168, b3168, rh, hs, at, n - pqc_pqnoise_b3168_to_hs_1(r3168, b3168, n - 1, rh, hs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b3168_to_hs_1(r3168: region(LA, normal), b3168: buf(LA, normal, uint8, 3168), i: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b3168, i);
+        _: atom <- write_buf(hs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_out_to_hs(ro: region(LA, normal), out_n: int64, out: buf(LA, normal, uint8, out_n), from: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_out_to_hs(ro, out_n, out, from, rh, hs, at, n - pqc_pqnoise_out_to_hs_1(ro, out_n, out, (from + n) - 1, rh, hs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_out_to_hs_1(ro: region(LA, normal), out_n: int64, out: buf(LA, normal, uint8, out_n), i: int64, rh: region(LB, normal), hs: buf(LB, normal, uint8, 8112), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(out, i);
+        _: atom <- write_buf(hs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_out_to_msg(ro: region(LA, normal), out_n: int64, out: buf(LA, normal, uint8, out_n), from: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_out_to_msg(ro, out_n, out, from, rm, msg_n, msg, n - pqc_pqnoise_out_to_msg_1(ro, out_n, out, (from + n) - 1, rm, msg_n, msg, n - 1))
+    }
+}
+
+fn pqc_pqnoise_out_to_msg_1(ro: region(LA, normal), out_n: int64, out: buf(LA, normal, uint8, out_n), i: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(out, i);
+        _: atom <- write_buf(msg, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_out_to_cs(ro: region(LA, normal), out_n: int64, out: buf(LA, normal, uint8, out_n), from: int64, rz: region(LB, normal), cs: buf(LB, normal, uint8, 152), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_out_to_cs(ro, out_n, out, from, rz, cs, at, n - pqc_pqnoise_out_to_cs_1(ro, out_n, out, (from + n) - 1, rz, cs, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_out_to_cs_1(ro: region(LA, normal), out_n: int64, out: buf(LA, normal, uint8, out_n), i: int64, rz: region(LB, normal), cs: buf(LB, normal, uint8, 152), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(out, i);
+        _: atom <- write_buf(cs, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_wire_to_msg(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), from: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_wire_to_msg(rw, wire_n, wire, from, rm, msg_n, msg, n - pqc_pqnoise_wire_to_msg_1(rw, wire_n, wire, (from + n) - 1, rm, msg_n, msg, n - 1))
+    }
+}
+
+fn pqc_pqnoise_wire_to_msg_1(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), i: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(wire, i);
+        _: atom <- write_buf(msg, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_msg_to_wire(rm: region(LA, normal), msg_n: int64, msg: buf(LA, normal, uint8, msg_n), rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_msg_to_wire(rm, msg_n, msg, rw, wire_n, wire, at, n - pqc_pqnoise_msg_to_wire_1(rm, msg_n, msg, n - 1, rw, wire_n, wire, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_msg_to_wire_1(rm: region(LA, normal), msg_n: int64, msg: buf(LA, normal, uint8, msg_n), i: int64, rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(msg, i);
+        _: atom <- write_buf(wire, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_wire_to_b16(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), from: int64, r16: region(LB, normal), b16: buf(LB, normal, uint8, 16), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_wire_to_b16(rw, wire_n, wire, from, r16, b16, n - pqc_pqnoise_wire_to_b16_1(rw, wire_n, wire, (from + n) - 1, r16, b16, n - 1))
+    }
+}
+
+fn pqc_pqnoise_wire_to_b16_1(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), i: int64, r16: region(LB, normal), b16: buf(LB, normal, uint8, 16), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(wire, i);
+        _: atom <- write_buf(b16, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b16_to_wire(r16: region(LA, normal), b16: buf(LA, normal, uint8, 16), rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b16_to_wire(r16, b16, rw, wire_n, wire, at, n - pqc_pqnoise_b16_to_wire_1(r16, b16, n - 1, rw, wire_n, wire, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b16_to_wire_1(r16: region(LA, normal), b16: buf(LA, normal, uint8, 16), i: int64, rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b16, i);
+        _: atom <- write_buf(wire, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_wire_to_b1568(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), from: int64, r1568: region(LB, normal), b1568: buf(LB, normal, uint8, 1568), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_wire_to_b1568(rw, wire_n, wire, from, r1568, b1568, n - pqc_pqnoise_wire_to_b1568_1(rw, wire_n, wire, (from + n) - 1, r1568, b1568, n - 1))
+    }
+}
+
+fn pqc_pqnoise_wire_to_b1568_1(rw: region(LA, normal), wire_n: int64, wire: buf(LA, normal, uint8, wire_n), i: int64, r1568: region(LB, normal), b1568: buf(LB, normal, uint8, 1568), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(wire, i);
+        _: atom <- write_buf(b1568, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b1568_to_wire(r1568: region(LA, normal), b1568: buf(LA, normal, uint8, 1568), rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b1568_to_wire(r1568, b1568, rw, wire_n, wire, at, n - pqc_pqnoise_b1568_to_wire_1(r1568, b1568, n - 1, rw, wire_n, wire, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b1568_to_wire_1(r1568: region(LA, normal), b1568: buf(LA, normal, uint8, 1568), i: int64, rw: region(LB, normal), wire_n: int64, wire: buf(LB, normal, uint8, wire_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b1568, i);
+        _: atom <- write_buf(wire, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_coins_to_b32(rd: region(LA, normal), coins: buf(LA, normal, uint8, 96), from: int64, r32: region(LB, normal), b32: buf(LB, normal, uint8, 32), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_coins_to_b32(rd, coins, from, r32, b32, n - pqc_pqnoise_coins_to_b32_1(rd, coins, (from + n) - 1, r32, b32, n - 1))
+    }
+}
+
+fn pqc_pqnoise_coins_to_b32_1(rd: region(LA, normal), coins: buf(LA, normal, uint8, 96), i: int64, r32: region(LB, normal), b32: buf(LB, normal, uint8, 32), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(coins, i);
+        _: atom <- write_buf(b32, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_coins_to_b64(rd: region(LA, normal), coins: buf(LA, normal, uint8, 96), from: int64, r64: region(LB, normal), b64: buf(LB, normal, uint8, 64), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_coins_to_b64(rd, coins, from, r64, b64, n - pqc_pqnoise_coins_to_b64_1(rd, coins, (from + n) - 1, r64, b64, n - 1))
+    }
+}
+
+fn pqc_pqnoise_coins_to_b64_1(rd: region(LA, normal), coins: buf(LA, normal, uint8, 96), i: int64, r64: region(LB, normal), b64: buf(LB, normal, uint8, 64), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(coins, i);
+        _: atom <- write_buf(b64, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_coins_to_b16(rd: region(LA, normal), coins: buf(LA, normal, uint8, 96), from: int64, r16: region(LB, normal), b16: buf(LB, normal, uint8, 16), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_coins_to_b16(rd, coins, from, r16, b16, n - pqc_pqnoise_coins_to_b16_1(rd, coins, (from + n) - 1, r16, b16, n - 1))
+    }
+}
+
+fn pqc_pqnoise_coins_to_b16_1(rd: region(LA, normal), coins: buf(LA, normal, uint8, 96), i: int64, r16: region(LB, normal), b16: buf(LB, normal, uint8, 16), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(coins, i);
+        _: atom <- write_buf(b16, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b16_to_coins(r16: region(LA, normal), b16: buf(LA, normal, uint8, 16), rd: region(LB, normal), coins: buf(LB, normal, uint8, 96), at: int64, n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b16_to_coins(r16, b16, rd, coins, at, n - pqc_pqnoise_b16_to_coins_1(r16, b16, n - 1, rd, coins, (at + n) - 1))
+    }
+}
+
+fn pqc_pqnoise_b16_to_coins_1(r16: region(LA, normal), b16: buf(LA, normal, uint8, 16), i: int64, rd: region(LB, normal), coins: buf(LB, normal, uint8, 96), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b16, i);
+        _: atom <- write_buf(coins, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_b32_to_msg(r32: region(LA, normal), b32: buf(LA, normal, uint8, 32), rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_b32_to_msg(r32, b32, rm, msg_n, msg, n - pqc_pqnoise_b32_to_msg_1(r32, b32, n - 1, rm, msg_n, msg, n - 1))
+    }
+}
+
+fn pqc_pqnoise_b32_to_msg_1(r32: region(LA, normal), b32: buf(LA, normal, uint8, 32), i: int64, rm: region(LB, normal), msg_n: int64, msg: buf(LB, normal, uint8, msg_n), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b32, i);
+        _: atom <- write_buf(msg, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_cs_to_b32(rz: region(LA, normal), cs: buf(LA, normal, uint8, 152), from: int64, r32: region(LB, normal), b32: buf(LB, normal, uint8, 32), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_cs_to_b32(rz, cs, from, r32, b32, n - pqc_pqnoise_cs_to_b32_1(rz, cs, (from + n) - 1, r32, b32, n - 1))
+    }
+}
+
+fn pqc_pqnoise_cs_to_b32_1(rz: region(LA, normal), cs: buf(LA, normal, uint8, 152), i: int64, r32: region(LB, normal), b32: buf(LB, normal, uint8, 32), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(cs, i);
+        _: atom <- write_buf(b32, j, v)
+    produces
+        pure 1
+    end
+}
+
+fn pqc_pqnoise_cs_to_b64(rz: region(LA, normal), cs: buf(LA, normal, uint8, 152), from: int64, r64: region(LB, normal), b64: buf(LB, normal, uint8, 64), n: int64) -> atom {
+    case n <= 0 of {
+        true -> :pqc_done;
+        false -> pqc_pqnoise_cs_to_b64(rz, cs, from, r64, b64, n - pqc_pqnoise_cs_to_b64_1(rz, cs, (from + n) - 1, r64, b64, n - 1))
+    }
+}
+
+fn pqc_pqnoise_cs_to_b64_1(rz: region(LA, normal), cs: buf(LA, normal, uint8, 152), i: int64, r64: region(LB, normal), b64: buf(LB, normal, uint8, 64), j: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(cs, i);
+        _: atom <- write_buf(b64, j, v)
+    produces
+        pure 1
+    end
+}
+
+// ====================================================================================================
+// From lib/actors/pqc_session.silica
+// ====================================================================================================
+
+// pqc_session: the actor for the PQNoise handshakes pqKK and pqIK and the sessions they establish. It is in the
+// extension's group PqcKeys and is registered as :pqc_session.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_session behavior=serve group=PqcKeys
+// pqc-actor-does PQNoise handshakes pqKK and pqIK (ML-KEM-1024, AES-256-GCM, SHA-512) and the sessions they establish; keeps identities, handshakes and sessions by handle
+//
+// Two parties that hold long-term ML-KEM-1024 keys run a handshake of two messages and then exchange transport
+// messages, each direction under its own AES-256-GCM key and counter. The protocols are
+// Noise_pqKK_MLKEM1024_AESGCM_SHA512, for two parties that each know the other's long-term public key in
+// advance, and Noise_pqIK_MLKEM1024_AESGCM_SHA512, where only the responder's key is known in advance and the
+// initiator's travels in the first message, encrypted. lib/noise/pqc_pqnoise.silica is the protocol itself and
+// says where each rule comes from.
+//
+// No secret goes back to the program that asked. A long-term decapsulation key and its SEEC key are made here
+// and kept here; the ephemeral key, the shared secrets, the chaining key and the session keys never leave
+// this actor. What a program gets is public (its own encapsulation key, handshake messages, sealed transport
+// messages, the handshake hash), the payloads and messages addressed to it, and handles.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the state record of the actors that keep keys (the group PqcKeys), a table under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+// In this actor an entry of the table is one of three things, told apart by its first byte: an identity (1,
+// then the decapsulation key and the SEEC key), a handshake that has begun (2, then the handshake state of
+// pqc_pqnoise), or a session (3, then its session state: each direction's key with its counter, the handshake
+// hash, and whether the peer is authenticated). A direction's key and its counter are thus one value, kept,
+// replaced and lost together: an actor that is started again has no sessions, and its peers must begin again.
+//
+// The long-term keys. A party's own key pair, with its SEEC key, is an identity: it is made here by
+// :pqc_session_new_identity, from the system's random source, and named by the handle that request answers
+// with. Long-term secrets are generated in the extension, are held only there, and cannot be loaded or read by
+// a program: there is no request that takes one in or gives one out. Until the extension has a key store, an
+// actor that is started again has lost its identities, and a program must treat that as a new identity with a
+// new public key. (An identity is an entry like any other, used the same way however it came to be in the
+// table: a key store would put stored identities back with one more request, or when the actor starts.)
+// The peer's long-term key is public, and a request gives its 1568 bytes in the `key` field. Whom to trust is
+// the program's decision: this actor has no list of peers and asks nobody.
+//
+// This actor knows nothing of what carries the messages. It takes bytes and gives bytes; a message is at most
+// 65535 bytes, Noise's limit, and cutting longer data into messages is the program's work.
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_session_new_identity   Makes a long-term ML-KEM-1024 key pair and a SEEC key. Answer data: the
+//                               encapsulation key (1568 bytes, public: what peers must be given in advance);
+//                               key_id: the handle of the identity.
+//   :pqc_session_check_peer_key key: an encapsulation key. Answers whether it may be used: the check of FIPS 203
+//                               section 7.2, which a handshake makes anyway before it encapsulates to a key.
+//                               It is offered alone so that a program can refuse a peer's key when it first
+//                               receives it. :pqc_done, :pqc_mlkem_bad_encapsulation_key or :pqc_bad_key_length.
+//   :pqc_handshake_start_kk     The initiator begins pqKK. key_id: its identity; key: the responder's long-term
+//   :pqc_handshake_start_ik     encapsulation key; info: the prologue (bytes both sides must agree on; may be
+//                               empty); data: the payload of message 1 (may be empty). _ik begins pqIK.
+//                               Answer data: message 1, to send to the responder; key_id: the handle of the
+//                               handshake.
+//   :pqc_handshake_accept_kk    The responder reads message 1. key_id: its identity; info: the prologue;
+//   :pqc_handshake_accept_ik    data: message 1; for _kk, key: the initiator's long-term encapsulation key.
+//                               Answer data: the payload of message 1; key_id: the handle of the handshake;
+//                               for _ik, key: the long-term encapsulation key message 1 carried.
+//   :pqc_handshake_answer       The responder writes message 2. key_id: the handshake; data: the payload of
+//                               message 2 (may be empty). Answer data: message 2, to send to the initiator;
+//                               info: the handshake hash; key_id: the same handle, which now names the session.
+//   :pqc_handshake_finish       The initiator reads message 2. key_id: the handshake; data: message 2.
+//                               Answer data: the payload of message 2; info: the handshake hash; key_id: the
+//                               same handle, which now names the session.
+//   :pqc_session_seal           key_id: a session; data: the plaintext (at most 65519 bytes). Answer data: the
+//                               transport message, which is the ciphertext followed by the 16-byte tag.
+//   :pqc_session_open           key_id: a session; data: a transport message. Answer data: the plaintext.
+//   :pqc_forget_key             key_id: a handle. Removes that identity, handshake or session, and with it
+//                               every secret it held: for a session, both directions' keys and counters and
+//                               the handshake hash; for a handshake, the chaining key, the cipher key, the
+//                               ephemeral key and the copies of the identity's keys. This is how a session is
+//                               ended and how a handshake is abandoned. Afterwards the handle names nothing
+//                               (:pqc_unknown_key), so a message sealed for that session can never be opened.
+//                               Nothing else is left: a finished handshake has become its session, and a
+//                               failed one is removed when it fails.
+//
+// When the peer is authenticated (table 2 of the PQNoise paper; the same for both patterns)
+//   The initiator: when :pqc_handshake_finish answers :pqc_done, the other side holds the long-term key the
+//   handshake was started with.
+//   The responder: only when :pqc_session_open first answers :pqc_done. Message 1 can be made by anyone who has
+//   the responder's public key, and in pqIK the key it carries is only a claim. Until that first open, every
+//   answer to the responder that would otherwise say :pqc_done says :pqc_done_initiator_unauthenticated
+//   instead: the work was done and the answer is complete, but the responder must not act on the payload of
+//   message 1, treat the key of a pqIK message 1 as the peer's, or send anything meant only for that peer.
+//   What a responder seals before then can be opened only by whoever holds the private half of the key the
+//   handshake used as the initiator's (the one given in pqKK, the one message 1 carried in pqIK), but the
+//   responder does not yet know that the party it is talking to holds it.
+//
+// What protects each payload (table 2 of the paper, where a message's number is its stage; both patterns)
+//   The payload of message 1 is encrypted under a key that comes from the responder's long-term key alone.
+//   It is secret from everyone but the holder of that key. It has no forward secrecy: whoever later gets the
+//   responder's long-term key can read it from a recording. It is not authenticated: the responder cannot tell
+//   who wrote it. And a recorded message 1 can be sent again and will be read again, payload included. A
+//   program that puts something there that must be used once, such as a token, has to refuse repeats itself.
+//   In pqIK this is also all that protects the initiator's long-term public key on its way.
+//   The payload of message 2 is encrypted under a key that also depends on the ephemeral key and on the
+//   initiator's long-term key. It has forward secrecy, once the ephemeral key is erased, which finish does.
+//   The initiator knows it came from the responder. The responder sends it without knowing who the initiator
+//   is: only the holder of the initiator's key and of the ephemeral key can read it, but that need not be
+//   who the responder believes it is talking to, so it should hold nothing meant for an authenticated peer.
+//   Transport messages have all of it, in both directions, once the responder has opened its first.
+//
+// A session's messages open only in the order they were sealed. One that is replayed, out of order or altered
+// answers :pqc_gcm_tag_mismatch; nothing of it is decrypted and the session stays as it was, so the message
+// that is due still opens. Whether to end a session after such an answer is the program's choice: forget it.
+//
+// Answers other than :pqc_done and :pqc_done_initiator_unauthenticated
+//   :pqc_unknown_key                    this actor keeps nothing under key_id
+//   :pqc_noise_out_of_turn              key_id names something this request does not work on: not an identity,
+//                                       not a handshake at this step (answer is for the responder's side and
+//                                       finish for the initiator's), or not a session
+//   :pqc_bad_key_length                 the peer's encapsulation key is not 1568 bytes
+//   :pqc_noise_bad_message_length       a handshake message shorter than any message of its kind
+//   :pqc_noise_message_too_long         a payload, plaintext or message that would pass Noise's limit of 65535
+//                                       bytes for a message
+//   :pqc_data_too_short                 a transport message shorter than a tag
+//   :pqc_gcm_tag_mismatch               the message is not one the peer made for this handshake or session at
+//                                       this point: it was altered, replayed or out of order, or the two sides
+//                                       differ in a long-term key, the prologue or the pattern
+//   :pqc_mlkem_bad_encapsulation_key    a key of the peer fails the check of FIPS 203 section 7.2
+//   :pqc_mlkem_bad_decapsulation_key    this side's own key fails the check of section 7.3 (it was made here,
+//                                       so this means the actor's memory was damaged)
+//   :pqc_noise_session_used_up          the direction's counter has reached 2^64 - 1, which Noise reserves
+//   :pqc_unknown_operation              op is none of the above
+// A handshake that answers :pqc_gcm_tag_mismatch or one of the two ML-KEM answers is over, and its handle is
+// forgotten. After any other refusal the handle names what it named before.
+
+// The behavior: one request in, one answer cast back, and the new state.
+fn pqc_session_serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_session_new_identity -> pqc_session_kept_new(request, state, pqc_session_tagged(1, pqc_session_new_identity()));
+        :pqc_session_check_peer_key -> pqc_session_refuse(request, state, pqc_session_peer_key_checked(request.key));
+        :pqc_handshake_start_kk -> pqc_session_with_entry(request, state, :pqc_start_kk);
+        :pqc_handshake_start_ik -> pqc_session_with_entry(request, state, :pqc_start_ik);
+        :pqc_handshake_accept_kk -> pqc_session_with_entry(request, state, :pqc_accept_kk);
+        :pqc_handshake_accept_ik -> pqc_session_with_entry(request, state, :pqc_accept_ik);
+        :pqc_handshake_answer -> pqc_session_with_entry(request, state, :pqc_answer);
+        :pqc_handshake_finish -> pqc_session_with_entry(request, state, :pqc_finish);
+        :pqc_session_seal -> pqc_session_with_entry(request, state, :pqc_seal);
+        :pqc_session_open -> pqc_session_with_entry(request, state, :pqc_open);
+        :pqc_forget_key -> pqc_session_with_entry(request, state, :pqc_forget);
+        _: atom -> pqc_session_refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn pqc_session_reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, key_id: int64, out: { data: string, key: string, info: string }) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_session, answer: answer, data: out.data, key: out.key, info: out.info, nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request with an atom and nothing else: the reason it was not done, or the verdict of a check. The
+// state does not change.
+fn pqc_session_refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_session_reply(request, why, 0, { data: "", key: "", info: "" })
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the table -------------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next entry
+// kept here will get. A table holds a handful of entries, so it is a list searched from the front.
+
+fn pqc_session_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> pqc_session_find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more entry at its front.
+fn pqc_session_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the entry that has this handle. The runtime clears the memory of an entry that is no
+// longer part of the state (Silica clears all memory on release).
+fn pqc_session_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> pqc_session_with_key(pqc_session_without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// An entry: the byte that says what it is (1 an identity, 2 a handshake, 3 a session), then its bytes.
+fn pqc_session_tagged(kind: int64, body: string) -> string {
+    sequence proc[mem(normal), transport]
+        kinds: List[int64, mem(normal)] <- [kind];
+        parts: List[string, mem(normal)] <- [bytes_of(kinds), body];
+        entry: string <- join_bytes(parts)
+    produces
+        pure entry
+    end
+}
+
+fn pqc_session_kind_of(entry: string) -> int64 {
+    sequence proc[transport]
+        kind: int64 <- byte_at(entry, 0)
+    produces
+        pure kind
+    end
+}
+
+// The kind of entry each request works on.
+fn pqc_session_kind_for(work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget) -> int64 {
+    case work of {
+        :pqc_start_kk -> 1;
+        :pqc_start_ik -> 1;
+        :pqc_accept_kk -> 1;
+        :pqc_accept_ik -> 1;
+        :pqc_answer -> 2;
+        :pqc_finish -> 2;
+        :pqc_seal -> 3;
+        :pqc_open -> 3;
+        :pqc_forget -> 0
+    }
+}
+
+// Keeps a new identity and answers with its encapsulation key, which is bytes 1536 .. 3103 of the
+// decapsulation key (FIPS 203), so bytes 1537 .. 3104 of the entry.
+fn pqc_session_kept_new(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_session_reply(request, :pqc_done, state.next, { data: pqc_session_own_public_key(entry), key: "", info: "" })
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: pqc_session_with_key(state.keys, state.next, entry) })
+    end
+}
+
+fn pqc_session_own_public_key(entry: string) -> string {
+    sequence proc[mem(normal), transport]
+        ek: string <- byte_slice(entry, 1537, 3105)
+    produces
+        pure ek
+    end
+}
+
+// Every other request works on the entry that key_id names: find it, or say that there is none, or that it
+// is not what this request works on.
+fn pqc_session_with_entry(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- pqc_session_find(state.keys, request.key_id);
+    case held.found of {
+        false -> pqc_session_refuse(request, state, :pqc_unknown_key);
+        true -> case work == :pqc_forget or pqc_session_kind_of(held.key) == pqc_session_kind_for(work) of {
+            false -> pqc_session_refuse(request, state, :pqc_noise_out_of_turn);
+            true -> pqc_session_admitted(request, state, work, held.key)
+        }
+    }
+}
+
+// The first length a request names that it must not have, or :pqc_done. Lengths are checked here, before
+// anything is allocated for them: they come from the request.
+fn pqc_session_lengths(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget) -> atom {
+    case work of {
+        :pqc_start_kk -> pqc_session_first_refusal(pqc_session_peer_key_length(request), pqc_session_room(3136, request.data));
+        :pqc_start_ik -> pqc_session_first_refusal(pqc_session_peer_key_length(request), pqc_session_room(4720, request.data));
+        :pqc_accept_kk -> pqc_session_first_refusal(pqc_session_peer_key_length(request), pqc_session_room(-16, request.data));
+        :pqc_accept_ik -> pqc_session_room(-16, request.data);
+        :pqc_answer -> pqc_session_room(3152, request.data);
+        :pqc_finish -> pqc_session_room(-16, request.data);
+        :pqc_seal -> pqc_session_room(0, request.data);
+        :pqc_open -> pqc_session_first_refusal(pqc_session_holds_a_tag(request.data), pqc_session_room(-32, request.data));
+        :pqc_forget -> :pqc_done
+    }
+}
+
+fn pqc_session_first_refusal(first: atom, second: atom) -> atom {
+    case first == :pqc_done of {
+        true -> second;
+        false -> first
+    }
+}
+
+// The answer to :pqc_session_check_peer_key: whether these bytes may be used as a peer's encapsulation key.
+fn pqc_session_peer_key_checked(key: string) -> atom {
+    case length_bytes(key) == 1568 of {
+        true -> pqc_session_key_checked(key);
+        false -> :pqc_bad_key_length
+    }
+}
+
+fn pqc_session_key_checked(key: string) -> atom {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_strings_load_ek1568(re, ek, key, 0);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024_check_encapsulation_key(re, ek)
+    produces
+        pure answer
+    end
+}
+
+fn pqc_session_peer_key_length(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    case length_bytes(request.key) == 1568 of {
+        true -> :pqc_done;
+        false -> :pqc_bad_key_length
+    }
+}
+
+// Whether `before` bytes, the data and a tag make a message within Noise's limit of 65535 bytes.
+fn pqc_session_room(before: int64, data: string) -> atom {
+    case before + length_bytes(data) + 16 > 65535 of {
+        true -> :pqc_noise_message_too_long;
+        false -> :pqc_done
+    }
+}
+
+fn pqc_session_holds_a_tag(data: string) -> atom {
+    case length_bytes(data) < 16 of {
+        true -> :pqc_data_too_short;
+        false -> :pqc_done
+    }
+}
+
+fn pqc_session_admitted(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    refusal: atom <- pqc_session_lengths(request, work);
+    case refusal == :pqc_done of {
+        false -> pqc_session_refuse(request, state, refusal);
+        true -> case work of {
+            :pqc_start_kk -> pqc_session_begun(request, state, pqc_session_started(entry, request, :pqc_noise_pqkk));
+            :pqc_start_ik -> pqc_session_begun(request, state, pqc_session_started(entry, request, :pqc_noise_pqik));
+            :pqc_accept_kk -> pqc_session_begun(request, state, pqc_session_accepted(entry, request.key, request, :pqc_noise_pqkk));
+            :pqc_accept_ik -> pqc_session_begun(request, state, pqc_session_accepted(entry, "", request, :pqc_noise_pqik));
+            :pqc_answer -> pqc_session_continued(request, state, pqc_session_answered(entry, request.data));
+            :pqc_finish -> pqc_session_continued(request, state, pqc_session_finished(entry, request.data));
+            :pqc_seal -> pqc_session_session_continued(request, state, pqc_session_sealed(entry, request.data));
+            :pqc_open -> pqc_session_session_continued(request, state, pqc_session_opened(entry, request.data));
+            :pqc_forget -> pqc_session_replied(request, { next: state.next, keys: pqc_session_without(state.keys, request.key_id) }, request.key_id, { answer: :pqc_done, data: "", key: "", info: "", entry: "" })
+        }
+    }
+}
+
+fn pqc_session_replied(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key_id: int64, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_session_reply(request, made.answer, key_id, { data: made.data, key: made.key, info: made.info })
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn pqc_session_is_done(answer: atom) -> boolean {
+    answer == :pqc_done or answer == :pqc_done_initiator_unauthenticated
+}
+
+// After the first message of a handshake: keeps the handshake under a new handle, or answers why there is none.
+fn pqc_session_begun(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case pqc_session_is_done(made.answer) of {
+        true -> pqc_session_replied(request, { next: state.next + 1, keys: pqc_session_with_key(state.keys, state.next, made.entry) }, state.next, made);
+        false -> pqc_session_refuse(request, state, made.answer)
+    }
+}
+
+// After the second step of a handshake: when it was done, the handshake's entry is replaced by the session,
+// under the same handle. When it was not, the entry stays as it was, unless the handshake is over.
+fn pqc_session_continued(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case pqc_session_is_done(made.answer) of {
+        true -> pqc_session_replied(request, { next: state.next, keys: pqc_session_with_key(pqc_session_without(state.keys, request.key_id), request.key_id, made.entry) }, request.key_id, made);
+        false -> case pqc_session_handshake_is_over(made.answer) of {
+            true -> pqc_session_refuse(request, { next: state.next, keys: pqc_session_without(state.keys, request.key_id) }, made.answer);
+            false -> pqc_session_refuse(request, state, made.answer)
+        }
+    }
+}
+
+// The answers after which pqc_pqnoise has ended and cleared a handshake.
+fn pqc_session_handshake_is_over(answer: atom) -> boolean {
+    answer == :pqc_gcm_tag_mismatch or answer == :pqc_mlkem_bad_encapsulation_key or answer == :pqc_mlkem_bad_decapsulation_key
+}
+
+// After a request on a session: when it was done, the session's entry is replaced by the session with its
+// counter moved on. When it was not, the session stays exactly as it was, whatever the refusal: a transport
+// message that does not open does not end a session.
+fn pqc_session_session_continued(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case pqc_session_is_done(made.answer) of {
+        true -> pqc_session_replied(request, { next: state.next, keys: pqc_session_with_key(pqc_session_without(state.keys, request.key_id), request.key_id, made.entry) }, request.key_id, made);
+        false -> pqc_session_refuse(request, state, made.answer)
+    }
+}
+
+// What a responder is told in place of :pqc_done until the initiator is authenticated.
+fn pqc_session_done_for(authenticated: boolean) -> atom {
+    case authenticated of {
+        true -> :pqc_done;
+        false -> :pqc_done_initiator_unauthenticated
+    }
+}
+
+// --- strings in, pqc_pqnoise underneath, strings out ---------------------------------------------------------------
+
+// A new identity: a decapsulation key from the system's random source, then 32 random bytes, the SEEC key.
+fn pqc_session_new_identity() -> string {
+    sequence proc[mem(normal), entropy, transport]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_mlkem1024_keygen(re, ek, rk, dk);
+        _: atom <- random_bytes(rk, seec, 32);
+        parts: List[string, mem(normal)] <- [pqc_strings_text_of_dk3168(rk, dk), pqc_strings_text_of_key32(rk, seec)];
+        identity: string <- join_bytes(parts);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rk, seec)
+    produces
+        pure identity
+    end
+}
+
+// A handshake state begun from an identity: its keys, the peer's long-term key when one is given (1568 bytes;
+// none for the responder of pqIK), the prologue, the pattern and the role.
+fn pqc_session_prepared(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), identity: string, peer: string, prologue: string, pattern: :pqc_noise_pqkk | :pqc_noise_pqik, role: :pqc_noise_initiator | :pqc_noise_responder) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- zeroize(rh, hs);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_strings_load_dk3168(rk, dk, identity, 1);
+        _: atom <- pqc_strings_load_key32(rk, seec, identity, 3169);
+        _: atom <- pqc_pqnoise_set_identity(rh, hs, rk, dk, seec);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rk, seec);
+        _: atom <- pqc_session_peer_set(rh, hs, peer);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(prologue);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings_load_msg(rm, msg_n, msg, prologue, 0);
+        _: atom <- pqc_pqnoise_begin(rh, hs, pattern, role, rm, msg_n, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_session_peer_set(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), peer: string) -> atom {
+    case length_bytes(peer) == 1568 of {
+        true -> pqc_session_peer_loaded(rh, hs, peer);
+        false -> :pqc_done
+    }
+}
+
+fn pqc_session_peer_loaded(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), peer: string) -> atom {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_strings_load_ek1568(re, ek, peer, 0);
+        _: atom <- pqc_pqnoise_set_peer(rh, hs, re, ek)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn pqc_session_initiator() -> :pqc_noise_initiator | :pqc_noise_responder {
+    :pqc_noise_initiator
+}
+
+fn pqc_session_responder() -> :pqc_noise_initiator | :pqc_noise_responder {
+    :pqc_noise_responder
+}
+
+// The initiator's first step: message 1, and the handshake as it is after writing it.
+fn pqc_session_started(identity: string, request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- pqc_session_prepared(rh, hs, identity, request.key, request.info, pattern, pqc_session_initiator());
+        at: int64 <- pqc_pqnoise_payload_at_1(rh, hs);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- at + length_bytes(request.data) + 16;
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- zeroize(rw, wire);
+        _: atom <- pqc_strings_place_wire(rw, wire_n, wire, request.data, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise_write_1(rh, hs, rw, wire_n, wire);
+        message: string <- pqc_strings_text_of_wire(rw, wire_n, wire);
+        entry: string <- pqc_session_tagged(2, pqc_strings_text_of_hs(rh, hs));
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: answer, data: message, key: "", info: "", entry: entry }
+    end
+}
+
+// The responder's first step: the payload of message 1, the initiator's long-term key when the message
+// carried it, and the handshake as it is after reading. Nothing here is authenticated yet.
+fn pqc_session_accepted(identity: string, peer: string, request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- pqc_session_prepared(rh, hs, identity, peer, request.info, pattern, pqc_session_responder());
+        at: int64 <- pqc_pqnoise_payload_at_1(rh, hs);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- length_bytes(request.data);
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- pqc_strings_load_wire(rw, wire_n, wire, request.data, 0);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise_read_1(rh, hs, rw, wire_n, wire);
+        payload: string <- pqc_session_payload_of(answer == :pqc_done, rw, wire_n, wire, at);
+        carried: string <- pqc_session_carried_key(answer == :pqc_done and length_bytes(peer) == 0, rh, hs);
+        entry: string <- pqc_session_tagged(2, pqc_strings_text_of_hs(rh, hs));
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: pqc_session_unauthenticated(answer), data: payload, key: carried, info: "", entry: entry }
+    end
+}
+
+fn pqc_session_unauthenticated(answer: atom) -> atom {
+    case answer == :pqc_done of {
+        true -> :pqc_done_initiator_unauthenticated;
+        false -> answer
+    }
+}
+
+// The payload of a handshake message that was read: the bytes from `at` to the last tag.
+fn pqc_session_payload_of(wanted: boolean, rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> string {
+    case wanted of {
+        true -> pqc_strings_text_of_wire_part(rw, wire_n, wire, at, (wire_n - at) - 16);
+        false -> ""
+    }
+}
+
+fn pqc_session_carried_key(wanted: boolean, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+    case wanted of {
+        true -> pqc_session_peer_key(rh, hs);
+        false -> ""
+    }
+}
+
+fn pqc_session_peer_key(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_pqnoise_peer_static(rh, hs, re, ek);
+        text: string <- pqc_strings_text_of_ek1568(re, ek)
+    produces
+        pure text
+    end
+}
+
+// The session a finished handshake splits into, as an entry, and the handshake hash. When the handshake is not
+// finished there is no session: split refuses, and the entry made here is not kept.
+fn pqc_session_session_from(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> { entry: string, hash: string } {
+    sequence proc[mem(normal)]
+        LZ: lifetime <- fresh_lifetime();
+        rz: region(LZ, normal) <- alloc_region(normal);
+        cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
+        _: atom <- zeroize(rz, cs);
+        _: :pqc_done | :pqc_noise_out_of_turn <- pqc_pqnoise_split(rh, hs, rz, cs);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_pqnoise_handshake_hash(rz, cs, ro, out);
+        entry: string <- pqc_session_tagged(3, pqc_strings_text_of_cs(rz, cs));
+        hash: string <- pqc_strings_text_of_out64(ro, out);
+        _: atom <- zeroize(rz, cs)
+    produces
+        pure { entry: entry, hash: hash }
+    end
+}
+
+// The responder's second step: message 2, and the session.
+fn pqc_session_answered(handshake: string, payload: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- pqc_strings_load_hs(rh, hs, handshake, 1);
+        at: int64 <- pqc_pqnoise_payload_at_2();
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- at + length_bytes(payload) + 16;
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- zeroize(rw, wire);
+        _: atom <- pqc_strings_place_wire(rw, wire_n, wire, payload, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise_write_2(rh, hs, rw, wire_n, wire);
+        message: string <- pqc_strings_text_of_wire(rw, wire_n, wire);
+        session: { entry: string, hash: string } <- pqc_session_session_from(rh, hs);
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: pqc_session_unauthenticated(answer), data: message, key: "", info: session.hash, entry: session.entry }
+    end
+}
+
+// The initiator's second step: the payload of message 2, and the session. The responder is authenticated.
+fn pqc_session_finished(handshake: string, message: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- pqc_strings_load_hs(rh, hs, handshake, 1);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- length_bytes(message);
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- pqc_strings_load_wire(rw, wire_n, wire, message, 0);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise_read_2(rh, hs, rw, wire_n, wire);
+        payload: string <- pqc_session_payload_of(answer == :pqc_done, rw, wire_n, wire, pqc_pqnoise_payload_at_2());
+        session: { entry: string, hash: string } <- pqc_session_session_from(rh, hs);
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: answer, data: payload, key: "", info: session.hash, entry: session.entry }
+    end
+}
+
+// Seals a transport message with the session's sending key and counter. The answer has the session as it must
+// be kept now, with the counter one higher.
+fn pqc_session_sealed(session: string, plaintext: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal), transport]
+        LZ: lifetime <- fresh_lifetime();
+        rz: region(LZ, normal) <- alloc_region(normal);
+        cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
+        _: atom <- pqc_strings_load_cs(rz, cs, session, 1);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(plaintext);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings_load_msg(rm, msg_n, msg, plaintext, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        answer: :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise_seal(rz, cs, rm, msg_n, msg, rt, tag);
+        parts: List[string, mem(normal)] <- [pqc_strings_text_of_msg(rm, msg_n, msg), pqc_strings_text_of_tag16(rt, tag)];
+        message: string <- join_bytes(parts);
+        entry: string <- pqc_session_tagged(3, pqc_strings_text_of_cs(rz, cs));
+        authenticated: boolean <- pqc_pqnoise_peer_authenticated(rz, cs);
+        _: atom <- zeroize(rz, cs);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure { answer: pqc_session_session_answer(answer, authenticated), data: pqc_session_message_if(answer == :pqc_done, message), key: "", info: "", entry: entry }
+    end
+}
+
+// :pqc_done for a session whose peer is authenticated, :pqc_done_initiator_unauthenticated for one whose peer
+// is not, and a refusal as it is.
+fn pqc_session_session_answer(answer: atom, authenticated: boolean) -> atom {
+    case answer == :pqc_done of {
+        true -> pqc_session_done_for(authenticated);
+        false -> answer
+    }
+}
+
+fn pqc_session_message_if(wanted: boolean, message: string) -> string {
+    case wanted of {
+        true -> message;
+        false -> ""
+    }
+}
+
+// Opens a transport message with the session's receiving key and counter: the plaintext, or the refusal and
+// no data. The answer has the session as it must be kept now.
+fn pqc_session_opened(session: string, message: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LZ: lifetime <- fresh_lifetime();
+        rz: region(LZ, normal) <- alloc_region(normal);
+        cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
+        _: atom <- pqc_strings_load_cs(rz, cs, session, 1);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message) - 16;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings_load_msg(rm, msg_n, msg, message, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_strings_load_tag16(rt, tag, message, msg_n);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise_open(rz, cs, rm, msg_n, msg, rt, tag);
+        plaintext: string <- pqc_session_plaintext_if(answer == :pqc_done, rm, msg_n, msg);
+        entry: string <- pqc_session_tagged(3, pqc_strings_text_of_cs(rz, cs));
+        _: atom <- zeroize(rz, cs);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure { answer: pqc_session_session_answer(answer, true), data: plaintext, key: "", info: "", entry: entry }
+    end
+}
+
+fn pqc_session_plaintext_if(wanted: boolean, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+    case wanted of {
+        true -> pqc_strings_text_of_msg(rm, msg_n, msg);
+        false -> ""
+    }
 }
 
 // ====================================================================================================

@@ -1,0 +1,729 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_session: the actor for the PQNoise handshakes pqKK and pqIK and the sessions they establish. It is in the
+// extension's group PqcKeys and is registered as :pqc_session.
+//
+// The next two lines tell tools/package.py about this actor.
+// pqc-actor id=:pqc_session behavior=serve group=PqcKeys
+// pqc-actor-does PQNoise handshakes pqKK and pqIK (ML-KEM-1024, AES-256-GCM, SHA-512) and the sessions they establish; keeps identities, handshakes and sessions by handle
+//
+// Two parties that hold long-term ML-KEM-1024 keys run a handshake of two messages and then exchange transport
+// messages, each direction under its own AES-256-GCM key and counter. The protocols are
+// Noise_pqKK_MLKEM1024_AESGCM_SHA512, for two parties that each know the other's long-term public key in
+// advance, and Noise_pqIK_MLKEM1024_AESGCM_SHA512, where only the responder's key is known in advance and the
+// initiator's travels in the first message, encrypted. lib/noise/pqc_pqnoise.silica is the protocol itself and
+// says where each rule comes from.
+//
+// No secret goes back to the program that asked. A long-term decapsulation key and its SEEC key are made here
+// and kept here; the ephemeral key, the shared secrets, the chaining key and the session keys never leave
+// this actor. What a program gets is public (its own encapsulation key, handshake messages, sealed transport
+// messages, the handshake hash), the payloads and messages addressed to it, and handles.
+//
+// The extension's one message record, for requests and answers:
+//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// and the state record of the actors that keep keys (the group PqcKeys), a table under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+// In this actor an entry of the table is one of three things, told apart by its first byte: an identity (1,
+// then the decapsulation key and the SEEC key), a handshake that has begun (2, then the handshake state of
+// pqc_pqnoise), or a session (3, then its session state: each direction's key with its counter, the handshake
+// hash, and whether the peer is authenticated). A direction's key and its counter are thus one value, kept,
+// replaced and lost together: an actor that is started again has no sessions, and its peers must begin again.
+//
+// The long-term keys. A party's own key pair, with its SEEC key, is an identity: it is made here by
+// :pqc_session_new_identity, from the system's random source, and named by the handle that request answers
+// with. Long-term secrets are generated in the extension, are held only there, and cannot be loaded or read by
+// a program: there is no request that takes one in or gives one out. Until the extension has a key store, an
+// actor that is started again has lost its identities, and a program must treat that as a new identity with a
+// new public key. (An identity is an entry like any other, used the same way however it came to be in the
+// table: a key store would put stored identities back with one more request, or when the actor starts.)
+// The peer's long-term key is public, and a request gives its 1568 bytes in the `key` field. Whom to trust is
+// the program's decision: this actor has no list of peers and asks nobody.
+//
+// This actor knows nothing of what carries the messages. It takes bytes and gives bytes; a message is at most
+// 65535 bytes, Noise's limit, and cutting longer data into messages is the program's work.
+//
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+//   :pqc_session_new_identity   Makes a long-term ML-KEM-1024 key pair and a SEEC key. Answer data: the
+//                               encapsulation key (1568 bytes, public: what peers must be given in advance);
+//                               key_id: the handle of the identity.
+//   :pqc_session_check_peer_key key: an encapsulation key. Answers whether it may be used: the check of FIPS 203
+//                               section 7.2, which a handshake makes anyway before it encapsulates to a key.
+//                               It is offered alone so that a program can refuse a peer's key when it first
+//                               receives it. :pqc_done, :pqc_mlkem_bad_encapsulation_key or :pqc_bad_key_length.
+//   :pqc_handshake_start_kk     The initiator begins pqKK. key_id: its identity; key: the responder's long-term
+//   :pqc_handshake_start_ik     encapsulation key; info: the prologue (bytes both sides must agree on; may be
+//                               empty); data: the payload of message 1 (may be empty). _ik begins pqIK.
+//                               Answer data: message 1, to send to the responder; key_id: the handle of the
+//                               handshake.
+//   :pqc_handshake_accept_kk    The responder reads message 1. key_id: its identity; info: the prologue;
+//   :pqc_handshake_accept_ik    data: message 1; for _kk, key: the initiator's long-term encapsulation key.
+//                               Answer data: the payload of message 1; key_id: the handle of the handshake;
+//                               for _ik, key: the long-term encapsulation key message 1 carried.
+//   :pqc_handshake_answer       The responder writes message 2. key_id: the handshake; data: the payload of
+//                               message 2 (may be empty). Answer data: message 2, to send to the initiator;
+//                               info: the handshake hash; key_id: the same handle, which now names the session.
+//   :pqc_handshake_finish       The initiator reads message 2. key_id: the handshake; data: message 2.
+//                               Answer data: the payload of message 2; info: the handshake hash; key_id: the
+//                               same handle, which now names the session.
+//   :pqc_session_seal           key_id: a session; data: the plaintext (at most 65519 bytes). Answer data: the
+//                               transport message, which is the ciphertext followed by the 16-byte tag.
+//   :pqc_session_open           key_id: a session; data: a transport message. Answer data: the plaintext.
+//   :pqc_forget_key             key_id: a handle. Removes that identity, handshake or session, and with it
+//                               every secret it held: for a session, both directions' keys and counters and
+//                               the handshake hash; for a handshake, the chaining key, the cipher key, the
+//                               ephemeral key and the copies of the identity's keys. This is how a session is
+//                               ended and how a handshake is abandoned. Afterwards the handle names nothing
+//                               (:pqc_unknown_key), so a message sealed for that session can never be opened.
+//                               Nothing else is left: a finished handshake has become its session, and a
+//                               failed one is removed when it fails.
+//
+// When the peer is authenticated (table 2 of the PQNoise paper; the same for both patterns)
+//   The initiator: when :pqc_handshake_finish answers :pqc_done, the other side holds the long-term key the
+//   handshake was started with.
+//   The responder: only when :pqc_session_open first answers :pqc_done. Message 1 can be made by anyone who has
+//   the responder's public key, and in pqIK the key it carries is only a claim. Until that first open, every
+//   answer to the responder that would otherwise say :pqc_done says :pqc_done_initiator_unauthenticated
+//   instead: the work was done and the answer is complete, but the responder must not act on the payload of
+//   message 1, treat the key of a pqIK message 1 as the peer's, or send anything meant only for that peer.
+//   What a responder seals before then can be opened only by whoever holds the private half of the key the
+//   handshake used as the initiator's (the one given in pqKK, the one message 1 carried in pqIK), but the
+//   responder does not yet know that the party it is talking to holds it.
+//
+// What protects each payload (table 2 of the paper, where a message's number is its stage; both patterns)
+//   The payload of message 1 is encrypted under a key that comes from the responder's long-term key alone.
+//   It is secret from everyone but the holder of that key. It has no forward secrecy: whoever later gets the
+//   responder's long-term key can read it from a recording. It is not authenticated: the responder cannot tell
+//   who wrote it. And a recorded message 1 can be sent again and will be read again, payload included. A
+//   program that puts something there that must be used once, such as a token, has to refuse repeats itself.
+//   In pqIK this is also all that protects the initiator's long-term public key on its way.
+//   The payload of message 2 is encrypted under a key that also depends on the ephemeral key and on the
+//   initiator's long-term key. It has forward secrecy, once the ephemeral key is erased, which finish does.
+//   The initiator knows it came from the responder. The responder sends it without knowing who the initiator
+//   is: only the holder of the initiator's key and of the ephemeral key can read it, but that need not be
+//   who the responder believes it is talking to, so it should hold nothing meant for an authenticated peer.
+//   Transport messages have all of it, in both directions, once the responder has opened its first.
+//
+// A session's messages open only in the order they were sealed. One that is replayed, out of order or altered
+// answers :pqc_gcm_tag_mismatch; nothing of it is decrypted and the session stays as it was, so the message
+// that is due still opens. Whether to end a session after such an answer is the program's choice: forget it.
+//
+// Answers other than :pqc_done and :pqc_done_initiator_unauthenticated
+//   :pqc_unknown_key                    this actor keeps nothing under key_id
+//   :pqc_noise_out_of_turn              key_id names something this request does not work on: not an identity,
+//                                       not a handshake at this step (answer is for the responder's side and
+//                                       finish for the initiator's), or not a session
+//   :pqc_bad_key_length                 the peer's encapsulation key is not 1568 bytes
+//   :pqc_noise_bad_message_length       a handshake message shorter than any message of its kind
+//   :pqc_noise_message_too_long         a payload, plaintext or message that would pass Noise's limit of 65535
+//                                       bytes for a message
+//   :pqc_data_too_short                 a transport message shorter than a tag
+//   :pqc_gcm_tag_mismatch               the message is not one the peer made for this handshake or session at
+//                                       this point: it was altered, replayed or out of order, or the two sides
+//                                       differ in a long-term key, the prologue or the pattern
+//   :pqc_mlkem_bad_encapsulation_key    a key of the peer fails the check of FIPS 203 section 7.2
+//   :pqc_mlkem_bad_decapsulation_key    this side's own key fails the check of section 7.3 (it was made here,
+//                                       so this means the actor's memory was damaged)
+//   :pqc_noise_session_used_up          the direction's counter has reached 2^64 - 1, which Noise reserves
+//   :pqc_unknown_operation              op is none of the above
+// A handshake that answers :pqc_gcm_tag_mismatch or one of the two ML-KEM answers is over, and its handle is
+// forgotten. After any other refusal the handle names what it named before.
+
+use pqc_mlkem1024, pqc_pqnoise, pqc_strings;
+
+export serve/2;
+
+// The behavior: one request in, one answer cast back, and the new state.
+fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_session_new_identity -> kept_new(request, state, tagged(1, new_identity()));
+        :pqc_session_check_peer_key -> refuse(request, state, peer_key_checked(request.key));
+        :pqc_handshake_start_kk -> with_entry(request, state, :pqc_start_kk);
+        :pqc_handshake_start_ik -> with_entry(request, state, :pqc_start_ik);
+        :pqc_handshake_accept_kk -> with_entry(request, state, :pqc_accept_kk);
+        :pqc_handshake_accept_ik -> with_entry(request, state, :pqc_accept_ik);
+        :pqc_handshake_answer -> with_entry(request, state, :pqc_answer);
+        :pqc_handshake_finish -> with_entry(request, state, :pqc_finish);
+        :pqc_session_seal -> with_entry(request, state, :pqc_seal);
+        :pqc_session_open -> with_entry(request, state, :pqc_open);
+        :pqc_forget_key -> with_entry(request, state, :pqc_forget);
+        _: atom -> refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// Casts the answer to a request back to the actor it names.
+fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, key_id: int64, out: { data: string, key: string, info: string }) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_session, answer: answer, data: out.data, key: out.key, info: out.info, nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// Answers a request with an atom and nothing else: the reason it was not done, or the verdict of a check. The
+// state does not change.
+fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, why, 0, { data: "", key: "", info: "" })
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// --- the table -------------------------------------------------------------------------------------------------
+// The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next entry
+// kept here will get. A table holds a handful of entries, so it is a list searched from the front.
+
+fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> { found: true, key: k.key };
+            false -> find(rest, id)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+    }
+}
+
+// The table with one more entry at its front.
+fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+    produces
+        pure longer
+    end
+}
+
+// The table without the entry that has this handle. The runtime clears the memory of an entry that is no
+// longer part of the state (Silica clears all memory on release).
+fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// An entry: the byte that says what it is (1 an identity, 2 a handshake, 3 a session), then its bytes.
+fn tagged(kind: int64, body: string) -> string {
+    sequence proc[mem(normal), transport]
+        kinds: List[int64, mem(normal)] <- [kind];
+        parts: List[string, mem(normal)] <- [bytes_of(kinds), body];
+        entry: string <- join_bytes(parts)
+    produces
+        pure entry
+    end
+}
+
+fn kind_of(entry: string) -> int64 {
+    sequence proc[transport]
+        kind: int64 <- byte_at(entry, 0)
+    produces
+        pure kind
+    end
+}
+
+// The kind of entry each request works on.
+fn kind_for(work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget) -> int64 {
+    case work of {
+        :pqc_start_kk -> 1;
+        :pqc_start_ik -> 1;
+        :pqc_accept_kk -> 1;
+        :pqc_accept_ik -> 1;
+        :pqc_answer -> 2;
+        :pqc_finish -> 2;
+        :pqc_seal -> 3;
+        :pqc_open -> 3;
+        :pqc_forget -> 0
+    }
+}
+
+// Keeps a new identity and answers with its encapsulation key, which is bytes 1536 .. 3103 of the
+// decapsulation key (FIPS 203), so bytes 1537 .. 3104 of the entry.
+fn kept_new(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, :pqc_done, state.next, { data: own_public_key(entry), key: "", info: "" })
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, entry) })
+    end
+}
+
+fn own_public_key(entry: string) -> string {
+    sequence proc[mem(normal), transport]
+        ek: string <- byte_slice(entry, 1537, 3105)
+    produces
+        pure ek
+    end
+}
+
+// Every other request works on the entry that key_id names: find it, or say that there is none, or that it
+// is not what this request works on.
+fn with_entry(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+    case held.found of {
+        false -> refuse(request, state, :pqc_unknown_key);
+        true -> case work == :pqc_forget or kind_of(held.key) == kind_for(work) of {
+            false -> refuse(request, state, :pqc_noise_out_of_turn);
+            true -> admitted(request, state, work, held.key)
+        }
+    }
+}
+
+// The first length a request names that it must not have, or :pqc_done. Lengths are checked here, before
+// anything is allocated for them: they come from the request.
+fn lengths(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget) -> atom {
+    case work of {
+        :pqc_start_kk -> first_refusal(peer_key_length(request), room(3136, request.data));
+        :pqc_start_ik -> first_refusal(peer_key_length(request), room(4720, request.data));
+        :pqc_accept_kk -> first_refusal(peer_key_length(request), room(-16, request.data));
+        :pqc_accept_ik -> room(-16, request.data);
+        :pqc_answer -> room(3152, request.data);
+        :pqc_finish -> room(-16, request.data);
+        :pqc_seal -> room(0, request.data);
+        :pqc_open -> first_refusal(holds_a_tag(request.data), room(-32, request.data));
+        :pqc_forget -> :pqc_done
+    }
+}
+
+fn first_refusal(first: atom, second: atom) -> atom {
+    case first == :pqc_done of {
+        true -> second;
+        false -> first
+    }
+}
+
+// The answer to :pqc_session_check_peer_key: whether these bytes may be used as a peer's encapsulation key.
+fn peer_key_checked(key: string) -> atom {
+    case length_bytes(key) == 1568 of {
+        true -> key_checked(key);
+        false -> :pqc_bad_key_length
+    }
+}
+
+fn key_checked(key: string) -> atom {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_strings@load_ek1568(re, ek, key, 0);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key(re, ek)
+    produces
+        pure answer
+    end
+}
+
+fn peer_key_length(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    case length_bytes(request.key) == 1568 of {
+        true -> :pqc_done;
+        false -> :pqc_bad_key_length
+    }
+}
+
+// Whether `before` bytes, the data and a tag make a message within Noise's limit of 65535 bytes.
+fn room(before: int64, data: string) -> atom {
+    case before + length_bytes(data) + 16 > 65535 of {
+        true -> :pqc_noise_message_too_long;
+        false -> :pqc_done
+    }
+}
+
+fn holds_a_tag(data: string) -> atom {
+    case length_bytes(data) < 16 of {
+        true -> :pqc_data_too_short;
+        false -> :pqc_done
+    }
+}
+
+fn admitted(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_ik | :pqc_answer | :pqc_finish | :pqc_seal | :pqc_open | :pqc_forget, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    refusal: atom <- lengths(request, work);
+    case refusal == :pqc_done of {
+        false -> refuse(request, state, refusal);
+        true -> case work of {
+            :pqc_start_kk -> begun(request, state, started(entry, request, :pqc_noise_pqkk));
+            :pqc_start_ik -> begun(request, state, started(entry, request, :pqc_noise_pqik));
+            :pqc_accept_kk -> begun(request, state, accepted(entry, request.key, request, :pqc_noise_pqkk));
+            :pqc_accept_ik -> begun(request, state, accepted(entry, "", request, :pqc_noise_pqik));
+            :pqc_answer -> continued(request, state, answered(entry, request.data));
+            :pqc_finish -> continued(request, state, finished(entry, request.data));
+            :pqc_seal -> session_continued(request, state, sealed(entry, request.data));
+            :pqc_open -> session_continued(request, state, opened(entry, request.data));
+            :pqc_forget -> replied(request, { next: state.next, keys: without(state.keys, request.key_id) }, request.key_id, { answer: :pqc_done, data: "", key: "", info: "", entry: "" })
+        }
+    }
+}
+
+fn replied(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key_id: int64, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- reply(request, made.answer, key_id, { data: made.data, key: made.key, info: made.info })
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn is_done(answer: atom) -> boolean {
+    answer == :pqc_done or answer == :pqc_done_initiator_unauthenticated
+}
+
+// After the first message of a handshake: keeps the handshake under a new handle, or answers why there is none.
+fn begun(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case is_done(made.answer) of {
+        true -> replied(request, { next: state.next + 1, keys: with_key(state.keys, state.next, made.entry) }, state.next, made);
+        false -> refuse(request, state, made.answer)
+    }
+}
+
+// After the second step of a handshake: when it was done, the handshake's entry is replaced by the session,
+// under the same handle. When it was not, the entry stays as it was, unless the handshake is over.
+fn continued(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case is_done(made.answer) of {
+        true -> replied(request, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, made.entry) }, request.key_id, made);
+        false -> case handshake_is_over(made.answer) of {
+            true -> refuse(request, { next: state.next, keys: without(state.keys, request.key_id) }, made.answer);
+            false -> refuse(request, state, made.answer)
+        }
+    }
+}
+
+// The answers after which pqc_pqnoise has ended and cleared a handshake.
+fn handshake_is_over(answer: atom) -> boolean {
+    answer == :pqc_gcm_tag_mismatch or answer == :pqc_mlkem_bad_encapsulation_key or answer == :pqc_mlkem_bad_decapsulation_key
+}
+
+// After a request on a session: when it was done, the session's entry is replaced by the session with its
+// counter moved on. When it was not, the session stays exactly as it was, whatever the refusal: a transport
+// message that does not open does not end a session.
+fn session_continued(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case is_done(made.answer) of {
+        true -> replied(request, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, made.entry) }, request.key_id, made);
+        false -> refuse(request, state, made.answer)
+    }
+}
+
+// What a responder is told in place of :pqc_done until the initiator is authenticated.
+fn done_for(authenticated: boolean) -> atom {
+    case authenticated of {
+        true -> :pqc_done;
+        false -> :pqc_done_initiator_unauthenticated
+    }
+}
+
+// --- strings in, pqc_pqnoise underneath, strings out ---------------------------------------------------------------
+
+// A new identity: a decapsulation key from the system's random source, then 32 random bytes, the SEEC key.
+fn new_identity() -> string {
+    sequence proc[mem(normal), entropy, transport]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
+        _: atom <- random_bytes(rk, seec, 32);
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_dk3168(rk, dk), pqc_strings@text_of_key32(rk, seec)];
+        identity: string <- join_bytes(parts);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rk, seec)
+    produces
+        pure identity
+    end
+}
+
+// A handshake state begun from an identity: its keys, the peer's long-term key when one is given (1568 bytes;
+// none for the responder of pqIK), the prologue, the pattern and the role.
+fn prepared(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), identity: string, peer: string, prologue: string, pattern: :pqc_noise_pqkk | :pqc_noise_pqik, role: :pqc_noise_initiator | :pqc_noise_responder) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- zeroize(rh, hs);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_strings@load_dk3168(rk, dk, identity, 1);
+        _: atom <- pqc_strings@load_key32(rk, seec, identity, 3169);
+        _: atom <- pqc_pqnoise@set_identity(rh, hs, rk, dk, seec);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rk, seec);
+        _: atom <- peer_set(rh, hs, peer);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(prologue);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, prologue, 0);
+        _: atom <- pqc_pqnoise@begin(rh, hs, pattern, role, rm, msg_n, msg)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn peer_set(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), peer: string) -> atom {
+    case length_bytes(peer) == 1568 of {
+        true -> peer_loaded(rh, hs, peer);
+        false -> :pqc_done
+    }
+}
+
+fn peer_loaded(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), peer: string) -> atom {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_strings@load_ek1568(re, ek, peer, 0);
+        _: atom <- pqc_pqnoise@set_peer(rh, hs, re, ek)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn initiator() -> :pqc_noise_initiator | :pqc_noise_responder {
+    :pqc_noise_initiator
+}
+
+fn responder() -> :pqc_noise_initiator | :pqc_noise_responder {
+    :pqc_noise_responder
+}
+
+// The initiator's first step: message 1, and the handshake as it is after writing it.
+fn started(identity: string, request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- prepared(rh, hs, identity, request.key, request.info, pattern, initiator());
+        at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- at + length_bytes(request.data) + 16;
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- zeroize(rw, wire);
+        _: atom <- pqc_strings@place_wire(rw, wire_n, wire, request.data, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_1(rh, hs, rw, wire_n, wire);
+        message: string <- pqc_strings@text_of_wire(rw, wire_n, wire);
+        entry: string <- tagged(2, pqc_strings@text_of_hs(rh, hs));
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: answer, data: message, key: "", info: "", entry: entry }
+    end
+}
+
+// The responder's first step: the payload of message 1, the initiator's long-term key when the message
+// carried it, and the handshake as it is after reading. Nothing here is authenticated yet.
+fn accepted(identity: string, peer: string, request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- prepared(rh, hs, identity, peer, request.info, pattern, responder());
+        at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- length_bytes(request.data);
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- pqc_strings@load_wire(rw, wire_n, wire, request.data, 0);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_1(rh, hs, rw, wire_n, wire);
+        payload: string <- payload_of(answer == :pqc_done, rw, wire_n, wire, at);
+        carried: string <- carried_key(answer == :pqc_done and length_bytes(peer) == 0, rh, hs);
+        entry: string <- tagged(2, pqc_strings@text_of_hs(rh, hs));
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: unauthenticated(answer), data: payload, key: carried, info: "", entry: entry }
+    end
+}
+
+fn unauthenticated(answer: atom) -> atom {
+    case answer == :pqc_done of {
+        true -> :pqc_done_initiator_unauthenticated;
+        false -> answer
+    }
+}
+
+// The payload of a handshake message that was read: the bytes from `at` to the last tag.
+fn payload_of(wanted: boolean, rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> string {
+    case wanted of {
+        true -> pqc_strings@text_of_wire_part(rw, wire_n, wire, at, (wire_n - at) - 16);
+        false -> ""
+    }
+}
+
+fn carried_key(wanted: boolean, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+    case wanted of {
+        true -> peer_key(rh, hs);
+        false -> ""
+    }
+}
+
+fn peer_key(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+    sequence proc[mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        _: atom <- pqc_pqnoise@peer_static(rh, hs, re, ek);
+        text: string <- pqc_strings@text_of_ek1568(re, ek)
+    produces
+        pure text
+    end
+}
+
+// The session a finished handshake splits into, as an entry, and the handshake hash. When the handshake is not
+// finished there is no session: split refuses, and the entry made here is not kept.
+fn session_from(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> { entry: string, hash: string } {
+    sequence proc[mem(normal)]
+        LZ: lifetime <- fresh_lifetime();
+        rz: region(LZ, normal) <- alloc_region(normal);
+        cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
+        _: atom <- zeroize(rz, cs);
+        _: :pqc_done | :pqc_noise_out_of_turn <- pqc_pqnoise@split(rh, hs, rz, cs);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
+        _: atom <- pqc_pqnoise@handshake_hash(rz, cs, ro, out);
+        entry: string <- tagged(3, pqc_strings@text_of_cs(rz, cs));
+        hash: string <- pqc_strings@text_of_out64(ro, out);
+        _: atom <- zeroize(rz, cs)
+    produces
+        pure { entry: entry, hash: hash }
+    end
+}
+
+// The responder's second step: message 2, and the session.
+fn answered(handshake: string, payload: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- pqc_strings@load_hs(rh, hs, handshake, 1);
+        at: int64 <- pqc_pqnoise@payload_at_2();
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- at + length_bytes(payload) + 16;
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- zeroize(rw, wire);
+        _: atom <- pqc_strings@place_wire(rw, wire_n, wire, payload, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_2(rh, hs, rw, wire_n, wire);
+        message: string <- pqc_strings@text_of_wire(rw, wire_n, wire);
+        session: { entry: string, hash: string } <- session_from(rh, hs);
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: unauthenticated(answer), data: message, key: "", info: session.hash, entry: session.entry }
+    end
+}
+
+// The initiator's second step: the payload of message 2, and the session. The responder is authenticated.
+fn finished(handshake: string, message: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LH: lifetime <- fresh_lifetime();
+        rh: region(LH, normal) <- alloc_region(normal);
+        hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
+        _: atom <- pqc_strings@load_hs(rh, hs, handshake, 1);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- length_bytes(message);
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- pqc_strings@load_wire(rw, wire_n, wire, message, 0);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_2(rh, hs, rw, wire_n, wire);
+        payload: string <- payload_of(answer == :pqc_done, rw, wire_n, wire, pqc_pqnoise@payload_at_2());
+        session: { entry: string, hash: string } <- session_from(rh, hs);
+        _: atom <- zeroize(rh, hs);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: answer, data: payload, key: "", info: session.hash, entry: session.entry }
+    end
+}
+
+// Seals a transport message with the session's sending key and counter. The answer has the session as it must
+// be kept now, with the counter one higher.
+fn sealed(session: string, plaintext: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal), transport]
+        LZ: lifetime <- fresh_lifetime();
+        rz: region(LZ, normal) <- alloc_region(normal);
+        cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
+        _: atom <- pqc_strings@load_cs(rz, cs, session, 1);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(plaintext);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, plaintext, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        answer: :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@seal(rz, cs, rm, msg_n, msg, rt, tag);
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_msg(rm, msg_n, msg), pqc_strings@text_of_tag16(rt, tag)];
+        message: string <- join_bytes(parts);
+        entry: string <- tagged(3, pqc_strings@text_of_cs(rz, cs));
+        authenticated: boolean <- pqc_pqnoise@peer_authenticated(rz, cs);
+        _: atom <- zeroize(rz, cs);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure { answer: session_answer(answer, authenticated), data: message_if(answer == :pqc_done, message), key: "", info: "", entry: entry }
+    end
+}
+
+// :pqc_done for a session whose peer is authenticated, :pqc_done_initiator_unauthenticated for one whose peer
+// is not, and a refusal as it is.
+fn session_answer(answer: atom, authenticated: boolean) -> atom {
+    case answer == :pqc_done of {
+        true -> done_for(authenticated);
+        false -> answer
+    }
+}
+
+fn message_if(wanted: boolean, message: string) -> string {
+    case wanted of {
+        true -> message;
+        false -> ""
+    }
+}
+
+// Opens a transport message with the session's receiving key and counter: the plaintext, or the refusal and
+// no data. The answer has the session as it must be kept now.
+fn opened(session: string, message: string) -> { answer: atom, data: string, key: string, info: string, entry: string } {
+    sequence proc[mem(normal)]
+        LZ: lifetime <- fresh_lifetime();
+        rz: region(LZ, normal) <- alloc_region(normal);
+        cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
+        _: atom <- pqc_strings@load_cs(rz, cs, session, 1);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(message) - 16;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_strings@load_tag16(rt, tag, message, msg_n);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@open(rz, cs, rm, msg_n, msg, rt, tag);
+        plaintext: string <- plaintext_if(answer == :pqc_done, rm, msg_n, msg);
+        entry: string <- tagged(3, pqc_strings@text_of_cs(rz, cs));
+        _: atom <- zeroize(rz, cs);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure { answer: session_answer(answer, true), data: plaintext, key: "", info: "", entry: entry }
+    end
+}
+
+fn plaintext_if(wanted: boolean, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+    case wanted of {
+        true -> pqc_strings@text_of_msg(rm, msg_n, msg);
+        false -> ""
+    }
+}

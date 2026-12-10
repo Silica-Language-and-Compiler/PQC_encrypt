@@ -6,9 +6,9 @@
 #                   package for one program, with only the actors it asks for (docs/packaging.md)
 #   make test       build every test under tests/, run it, and compare its output with expected.py;
 #                   a test also fails when its program exits with a status other than 0
-#                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat: the buffer functions, called directly (the separate modules,
+#                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat, pqnoise_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
-#                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat: the actors, by message, built against the hosted package
+#                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat, session_actor_kat: the actors, by message, built against the hosted package
 #                   - acvp_aes, acvp_hash, acvp_mlkem, acvp_mldsa, acvp_lms: NIST's published test vectors (make acvp runs only these)
 #                   - hosted_private_check: a direct call into the hosted package must be refused
 #                   - package_check: packages built for the Nucleo compile with its cross compiler
@@ -21,13 +21,13 @@ SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/sil
 # NIST's published test vectors (tests/acvp/vectors, fetched by tools/fetch_acvp.py), run by generated programs.
 ACVP_TESTS := acvp_aes acvp_hash acvp_mlkem acvp_mldsa acvp_lms
 
-TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat actor_kat key_actor_kat kem_actor_kat signer_actor_kat $(ACVP_TESTS)
+TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat pqnoise_kat actor_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat $(ACVP_TESTS)
 
 .PHONY: test generate package clean hosted_private_check package_check acvp acvp_runners $(TESTS)
 
 test: $(TESTS) hosted_private_check package_check
 
-actor_kat key_actor_kat kem_actor_kat signer_actor_kat hosted_private_check: package
+actor_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat hosted_private_check: package
 
 # The ACVP programs are written from the vectors before they are built; they are not kept in the repository.
 $(ACVP_TESTS): acvp_runners
@@ -42,6 +42,7 @@ generate:
 	python3 tools/gen_sha512.py
 	python3 tools/gen_keccak.py
 	python3 tools/gen_aes256_gcm.py
+	python3 tools/gen_pqnoise.py
 	python3 tools/gen_strings.py
 	python3 tools/gen_mlkem1024.py
 	python3 tools/gen_mldsa87.py
