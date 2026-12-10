@@ -33,6 +33,7 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Not investigated |
 | 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
+| 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -67,6 +68,7 @@ As of 2026-12-09.
 | 20 | — | — | — | — | — | — | — | — | — | — |
 | 21 | — | — | — | — | — | — | — | — | — | — |
 | 22 | — | — | — | — | — | — | — | — | — | — |
+| 23 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -327,6 +329,16 @@ So splitting work into more, smaller functions makes a module larger. For ML-KEM
 **Asked for:** Flash mapping in the board runtime itself, so that an image built with `BOARD_FLASH_FILES` runs: the cache and flash set up and the two flash parts mapped at start, before any flash code is called, without ESP-IDF. With it, every test of this extension could run on the ESP32-S3.
 
 ---
+
+### 23. Key-grade `random_bytes` on the ESP32-S3
+
+**Status:** Not started (asked 2026-12-10, after an audit of this extension's inputs).
+
+**Why:** Every key this extension makes comes from `random_bytes`: ML-KEM and ML-DSA key pairs, the random value of each ML-KEM encapsulation, and the random bytes of each hedged ML-DSA signature. Silica's specification (§9.1.1) says that on the ESP32-S3 `random_bytes` reads the RNG data register, that the register is a true random generator only while the RF subsystem (Wi-Fi or Bluetooth) or the SAR ADC entropy source is enabled, that the runtime enables neither, and that a failure of the source cannot be detected there. So a key made on an ESP32-S3 today may come from pseudo-random values, and nothing tells the program. The specification records this as an accepted limitation. It is listed here because it is the one target on which this extension cannot make a key that may be trusted. macOS (`getentropy`), Linux (`getrandom`) and the STM32L476 (the RNG peripheral, with its error flags and continuous test) do not have the problem.
+
+**Asked for:** On the ESP32-S3, `random_bytes` gives bytes from the hardware entropy source without the program doing anything: the runtime enables the SAR ADC entropy source (or the RF subsystem) before the first read and reads at a rate the source supports. If neither can be enabled, `random_bytes` ends the actor with `:entropy_unavailable`, as on the other targets, and never returns pseudo-random bytes. Nothing in the language changes.
+
+**Until then:** this extension must not be used to make keys on an ESP32-S3. `docs/boards.md` says so.
 
 ## Defects found while testing
 
