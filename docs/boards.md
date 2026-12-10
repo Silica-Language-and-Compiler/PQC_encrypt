@@ -9,13 +9,16 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | | NUCLEO-L476RG | ESP32-S3 | Linux, macOS |
 |---|---|---|---|
 | AES-256-GCM encryption and decryption | Tested 2026-12-09 (from flash) | Tested 2026-12-09 (from RAM) | Tested |
-| Hashes, HMAC, HKDF, ML-KEM-1024, ML-DSA-87 | Too large so far | Not yet run (needs code in flash) | Tested on macOS; Linux needs a current compiler |
+| ML-KEM-1024 | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS |
+| Hashes, HMAC, HKDF, ML-DSA-87 | Not yet run | Not yet run (needs code in flash) | Tested on macOS; Linux needs a current compiler |
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
 | Checking signed firmware (LMS) | Planned | Planned | Planned |
 
 Sections marked **(planned)** below describe how things will work once they are built.
+
+ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.7 s to encapsulate and 2.8 s to decapsulate, so a handshake costs a Nucleo 6 to 9 seconds of work. On a Mac each takes under 1 ms. Sessions with a Nucleo should therefore last a long time. Details are in [partner-protocol.md](partner-protocol.md#speed-on-the-nucleo).
 
 ## How boards communicate
 
@@ -27,6 +30,12 @@ Each device that uses the extension is a **partner**: a Nucleo, an ESP32-S3, a L
 - **A bridge carries messages between links.** The Nucleo has only a UART. To reach a device on Wi-Fi or Bluetooth, it connects by UART to a device that has those links, such as an ESP32-S3 or a Linux machine. That device forwards the Nucleo's encrypted messages without being able to read them. The Nucleo remains a full partner.
 
 So a Nucleo on a UART, an ESP32-S3 on Wi-Fi and a Linux machine on Ethernet can all talk to each other end to end. Each uses the same protocol code. Only the parts below it differ.
+
+### Clusters of boards (possible, not recommended)
+
+Several boards could act together as one device, a **cluster**, to do what none can do alone. For example, a Nucleo that does the handshakes and sessions could be wired to a second Nucleo that signs with ML-DSA-87, and a third that holds the controller's registry. Peers, including Linux and macOS machines, would see one partner with one identity.
+
+This is a possible design, not a recommended one, and nothing for it is built. Each private key would stay on one board, and every message between the boards would have to be encrypted and authenticated. Even so, a cluster has more to attack than one board: exposed wires between boards, a debug port and firmware image on every member, and a signer that signs whatever the front board asks. Read the design and its full list of security issues in [partner-protocol.md](partner-protocol.md#clusters-a-possible-design-not-a-recommendation) before considering one.
 
 ## How differences between boards are handled
 
@@ -48,7 +57,7 @@ A build lays the layers over each other in that order. If a board pack has a mod
 
 A pack or variant also has a manifest, `pack.json` **(planned)**. It says which links the board has, which roles it can take (partner, controller, bridge), whether it can sign its own data, and where it keeps its keys. See [partner-protocol.md](partner-protocol.md#the-pack-manifest).
 
-Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds one module: a version of `pqc_aes256_gcm` that is small enough for the Nucleo.
+Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds two modules: versions of `pqc_aes256_gcm` and `pqc_mlkem1024` that are small enough for the Nucleo.
 
 ## Tasks
 
@@ -61,7 +70,7 @@ tools/board_test.sh ESP32-S3_raw aes_gcm_kat /dev/cu.usbserial-120
 BOARD_EXEC=flash tools/board_test.sh STM32-L476RG_raw aes_gcm_kat
 ```
 
-The tool lays the board's pack over `lib/` and compiles the test with that board's cross compiler on this computer. Then it loads the program onto the board, runs it, and compares what it prints with the test's `expected.py`. It prints `PASS` or `FAIL` with the difference.
+The tool lays the board's pack over `lib/` and compiles the test with that board's cross compiler on this computer. Then it loads the program onto the board, runs it, and compares what it prints with the test's `expected.py`. It prints `PASS` or `FAIL` with the difference. Lines that start with `time:` are measurements: the tool shows them and leaves them out of the comparison. `tests/mlkem_timing` prints such lines.
 
 - The cross compilers come from `../silica/binaries/silica-compiler-<target>`. Set `SILICA_BOARD_COMPILER` to use another.
 - On the ESP32-S3 the program is loaded into RAM, and nothing is written to flash.
@@ -115,7 +124,10 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 
 ## Things to keep in mind
 
-- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt today. Being a full partner requires smaller versions of ML-KEM, Keccak and SHA-512 in its pack. It will never sign its own data, because ML-DSA-87 does not fit.
+- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, and run ML-KEM-1024, today. Being a full partner requires the rest of the partner modules to fit beside them, which needs smaller versions of Keccak and SHA-512 in its pack. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
+- **Lock the debug port before deploying.** The Nucleo's on-board ST-LINK can read all of flash and RAM, keys included. Set the STM32's readout protection on a deployed board (level 2 is permanent). On the ESP32-S3, turn on flash encryption and turn JTAG off in eFuse.
+- **Keys are in plain flash on the Nucleo.** It has no secure element and no tamper detection, so a stolen board can give up its keys. Revoke a lost device from its controller at once.
+- **A Nucleo is easy to keep busy.** Each handshake costs it seconds. It must refuse handshakes from devices not in its trust list before any ML-KEM work, and limit how often it accepts them.
 - **A nonce must never repeat under one key.** The partner protocol takes care of this. A program that calls `pqc_aes256_gcm` directly must make sure itself that no nonce is used twice with the same key.
 - **Randomness.** Keys are made with Silica's `random_bytes`. On the ESP32-S3 it is truly random only while the radio or the ADC entropy source is on.
 - **Firmware is signed elsewhere.** LMS signing must never reuse a one-time key, so it is done by the build system or a hardware security module, never by a board. Boards only check signatures.

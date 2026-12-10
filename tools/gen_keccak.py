@@ -222,10 +222,10 @@ HEADER = LICENSE + """// pqc_keccak: SHA3-256, SHA3-512, SHAKE128 and SHAKE256, 
 //   26      byte position within the rate, while absorbing and while squeezing
 //   27..31  unused
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 export update_1568/6, update_2592/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;

@@ -62,9 +62,9 @@
 //   0 .. 31 rho    32 .. 63 the seed of the noise (sigma or r)    64 .. 127 the output of G
 //   128 .. 159 the message    160 .. 191 a hash    192 .. 255 the input of G
 //
-// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
-// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
-// constant stack.
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack.
 
 use pqc_keccak;
 

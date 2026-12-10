@@ -106,8 +106,9 @@ def main():
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
 //
-// Loops. Every loop here is a function whose last act is to call itself, with a leaf function doing each
-// step, so the compiler turns the self call into a jump and the loop runs in constant stack. A byte list is
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
+// constant stack. A byte list is
 // built from the last byte to the first, because a list grows at its front.
 
 export {exports};

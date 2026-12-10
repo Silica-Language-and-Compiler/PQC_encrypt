@@ -31,8 +31,9 @@
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
 //
-// Loops. Every loop here is a function whose last act is to call itself, with a leaf function doing each
-// step, so the compiler turns the self call into a jump and the loop runs in constant stack. A byte list is
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
+// constant stack. A byte list is
 // built from the last byte to the first, because a list grows at its front.
 
 export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2;
