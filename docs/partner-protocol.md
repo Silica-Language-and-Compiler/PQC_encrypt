@@ -7,7 +7,7 @@ Status: design, 2026-12-09. Nothing here is implemented yet.
 Every device that uses this extension, whether a NUCLEO-L476RG, an ESP32-S3, a Linux machine or a BEES node, can communicate with any other device using the CNSA 2.0 algorithms. Each one is:
 
 - **A full partner.** It holds its own long-term keys, runs its own key exchange with a peer, and encrypts end to end. Session keys exist only on the two devices of a session. No device in between can read the traffic.
-- **A subservient partner.** All trust comes from one **controller**. A device talks only to the peers its controller has approved, obeys commands only from its controller, and runs only firmware signed by the firmware authority. It never vouches for another device.
+- **A subservient partner.** All trust comes from one **controller**. A device talks only to the peers its controller has approved, obeys commands only from its controller. It never vouches for another device.
 
 A **gateway** that terminates the encryption on a board's behalf is not part of this design. A board behind such a gateway is only a dependent: the gateway sees its plaintext, and peers can trust only the gateway. A device that forwards frames between two links, such as an ESP32-S3 carrying a Nucleo's UART traffic onto Wi-Fi, is a **bridge**. It forwards ciphertext it cannot read.
 
@@ -64,7 +64,7 @@ Each device generates its own long-term ML-KEM-1024 key pair with `random_bytes`
 
 Enrollment happens once, in a trusted setting: on the bench, over a cable, before deployment.
 
-1. The controller and the device exchange public keys over the cable. The device stores the controller's ML-KEM public key, and the firmware authority's LMS public key, in its key store. These are its **pins**.
+1. The controller and the device exchange public keys over the cable. The device stores the controller's ML-KEM public key in its key store. This is its **pin**.
 2. The controller records the device in its registry: identity, public keys, manifest, and what the device may do.
 3. From then on the device accepts commands only from a session with the pinned controller key.
 
@@ -168,16 +168,21 @@ The controller sends its commands over its own authenticated session with each d
 | `rekey` | Ends a named session, or all of them, and starts new handshakes |
 | `revoke` | Removes a peer and ends any session with it at once |
 | `new_controller` | Replaces the controller pin with a new controller's key. This is how the role moves to another device |
-| `firmware` | Announces an update. The device then checks its LMS signature against the firmware authority pin |
 | `wipe` | Erases the device's keys and pins. The device must then be enrolled again |
 
 The controller also sends trust lists to both sides of any pair it approves, so each knows the other's public key before their first handshake.
 
-## Firmware
+## Firmware (not part of this design)
 
-Firmware images are signed with LMS (NIST SP 800-208), as CNSA 2.0 requires for software and firmware. A device checks the signature against its firmware authority pin before using an image.
+Decision (2026-12-10): signing firmware is outside this project's scope. We do not produce hardware, so we issue no firmware, hold no firmware-signing key and operate no firmware authority. The partner protocol has no firmware command and a device stores no firmware pin.
 
-LMS signing is stateful: a one-time key must never be used twice. So the **firmware authority** is the build system or a hardware security module, never a board, and it is separate from the controller. Boards only verify. Verification is `lib/sig/pqc_lms.silica`: every SHA-256/256 and SHA-256/192 parameter set (SHA-256/192 is the one CNSA 2.0 recommends), one to eight HSS levels. It passes its known-answer test on macOS, Linux AArch64 and the Nucleo. The SHAKE256 sets are not supported yet. On the Nucleo a verification takes very roughly a minute (39 minutes for the 88 checks of `lms_kat`, most of which run a full verification), which is acceptable for a firmware update but means it must not run on every start.
+What the extension offers is verification, for a hardware maker who signs their own firmware and wants their devices to check it. That is `lib/sig/pqc_lms.silica`: HSS/LMS verification (NIST SP 800-208) for every SHA-256/256 and SHA-256/192 parameter set (SHA-256/192 is the one CNSA 2.0 recommends), one to eight HSS levels. The SHAKE256 sets are not supported. It passes its known-answer test on macOS, Linux AArch64 and the Nucleo, and NIST's ACVP vectors for LMS verification on macOS.
+
+A hardware maker who uses it should know:
+
+- **Signing is theirs to arrange.** LMS signing is stateful: a one-time key must never be used twice. SP 800-208 requires key generation and signing inside a hardware cryptographic module that cannot export the private key. Nothing in this repository signs with LMS, except the reference signer of the tests, which must never hold a real key.
+- **Verification is slow on a Nucleo.** It takes very roughly a minute (39 minutes for the 88 checks of `lms_kat`, most of which run a full verification). That is acceptable for an update but it must not run on every start.
+- **It is large on a Nucleo.** See "Will it fit?".
 
 ## Signing a device's own data
 
@@ -194,10 +199,10 @@ Cortex-M4 code size of each module, measured on 2026-12-09 with `silica-999960-S
 | `pqc_sha512` (SHA-384, Nucleo pack) | Transcript hash, HKDF | 70 KB (shared module: 120 KB) |
 | `pqc_keccak` (Nucleo pack) | ML-KEM | 100 KB (shared module: 105 KB) |
 | `pqc_mlkem1024` (Nucleo pack) | Handshake, identity | 288 KB (shared module: 389 KB) |
-| `pqc_sha256` + `pqc_lms` | Firmware | 97 KB + 175 KB |
+| `pqc_sha256` + `pqc_lms` | Checking a hardware maker's firmware (optional, not part of this design) | 97 KB + 175 KB |
 | `pqc_mldsa87` | Signing own data (optional) | 478 KB |
 
-- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 677 KB without firmware checking, and about 949 KB with SHA-256 and LMS verification, before the protocol, the links and the runtime. With firmware checking that does not leave enough room: `pqc_lms` (175 KB) and `pqc_sha256` (97 KB) need smaller pack versions. All of them pass their known-answer tests on the board. HMAC and HKDF have no pack versions: they were made smaller in `lib/` for every target, using the `zeroize`, `copy_buf`, `fill_buf`, `xor_buf` and `con_time_buf_eq` builtins (HMAC 75 KB to 63 KB, HKDF 58 KB to 56 KB). ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
+- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 677 KB, before the protocol, the links and the runtime. A hardware maker who adds LMS verification of firmware adds `pqc_lms` (175 KB) and `pqc_sha256` (97 KB), about 949 KB in all, which does not leave enough room unless those two get smaller pack versions. All of them pass their known-answer tests on the board. HMAC and HKDF have no pack versions: they were made smaller in `lib/` for every target, using the `zeroize`, `copy_buf`, `fill_buf`, `xor_buf` and `con_time_buf_eq` builtins (HMAC 75 KB to 63 KB, HKDF 58 KB to 56 KB). ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
 
 Why the code is large on this board: for Cortex-M4 the compiler keeps AArch64-style 64-bit virtual registers in memory and saves them around every function, so even a one-line function costs about 870 bytes, and it emits the body of a tail-recursive function twice. Splitting work into more, smaller functions makes a module larger, not smaller. See item 20 of [needed-silica-changes.md](needed-silica-changes.md).
 - **ESP32-S3** (several MB of external flash, 512 KB SRAM): everything fits, ML-DSA included, once program code runs from flash (`BOARD_FLASH_FILES`).
@@ -273,7 +278,6 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 - **Constant time is checked only where the compiler checks it.** `con_time_fn` bodies are checked for branches. Everything else relies on review: on branches being only on public values.
 - **The controller is the highest-value target.** Whoever holds the controller's keys can enroll a rogue device, change trust lists, revoke devices, move the controller role and wipe devices. A lost or stolen controller means every device it controls must be enrolled again.
 - **Offline devices miss revocations.** A device that is offline when a peer is revoked keeps trusting that peer until it next hears from its controller.
-- **Firmware authority keys.** LMS signing is stateful. Reusing a one-time key breaks it, so the firmware authority must keep its state reliably, for example in a hardware security module.
 
 ### Clusters
 
@@ -286,7 +290,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 - **(clusters) Resets and replaced members.** A member that restarts, or is replaced, must not accept old internal messages. Internal sessions must restart with new keys, as external ones do. A replaced member must be enrolled into the cluster again.
 - **(clusters) Wipe and revocation must reach every member.** A member that misses a wipe keeps its keys. The cluster must confirm the wipe on every member before reporting it done.
 - **(clusters) Traffic analysis.** Even encrypted, internal traffic shows when the cluster signs, handshakes or changes its trust list. Power and electromagnetic emissions from several boards add to what an attacker can measure.
-- **(clusters) Firmware for every member.** Each member runs its own image, and each must be checked by LMS. One member left on old, vulnerable firmware weakens the whole cluster.
+- **(clusters) Firmware for every member.** Each member runs its own image. One member left on old, vulnerable firmware weakens the whole cluster. Keeping firmware current is the hardware maker's task and outside this design (see "Firmware").
 - **(clusters) Failures.** If the signer fails, the cluster cannot sign. If the controller board fails, enrollment and trust-list changes stop. The cluster must report a failed member to its controller rather than carry on silently.
 - **(clusters) One identity hides which board acted.** Peers and logs see the cluster, not the member. A cluster should keep its own record of which member did what.
 
@@ -297,7 +301,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
 5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.
-6. ~~Write LMS verification.~~ Done: `pqc_lms`, tested on macOS, Linux AArch64 and the Nucleo. Still to do: smaller Nucleo-pack versions of `pqc_lms` and `pqc_sha256`, the SHAKE256 parameter sets, and the firmware command.
+6. ~~Write LMS verification.~~ Done: `pqc_lms`, tested on macOS, Linux AArch64 and the Nucleo. It is offered to hardware makers and nothing else in this plan uses it: there is no firmware command (see "Firmware").
 7. Add ML-DSA signing to the ESP32-S3 pack.
 8. Have `tools/package.py` read `pack.json`, and lay variants over packs.
 

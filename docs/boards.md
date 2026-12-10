@@ -18,7 +18,7 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
-| Checking signed firmware (LMS) | Verification tested 2026-12-10 (from flash; too large beside the partner modules until smaller) | Does not fit in RAM; needs code in flash | Verification tested on macOS and Linux AArch64 |
+| Checking a hardware maker's signed firmware (LMS; offered, not part of the partner plan) | Verification tested 2026-12-10 (from flash; too large beside the partner modules until smaller) | Does not fit in RAM; needs code in flash | Verification tested on macOS and Linux AArch64 |
 
 Sections marked **(planned)** below describe how things will work once they are built.
 
@@ -31,7 +31,7 @@ ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.7 s to encapsulate a
 Each device that uses the extension is a **partner**: a Nucleo, an ESP32-S3, a Linux machine or a BEES node.
 
 - **Partners talk to each other directly.** Two partners agree on fresh keys with ML-KEM-1024 and then encrypt with AES-256-GCM. Only those two devices ever have the keys. A device in between cannot read the messages, even one that carries them.
-- **Partners are subservient to one controller.** A partner talks only to the devices its controller has approved. It takes commands only from its controller. It installs only firmware signed by the firmware authority.
+- **Partners are subservient to one controller.** A partner talks only to the devices its controller has approved. It takes commands only from its controller.
 - **Any device can be the controller**, including a BEES node, as long as its board pack says it can hold the role. The controller is in charge of trust: it is not in the path of the messages.
 - **A bridge carries messages between links.** The Nucleo has only a UART. To reach a device on Wi-Fi or Bluetooth, it connects by UART to a device that has those links, such as an ESP32-S3 or a Linux machine. That device forwards the Nucleo's encrypted messages without being able to read them. The Nucleo remains a full partner.
 
@@ -124,17 +124,17 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 ### Set up a group of devices **(planned)**
 
 1. **Choose a controller.** Any device whose pack lists the `controller` role can be one, including a BEES node.
-2. **Enroll each device**, once, over a cable, before it is deployed. The device makes its own keys. It stores the controller's public key and the firmware authority's public key. The controller records the device and what it may do.
+2. **Enroll each device**, once, over a cable, before it is deployed. The device makes its own keys. It stores the controller's public key. The controller records the device and what it may do.
 3. **Approve who talks to whom.** The controller sends each device the list of peers it may talk to.
 4. **Deploy.** Devices then start sessions with their peers on their own. A Nucleo reaches devices beyond its UART through a bridge.
-5. **Manage.** From the controller you can add or revoke a device, force new keys, move the controller role to another device, announce firmware, or wipe a device. A wiped device, or every device of a lost controller, must be enrolled again over a cable.
+5. **Manage.** From the controller you can add or revoke a device, force new keys, move the controller role to another device, or wipe a device. A wiped device, or every device of a lost controller, must be enrolled again over a cable.
 
 ## Things to keep in mind
 
-- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, hash, derive keys and run ML-KEM-1024 today. The partner modules together come to about 677 KB, so a partner image fits, with about 320 KB left for the protocol, the links, firmware checking and the runtime. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
+- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, hash, derive keys and run ML-KEM-1024 today. The partner modules together come to about 677 KB, so a partner image fits, with about 320 KB left for the protocol, the links and the runtime. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
 - **Lock the debug port before deploying.** The Nucleo's on-board ST-LINK can read all of flash and RAM, keys included. Set the STM32's readout protection on a deployed board (level 2 is permanent). On the ESP32-S3, turn on flash encryption and turn JTAG off in eFuse.
 - **Keys are in plain flash on the Nucleo.** It has no secure element and no tamper detection, so a stolen board can give up its keys. Revoke a lost device from its controller at once.
 - **A Nucleo is easy to keep busy.** Each handshake costs it seconds. It must refuse handshakes from devices not in its trust list before any ML-KEM work, and limit how often it accepts them.
 - **A nonce must never repeat under one key.** The partner protocol takes care of this. A program that calls `pqc_aes256_gcm` directly must make sure itself that no nonce is used twice with the same key.
 - **Randomness.** Keys are made with Silica's `random_bytes`. On the ESP32-S3 it is truly random only while the radio or the ADC entropy source is on.
-- **Firmware is signed elsewhere.** LMS signing must never reuse a one-time key, so it is done by the build system or a hardware security module, never by a board. Boards only check signatures.
+- **Firmware is the hardware maker's business.** This project does not sign or issue firmware. The extension offers LMS signature verification for a hardware maker who signs their own and wants devices to check it. The signing itself must be done in a hardware security module, never by a board and never by this code.
