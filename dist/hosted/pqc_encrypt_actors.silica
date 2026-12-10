@@ -46,6 +46,13 @@ export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_kem_serve/2, pqc_key_deriver_
 //   pqc_aes256_gcm_open(rc, cx, gx, rm, msg_n, msg, rt, tag16)     checks the tag, and only if it is right decrypts msg in place
 //   pqc_aes256_gcm_wipe(rc, cx, gx)                                clears the working buffers, which hold the expanded key
 //
+// AES-256 alone, one block at a time (FIPS 197), for uses that need the block cipher itself, such as PRP-SEEC in
+// the PQNoise handshake:
+//   pqc_aes256_gcm_block_key(rc, cx, rk, key32)                    expands the key into cx
+//   pqc_aes256_gcm_block_encrypt(rc, cx, rb, block16)              encrypts the 16 bytes of block in place; any number of times
+//   pqc_aes256_gcm_block_wipe(rc, cx)                              clears cx, which holds the expanded key
+// Between block_key and block_wipe, cx holds the key schedule: do not use it for GCM at the same time.
+//
 // open answers :pqc_done, or :pqc_gcm_tag_mismatch, in which case msg is left as it was: nothing of a message
 // that fails the check is decrypted. The tag is compared in constant time.
 //
@@ -54,7 +61,7 @@ export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_kem_serve/2, pqc_key_deriver_
 //
 // cx is a buf(LC, normal, uint8, 288) and gx a buf(LC, normal, uint64, 10), both in one region that the caller
 // allocates. Sizes are matched by name (aad_n, msg_n). Across modules, lifetimes are matched by name too: LC
-// the working buffers, LK the key, LN the nonce, LA the additional data, LM the message, LT the tag.
+// the working buffers, LK the key, LN the nonce, LA the additional data, LM the message, LT the tag, LB a block.
 //
 // Constant time. The S-box, xtime, MixColumns and the GF(2^128) multiplication are con_time_fn functions:
 // the compiler checks that they hold no branch. Every other branch in this module is on a position or a
@@ -872,6 +879,41 @@ fn pqc_aes256_gcm_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), 
     sequence proc[mem(normal)]
         _: atom <- zeroize(rc, cx);
         _: atom <- zeroize(rc, gx)
+    produces
+        pure :pqc_done
+    end
+}
+
+// --- AES-256 alone, one block at a time -----------------------------------------------------------------------
+
+// Expands the 32-byte key into cx[0 .. 239] for block_encrypt.
+fn pqc_aes256_gcm_block_key(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {
+    sequence
+        _: atom <- pqc_aes256_gcm_load_key(rc, cx, rk, key);
+        _: atom <- pqc_aes256_gcm_expand_key(rc, cx, 8)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Encrypts the 16 bytes of block in place under the key block_key expanded, then clears the copy of the block in cx.
+fn pqc_aes256_gcm_block_encrypt(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_be64(cx, 256, read_buf_be64(block, 0));
+        _: atom <- write_buf_be64(cx, 264, read_buf_be64(block, 8));
+        _: atom <- pqc_aes256_gcm_encrypt_at(rc, cx, 256);
+        _: atom <- write_buf_be64(block, 0, read_buf_be64(cx, 256));
+        _: atom <- write_buf_be64(block, 8, read_buf_be64(cx, 264));
+        _: atom <- pqc_aes256_gcm_zero_cx(rc, cx, 256, 16)
+    produces
+        pure :pqc_done
+    end
+}
+
+// Clears cx, which holds the expanded key.
+fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- zeroize(rc, cx)
     produces
         pure :pqc_done
     end
@@ -6007,8 +6049,18 @@ fn pqc_key_deriver_expanded(request: { op: atom, id: int64, reply_to: atom, answ
         false -> pqc_key_deriver_refuse(request, state, :pqc_bad_key_length);
         true -> case length < 0 of {
             true -> pqc_key_deriver_refuse(request, state, :pqc_length_out_of_range);
-            false -> pqc_key_deriver_expanded_to(request, state, pqc_key_deriver_expand(hash, prk, request.info, length))
+            false -> pqc_key_deriver_within_limit(request, state, hash, prk, length)
         }
+    }
+}
+
+// RFC 5869 allows at most 255 blocks of output. A longer request is refused here, before anything is allocated
+// for it: the length comes from the request, so allocating first would let any sender make this actor allocate
+// as much as it asked for (on a board, more than it has).
+fn pqc_key_deriver_within_limit(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length > 255 * pqc_key_deriver_digest_bytes(hash) of {
+        true -> pqc_key_deriver_refuse(request, state, :pqc_hkdf_output_too_long);
+        false -> pqc_key_deriver_expanded_to(request, state, pqc_key_deriver_expand(hash, prk, request.info, length))
     }
 }
 

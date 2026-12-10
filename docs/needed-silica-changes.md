@@ -28,9 +28,11 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 10 | Buffer views | Should have | Planned, next now that items 11 and 18 are merged |
 | 11 | Bulk copy and fill | Should have | Done — merged (PR #116), as `copy_buf` and `fill_buf` |
 | 12 | Bounds-check hoisting | Should have | Planned (not started) |
-| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Planned (not started) |
+| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Partly tested 2026-12-10: ML-DSA runs; `:pqc_kem` and `:pqc_signer` run out of actor memory |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
 | 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Not investigated |
+| 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
+| 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -63,6 +65,8 @@ As of 2026-12-09.
 | 18 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 19 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 20 | — | — | — | — | — | — | — | — | — | — |
+| 21 | — | — | — | — | — | — | — | — | — | — |
+| 22 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -241,7 +245,9 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 ### 13. Actor memory budget for ML-DSA-87 on the Nucleo
 
-**Status:** Not tested on the board.
+**Status:** Partly tested on the board (2026-12-10, below).
+
+**Measured (2026-12-10, `silica-999960-STM32_L476RG_raw`, programs run from flash).** ML-DSA-87 key generation, signing and verification run on the Nucleo: `mldsa_kat` passes, in the test's own actor (449 s). ML-KEM-1024, AES-256-GCM, HMAC and HKDF also run in the extension's actors there: `key_actor_kat` passes (`:pqc_key_deriver`, `:pqc_cipher`). But `:pqc_kem` and `:pqc_signer`, started by the extension's supervisors, end with `(:explicit, :out_of_memory)` at their first request, while the exit diagnostic shows about 77 to 80 KB of the SRAM1 heap free and 11.5 KB of the SRAM2 chunk arena free. The same ML-KEM and ML-DSA work runs in a test's actor (`mlkem_kat`, `mldsa_kat`). Those actors take their requests as message strings and turn keys and signatures into buffers and back (`pqc_strings`), so they hold more than the test's actor does, but not more than the free heap. What limits them was not found: whether an actor's chunk chain can grow to the size an ML-KEM or ML-DSA request needs, and whether the free heap is in pieces too small for the chunks it asks for.
 
 **Why:** The first estimate was that ML-DSA-87 signing needs a working set of about 40 to 60 KB, even when the matrix A is generated one row at a time. `lib/sig/pqc_mldsa87.silica` now holds a figure from its code, not from a run: an operation allocates one working buffer of 4,880 32-bit words (19.5 KB) and 1,536 bytes of scratch, about 21 KB, plus what SHA-3 needs, because the matrix A is never held and the private key's polynomials are unpacked each time they are used. That is more than the Nucleo has free, and the file says signing there needs a version that also streams w. The earlier 40 to 60 KB is an estimate made before the code existed; the 21 KB is the sum of the buffer sizes in the code. Peak stack and region use on the board have not been measured. The secret key alone is 4,896 bytes, and the signature 4,627 bytes.
 
@@ -310,6 +316,18 @@ So splitting work into more, smaller functions makes a module larger. For ML-KEM
 
 ---
 
+### 21. Run program code from flash on the ESP32-S3
+
+**Status:** Not supported by the board runtime (found 2026-12-10).
+
+**Why:** An ESP32-S3 program runs from RAM: `build_image.sh` loads the whole image into the chip's 512 KB of SRAM. Most of this extension's tests do not fit beside the runtime and the heap (`hash_kat` is 333 KB of code and fails with `:memory_fault` because only about 58 KB of heap is left), so on the ESP32-S3 only the AES tests run. The Nucleo runs its programs from flash, which this extension's tests use (`BOARD_EXEC=flash`).
+
+`build_image.sh` already accepts `BOARD_FLASH_FILES`, and `tools/flash_layout.py` links the named files' code and constants at the addresses the flash is mapped to, and builds a flash image that `run_on_board.py --flash` writes. But nothing maps the flash before the program runs: an image built that way ends in `:memory_fault` at the first call into flash code (tried 2026-12-10 with `aes_gcm_kat` and `aes_block_kat`, first with the extension's modules and the runner in flash, then the modules alone). Only the experimental R1 spike maps the flash, with `spike_flash.c`, which calls ESP-IDF's bootloader libraries and needs an ESP-IDF build.
+
+**Asked for:** Flash mapping in the board runtime itself, so that an image built with `BOARD_FLASH_FILES` runs: the cache and flash set up and the two flash parts mapped at start, before any flash code is called, without ESP-IDF. With it, every test of this extension could run on the ESP32-S3.
+
+---
+
 ## Defects found while testing
 
 ### 15. A function named `m` aborts the program at startup
@@ -354,6 +372,16 @@ With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undef
 **Asked for:** Put `-Wl,-e,main` in the default macOS link flags of `project_makefiles/Makefile`.
 
 **Silica (2026-12-08):** `-Wl,-e,main` is now in the macOS link flags of `project_makefiles/Makefile`.
+
+---
+
+### 22. A Nucleo flash run sometimes restarts part-way
+
+**Status:** Seen twice (2026-12-09); not investigated.
+
+**Why:** With `run_on_board.py --exec flash --yes-wear-flash`, the board twice restarted part-way through a test, right after a seven-minute run of another test: the captured output showed `\x02SILICA:START\x03` a second time, and one run ended with status 5, which no program here returns. Both tests (`mac_kdf_kat`, `mlkem_timing`) passed when run again. The cause looks like the load-and-reset sequence of the flash run, not the program.
+
+**Asked for:** Find why the board starts the program twice, and make the runner report a restart as such rather than as a status.
 
 ---
 

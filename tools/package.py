@@ -285,10 +285,10 @@ def write_package(out, files, groups, chosen, functions, hosted):
 
 def main():
     parser = argparse.ArgumentParser(description="Package the PQC_encrypt extension for one program.")
-    parser.add_argument("--target", choices=["hosted", "nucleo"], default="hosted",
-                        help="hosted: functions private, merged with the actors (macOS, Linux). nucleo: separate modules, functions public.")
+    parser.add_argument("--target", choices=["hosted", "nucleo", "esp32"], default="hosted",
+                        help="hosted: functions private, merged with the actors (macOS, Linux). nucleo: separate modules, functions public, with the Nucleo pack's modules. esp32: separate modules, functions public, the shared modules.")
     parser.add_argument("--actors", default="all", help="comma-separated short names, 'all' or 'none' (default: all)")
-    parser.add_argument("--functions", default="", help="nucleo only: function modules the program calls directly")
+    parser.add_argument("--functions", default="", help="board targets only: function modules the program calls directly")
     parser.add_argument("--out", help="output directory (default: dist/<target>)")
     parser.add_argument("--list", action="store_true", help="list the actors and function modules, then stop")
     args = parser.parse_args()
@@ -304,7 +304,7 @@ def main():
         for short, a in actors.items():
             needs = f" [brings {', '.join(a['needs'])}]" if a["needs"] else ""
             print(f"  {short:14} {a['id']:18} {a['group']:11} {a['does']}{needs}")
-        print("Function modules (--functions, nucleo only):")
+        print("Function modules (--functions, board targets only):")
         for name in function_modules:
             needs = [d for d in closure(files, [name]) if d != name]
             print(f"  {name:18} {'needs ' + ', '.join(needs) if needs else 'needs nothing else'}")
@@ -324,7 +324,7 @@ def main():
     out = Path(args.out) if args.out else ROOT / "dist" / args.target
     hosted = args.target == "hosted"
     if hosted and functions:
-        fail("--functions is for the nucleo target: on hosted targets the functions are private")
+        fail("--functions is for the board targets: on hosted targets the functions are private")
     if hosted and not chosen:
         fail("a hosted package needs at least one actor")
     if not chosen and not functions:

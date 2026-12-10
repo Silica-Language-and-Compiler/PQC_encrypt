@@ -8,16 +8,21 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 
 | | NUCLEO-L476RG | ESP32-S3 | Linux, macOS |
 |---|---|---|---|
-| AES-256-GCM encryption and decryption | Tested 2026-12-09 (from flash) | Tested 2026-12-09 (from RAM) | Tested |
-| ML-KEM-1024 | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS and Linux AArch64 |
-| Hashes, HMAC, HKDF | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS and Linux AArch64 |
-| ML-DSA-87 | Not yet run | Not yet run (needs code in flash) | Tested on macOS and Linux AArch64 |
+| AES-256-GCM encryption and decryption | Tested 2026-12-10 (from flash) | Tested 2026-12-10 (from RAM, both boards) | Tested on macOS and Linux AArch64 |
+| AES-256 one block at a time | Tested 2026-12-10 (from flash) | Tested 2026-12-10 (from RAM, both boards) | Tested on macOS and Linux AArch64 |
+| ML-KEM-1024 | Tested 2026-12-10 (from flash, Nucleo pack) | Does not fit in RAM; needs code in flash | Tested on macOS and Linux AArch64 |
+| SHA-384/512, SHA-256, SHA-3 and SHAKE | Tested 2026-12-10 (from flash, Nucleo pack) | Too large for RAM (`:memory_fault`); needs code in flash | Tested on macOS and Linux AArch64 |
+| HMAC, HKDF | Tested 2026-12-10 (from flash) | Tested 2026-12-10 (from RAM, both boards) | Tested on macOS and Linux AArch64 |
+| ML-DSA-87 | Tested 2026-12-10 (from flash; signing and verification) | Does not fit in RAM; needs code in flash | Tested on macOS and Linux AArch64 |
+| The actors | `:pqc_key_deriver` and `:pqc_cipher` tested 2026-12-10 (from flash). `:pqc_kem` and `:pqc_signer` run out of actor memory at their first request; `:pqc_hasher`'s test sends a one-megabyte message, more than the board has | Do not fit in RAM; need code in flash | Tested on macOS and Linux AArch64 |
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
-| Checking signed firmware (LMS) | Verification tested 2026-12-10 (from flash; too large beside the partner modules until smaller) | Not yet run | Verification tested on macOS and Linux AArch64 |
+| Checking signed firmware (LMS) | Verification tested 2026-12-10 (from flash; too large beside the partner modules until smaller) | Does not fit in RAM; needs code in flash | Verification tested on macOS and Linux AArch64 |
 
 Sections marked **(planned)** below describe how things will work once they are built.
+
+The ESP32-S3 runs programs from RAM only: Silica's board runtime cannot yet run program code from flash (`docs/needed-silica-changes.md`, item 21). Every test that does not fit in its RAM waits for that.
 
 ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.7 s to encapsulate and 2.8 s to decapsulate, so a handshake (PQNoise's pqKK pattern) costs a Nucleo 6 to 9 seconds of work. On a Mac each takes under 1 ms. Sessions with a Nucleo should therefore last a long time. Details are in [partner-protocol.md](partner-protocol.md#speed-on-the-nucleo).
 

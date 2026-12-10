@@ -159,6 +159,7 @@ def main():
         shared.absorb_fns("aad", "the additional data"),
         shared.absorb_fns("msg", "the encrypted message"),
         shared.MODE,
+        shared.BLOCK,
     ]
     out = PACK / "lib" / "cipher" / "pqc_aes256_gcm.silica"
     out.parent.mkdir(parents=True, exist_ok=True)
