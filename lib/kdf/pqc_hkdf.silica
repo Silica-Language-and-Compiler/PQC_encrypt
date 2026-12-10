@@ -32,6 +32,10 @@
 // in LK, the info in LM and writes to LO. A caller that passes one PRK buffer to both calls does so through
 // wrappers in its own module, where lifetimes are matched by position.
 //
+// Secrets do not outlive their use: the scratch buffer (which holds the PRK and the previous block), the copy of
+// the PRK each block uses as its HMAC key, the block message and each block T(i) are cleared with zeroize before
+// they go out of scope.
+//
 // Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
 // is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
 // far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
@@ -228,7 +232,10 @@ fn t512_into_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n
         rt: region(LO, normal) <- alloc_region(normal);
         t: buf(LO, normal, uint8, 64) <- alloc_buf(rt, 64);
         _: atom <- pqc_hmac@hmac_sha512(rk, key_n, key, rm, msg_n, msg, rt, t);
-        _: atom <- t64_to_s(rt, t, rs, s_n, s, 0)
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(rm, msg);
+        _: atom <- t64_to_s(rt, t, rs, s_n, s, 0);
+        _: atom <- zeroize(rt, t)
     produces
         pure :pqc_done
     end
@@ -261,7 +268,10 @@ fn t384_into_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n
         rt: region(LO, normal) <- alloc_region(normal);
         t: buf(LO, normal, uint8, 48) <- alloc_buf(rt, 48);
         _: atom <- pqc_hmac@hmac_sha384(rk, key_n, key, rm, msg_n, msg, rt, t);
-        _: atom <- t48_to_s(rt, t, rs, s_n, s, 0)
+        _: atom <- zeroize(rk, key);
+        _: atom <- zeroize(rm, msg);
+        _: atom <- t48_to_s(rt, t, rs, s_n, s, 0);
+        _: atom <- zeroize(rt, t)
     produces
         pure :pqc_done
     end
@@ -305,13 +315,6 @@ fn all_blocks(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n)
     }
 }
 
-fn zero_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
-    case i >= s_n of {
-        true -> :pqc_done;
-        false -> zero_s(rs, s_n, s, i + put_s(rs, s_n, s, i, 0))
-    }
-}
-
 // --- public functions ---------------------------------------------------------------------------------
 
 // HKDF-Expand with SHA-384: fills all out_n bytes of out from PRK and info. RFC 5869 allows at most
@@ -332,7 +335,7 @@ fn expand384(rk: region(LK, normal), prk: buf(LK, normal, uint8, 48), rm: region
         _: atom <- copy_prk48(rk, prk, rs, s_n, s, 0);
         _: atom <- copy_info(rm, info_n, info, rs, s_n, s, 96, 0);
         _: atom <- all_blocks(rs, s_n, s, :pqc_sha384, 1, ro, out_n, out);
-        _: atom <- zero_s(rs, s_n, s, 0)
+        _: atom <- zeroize(rs, s)
     produces
         pure :pqc_done
     end
@@ -356,7 +359,7 @@ fn expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), rm: region
         _: atom <- copy_prk64(rk, prk, rs, s_n, s, 0);
         _: atom <- copy_info(rm, info_n, info, rs, s_n, s, 128, 0);
         _: atom <- all_blocks(rs, s_n, s, :pqc_sha512, 1, ro, out_n, out);
-        _: atom <- zero_s(rs, s_n, s, 0)
+        _: atom <- zeroize(rs, s)
     produces
         pure :pqc_done
     end

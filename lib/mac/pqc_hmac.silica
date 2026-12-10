@@ -31,7 +31,10 @@
 // region of their own.
 //
 // verify_* compares the computed tag with the given one over every byte, with no early exit, so the time
-// taken does not depend on where they first differ.
+// taken does not depend on where they first differ (con_time_buf_eq for SHA-512).
+//
+// Secrets do not outlive their use: every working buffer that holds the key, a value derived from it (K0, the
+// hashed key, the inner digest), or a padded block is cleared with zeroize before it goes out of scope.
 //
 // Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
 // is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
@@ -65,14 +68,6 @@ fn get_k(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n
         b: uint8 <- read_buf(key, i)
     produces
         pure b
-    end
-}
-
-fn get_128(r: region(L, normal), b: buf(L, normal, uint8, 128), i: int64) -> uint8 {
-    sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i)
-    produces
-        pure v
     end
 }
 
@@ -177,7 +172,10 @@ fn hashed_key(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, 
         d64: buf(LD, normal, uint8, 64) <- alloc_buf(rd, 64);
         d48: buf(LD, normal, uint8, 48) <- alloc_buf(rd, 48);
         _: atom <- hash_key_into(rm, msg_n, msg, hash, rd, d64, d48);
-        _: atom <- copy_digest_to_k0(rd, d64, d48, hash, r0, k0)
+        _: atom <- zeroize(rm, msg);
+        _: atom <- copy_digest_to_k0(rd, d64, d48, hash, r0, k0);
+        _: atom <- zeroize(rd, d64);
+        _: atom <- zeroize(rd, d48)
     produces
         pure :pqc_done
     end
@@ -206,13 +204,6 @@ fn make_k0(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key
 
 // --- the two hash passes ------------------------------------------------------------------------------
 
-fn xor_fill(r0: region(L0, normal), k0: buf(L0, normal, uint8, 128), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), mask: uint8, i: int64) -> atom {
-    case i >= 128 of {
-        true -> :pqc_done;
-        false -> xor_fill(r0, k0, rm, msg_n, msg, mask, i + put_m(rm, msg_n, msg, i, get_128(r0, k0, i) bxor mask))
-    }
-}
-
 // Absorbs K0 xor mask (ipad 0x36 or opad 0x5c) into the hash computation in cx.
 fn absorb_padded_key(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), r0: region(L0, normal), k0: buf(L0, normal, uint8, 128), mask: uint8) -> atom {
     sequence proc[mem(normal)]
@@ -220,27 +211,15 @@ fn absorb_padded_key(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), r0
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 128;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- xor_fill(r0, k0, rm, msg_n, msg, mask, 0);
+        pad: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- fill_buf(pad, mask);
+        _: atom <- copy_buf(msg, k0);
+        _: atom <- xor_buf(msg, pad);
         _: atom <- pqc_sha512@update(rc, cx, rm, msg_n, msg, 0, 128);
-        _: atom <- zeroize_m(rm, msg_n, msg, 0)
+        _: atom <- zeroize(rm, msg)
     produces
         pure :pqc_done
     end
-}
-
-// Clears a message-sized buffer. (Silica's zeroize builtin is not in the published compiler yet.)
-fn zeroize_m(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
-    case i >= msg_n of {
-        true -> :pqc_done;
-        false -> zeroize_m(rm, msg_n, msg, i + put_m(rm, msg_n, msg, i, 0))
-    }
-}
-
-fn zeroize_128(r0: region(L0, normal), k0: buf(L0, normal, uint8, 128), i: int64) -> atom {
-    case i >= 128 of {
-        true -> :pqc_done;
-        false -> zeroize_128(r0, k0, i + put_128(r0, k0, i, 0))
-    }
 }
 
 // Finishes the hash in cx and puts the digest in d (a msg_n-sized buffer of 64 bytes).
@@ -251,7 +230,9 @@ fn finish_into(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), hash: :p
         t64: buf(LT, normal, uint8, 64) <- alloc_buf(rt, 64);
         t48: buf(LT, normal, uint8, 48) <- alloc_buf(rt, 48);
         _: atom <- final_hash(rc, cx, hash, rt, t64, t48);
-        _: atom <- copy_digest_out(rt, t64, t48, hash, rd, msg_n, d)
+        _: atom <- copy_digest_out(rt, t64, t48, hash, rd, msg_n, d);
+        _: atom <- zeroize(rt, t64);
+        _: atom <- zeroize(rt, t48)
     produces
         pure :pqc_done
     end
@@ -311,6 +292,7 @@ fn inner_then_outer(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), r0:
         _: atom <- init_hash(rc, cx, hash);
         _: atom <- absorb_padded_key(rc, cx, r0, k0, 92);
         _: atom <- pqc_sha512@update(rc, cx, rd, msg_n, inner, 0, digest_bytes(hash));
+        _: atom <- zeroize(rd, inner);
         _: atom <- finish_tag(rc, cx, hash, rt, tag)
     produces
         pure :pqc_done
@@ -324,7 +306,8 @@ fn finish_tag(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), hash: :pq
         msg_n: int64 <- 64;
         d: buf(LD, normal, uint8, msg_n) <- alloc_buf(rd, msg_n);
         _: atom <- finish_into(rc, cx, hash, rd, msg_n, d);
-        _: atom <- copy_m_to_64(rd, msg_n, d, rt, tag, 0)
+        _: atom <- copy_m_to_64(rd, msg_n, d, rt, tag, 0);
+        _: atom <- zeroize(rd, d)
     produces
         pure :pqc_done
     end
@@ -344,13 +327,6 @@ fn copy_64_to_48(rt: region(LT, normal), t: buf(LT, normal, uint8, 64), ro: regi
     }
 }
 
-fn copy_64_to_64(rt: region(LT, normal), t: buf(LT, normal, uint8, 64), ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> atom {
-    case i >= 64 of {
-        true -> :pqc_done;
-        false -> copy_64_to_64(rt, t, ro, out, i + put_64(ro, out, i, get_64(rt, t, i)))
-    }
-}
-
 // --- public functions ---------------------------------------------------------------------------------
 
 // HMAC-SHA-512 of all of msg under all of key. The 64-byte tag goes to out.
@@ -362,11 +338,11 @@ fn hmac_sha512(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8,
         L0: lifetime <- fresh_lifetime();
         r0: region(L0, normal) <- alloc_region(normal);
         k0: buf(L0, normal, uint8, 128) <- alloc_buf(r0, 128);
-        _: atom <- zeroize_128(r0, k0, 0);
+        _: atom <- zeroize(r0, k0);
         _: atom <- make_k0(rk, key_n, key, :pqc_sha512, r0, k0);
         _: atom <- mac_with_k0(r0, k0, rm, msg_n, msg, :pqc_sha512, rt, t);
-        _: atom <- zeroize_128(r0, k0, 0);
-        _: atom <- copy_64_to_64(rt, t, ro, out, 0)
+        _: atom <- zeroize(r0, k0);
+        _: atom <- copy_buf(out, t)
     produces
         pure :pqc_done
     end
@@ -381,25 +357,18 @@ fn hmac_sha384(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8,
         L0: lifetime <- fresh_lifetime();
         r0: region(L0, normal) <- alloc_region(normal);
         k0: buf(L0, normal, uint8, 128) <- alloc_buf(r0, 128);
-        _: atom <- zeroize_128(r0, k0, 0);
+        _: atom <- zeroize(r0, k0);
         _: atom <- make_k0(rk, key_n, key, :pqc_sha384, r0, k0);
         _: atom <- mac_with_k0(r0, k0, rm, msg_n, msg, :pqc_sha384, rt, t);
-        _: atom <- zeroize_128(r0, k0, 0);
+        _: atom <- zeroize(r0, k0);
         _: atom <- copy_64_to_48(rt, t, ro, out, 0)
     produces
         pure :pqc_done
     end
 }
 
-// ORs together the XOR of every byte pair, so the result is 0 only when all n bytes are equal. It always
-// reads all n bytes.
-fn diff_64(ra: region(LA, normal), a: buf(LA, normal, uint8, 64), rb: region(LB, normal), b: buf(LB, normal, uint8, 64), i: int64, n: int64, acc: uint8) -> uint8 {
-    case i >= n of {
-        true -> acc;
-        false -> diff_64(ra, a, rb, b, i + 1, n, acc bor (get_64(ra, a, i) bxor get_64(rb, b, i)))
-    }
-}
-
+// ORs together the XOR of the first 48 byte pairs, so the result is 0 only when all of them are equal. It always
+// reads all 48 bytes.
 fn diff_48(ra: region(LA, normal), a: buf(LA, normal, uint8, 64), rb: region(LB, normal), b: buf(LB, normal, uint8, 48), i: int64, acc: uint8) -> uint8 {
     case i >= 48 of {
         true -> acc;
@@ -416,13 +385,16 @@ fn verify_sha512(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint
         L0: lifetime <- fresh_lifetime();
         r0: region(L0, normal) <- alloc_region(normal);
         k0: buf(L0, normal, uint8, 128) <- alloc_buf(r0, 128);
-        _: atom <- zeroize_128(r0, k0, 0);
+        _: atom <- zeroize(r0, k0);
         _: atom <- make_k0(rk, key_n, key, :pqc_sha512, r0, k0);
         _: atom <- mac_with_k0(r0, k0, rm, msg_n, msg, :pqc_sha512, rt, t);
-        _: atom <- zeroize_128(r0, k0, 0);
-        d: uint8 <- diff_64(rt, t, ro, tag, 0, 64, 0)
+        _: atom <- zeroize(r0, k0);
+        given: buf(LT, normal, uint8, 64) <- alloc_buf(rt, 64);
+        _: atom <- copy_buf(given, tag);
+        same: uint64 <- con_time_buf_eq(rt, t, given);
+        _: atom <- zeroize(rt, t)
     produces
-        pure d == 0
+        pure same != 0
     end
 }
 
@@ -435,11 +407,12 @@ fn verify_sha384(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint
         L0: lifetime <- fresh_lifetime();
         r0: region(L0, normal) <- alloc_region(normal);
         k0: buf(L0, normal, uint8, 128) <- alloc_buf(r0, 128);
-        _: atom <- zeroize_128(r0, k0, 0);
+        _: atom <- zeroize(r0, k0);
         _: atom <- make_k0(rk, key_n, key, :pqc_sha384, r0, k0);
         _: atom <- mac_with_k0(r0, k0, rm, msg_n, msg, :pqc_sha384, rt, t);
-        _: atom <- zeroize_128(r0, k0, 0);
-        d: uint8 <- diff_48(rt, t, ro, tag, 0, 0)
+        _: atom <- zeroize(r0, k0);
+        d: uint8 <- diff_48(rt, t, ro, tag, 0, 0);
+        _: atom <- zeroize(rt, t)
     produces
         pure d == 0
     end
