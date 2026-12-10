@@ -66,8 +66,17 @@ def fail(message):
     sys.exit(f"package.py: {message}")
 
 
-def find_modules():
-    return {p.stem: p for p in LIB.rglob("*.silica")}
+# The board pack whose modules replace the shared ones of the same name in a package for that target
+# (docs/boards.md). A hosted package uses lib/ alone.
+PACKS = {"nucleo": ROOT / "boards" / "STM32-L476RG_raw" / "lib"}
+
+
+def find_modules(target="hosted"):
+    files = {p.stem: p for p in LIB.rglob("*.silica")}
+    pack = PACKS.get(target)
+    if pack and pack.is_dir():
+        files.update({p.stem: p for p in pack.rglob("*.silica")})
+    return files
 
 
 def find_actors(files):
@@ -284,7 +293,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="list the actors and function modules, then stop")
     args = parser.parse_args()
 
-    files = find_modules()
+    files = find_modules(args.target)
     actors = find_actors(files)
     groups = find_groups()
     actor_modules = {a["module"] for a in actors.values()}
@@ -327,6 +336,9 @@ def main():
     print(f"  actors: {', '.join(a['id'] for a in chosen) if chosen else 'none'}")
     print(f"  groups: {', '.join(name for name, _, _ in used_groups) if used_groups else 'none'}")
     print(f"  modules, dependencies first: {', '.join(modules)}")
+    from_pack = [m for m in modules if not files[m].is_relative_to(LIB)]
+    if from_pack:
+        print(f"  from the board pack: {', '.join(from_pack)}")
 
 
 if __name__ == "__main__":
