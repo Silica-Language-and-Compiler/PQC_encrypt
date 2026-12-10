@@ -25,7 +25,7 @@
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
 //           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
 //           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
-//   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
+//   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)  key32 (LK)  nonce12 (LN)
 //           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
@@ -33,10 +33,16 @@
 //
 // Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
 // with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
-// constant stack. A byte list is
-// built from the last byte to the first, because a list grows at its front.
+// constant stack. A list is built from its last item to its first, because a list grows at its front.
+//
+// Memory. bytes_of takes a list with one cell for each byte, and a cell is 24 bytes on the Nucleo, so a list
+// for a whole 4896-byte key would take 117 KB, more than the board has. text_of_X therefore makes the string
+// 64 bytes at a time and joins the pieces with join_bytes. Each piece is bound to a name before it is used,
+// because that is when Silica releases the function that made it, and its byte list with it: a call in return
+// position would keep the list. The most held at once is one piece's list, the pieces and the final string:
+// about three times the bytes, where it was 24 times.
 
-export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2;
+export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2;
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -338,20 +344,62 @@ fn set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64,
     end
 }
 
-// The out_n bytes of b as a string.
+// The index of the first byte of the last piece of n bytes.
+fn last_piece(n: int64) -> int64 {
+    case n <= 0 of {
+        true -> 0;
+        false -> ((n - 1) / 64) * 64
+    }
+}
+
+// The index of the last byte of the piece that starts at `start`, in n bytes.
+fn piece_end(start: int64, n: int64) -> int64 {
+    case start + 64 > n of {
+        true -> n - 1;
+        false -> start + 63
+    }
+}
+
+// The out_n bytes of b as a string, made 64 bytes at a time.
 fn text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out(r, out_n, b, out_n - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_out(r, out_n, b, last_piece(out_n), none))
     produces
         pure text
     end
 }
 
-fn gather_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_out(r, out_n, b, i - 1, before_out(r, out_n, b, i, after))
+        false -> pieces_out(r, out_n, b, start - 64, with_piece_out(r, out_n, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_out(r, out_n, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_out(r, out_n, b, piece_end(start, out_n), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_out(r, out_n, b, i - 1, start, before_out(r, out_n, b, i, after))
     }
 }
 
@@ -364,20 +412,46 @@ fn before_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out
     end
 }
 
-// The msg_n bytes of b as a string.
+// The msg_n bytes of b as a string, made 64 bytes at a time.
 fn text_of_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_msg(r, msg_n, b, msg_n - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_msg(r, msg_n, b, last_piece(msg_n), none))
     produces
         pure text
     end
 }
 
-fn gather_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_msg(r, msg_n, b, i - 1, before_msg(r, msg_n, b, i, after))
+        false -> pieces_msg(r, msg_n, b, start - 64, with_piece_msg(r, msg_n, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_msg(r, msg_n, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_msg(r, msg_n, b, piece_end(start, msg_n), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_msg(r, msg_n, b, i - 1, start, before_msg(r, msg_n, b, i, after))
     }
 }
 
@@ -390,20 +464,46 @@ fn before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg
     end
 }
 
-// The 32 bytes of b as a string.
+// The 32 bytes of b as a string, made 64 bytes at a time.
 fn text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out32(r, b, 32 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_out32(r, b, last_piece(32), none))
     produces
         pure text
     end
 }
 
-fn gather_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_out32(r, b, i - 1, before_out32(r, b, i, after))
+        false -> pieces_out32(r, b, start - 64, with_piece_out32(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_out32(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_out32(r, b, piece_end(start, 32), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_out32(r, b, i - 1, start, before_out32(r, b, i, after))
     }
 }
 
@@ -416,20 +516,46 @@ fn before_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, 
     end
 }
 
-// The 48 bytes of b as a string.
+// The 48 bytes of b as a string, made 64 bytes at a time.
 fn text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out48(r, b, 48 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_out48(r, b, last_piece(48), none))
     produces
         pure text
     end
 }
 
-fn gather_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_out48(r, b, i - 1, before_out48(r, b, i, after))
+        false -> pieces_out48(r, b, start - 64, with_piece_out48(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_out48(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_out48(r, b, piece_end(start, 48), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_out48(r, b, i - 1, start, before_out48(r, b, i, after))
     }
 }
 
@@ -442,20 +568,46 @@ fn before_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, 
     end
 }
 
-// The 64 bytes of b as a string.
+// The 64 bytes of b as a string, made 64 bytes at a time.
 fn text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out64(r, b, 64 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_out64(r, b, last_piece(64), none))
     produces
         pure text
     end
 }
 
-fn gather_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_out64(r, b, i - 1, before_out64(r, b, i, after))
+        false -> pieces_out64(r, b, start - 64, with_piece_out64(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_out64(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_out64(r, b, piece_end(start, 64), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_out64(r, b, i - 1, start, before_out64(r, b, i, after))
     }
 }
 
@@ -468,20 +620,46 @@ fn before_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, 
     end
 }
 
-// The 16 bytes of b as a string.
+// The 16 bytes of b as a string, made 64 bytes at a time.
 fn text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_tag16(r, b, 16 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_tag16(r, b, last_piece(16), none))
     produces
         pure text
     end
 }
 
-fn gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_tag16(r, b, i - 1, before_tag16(r, b, i, after))
+        false -> pieces_tag16(r, b, start - 64, with_piece_tag16(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_tag16(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_tag16(r, b, piece_end(start, 16), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_tag16(r, b, i - 1, start, before_tag16(r, b, i, after))
     }
 }
 
@@ -494,20 +672,150 @@ fn before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, 
     end
 }
 
-// The 1568 bytes of b as a string.
-fn text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+// The 32 bytes of b as a string, made 64 bytes at a time.
+fn text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_ek1568(r, b, 1568 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_key32(r, b, last_piece(32), none))
     produces
         pure text
     end
 }
 
-fn gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_ek1568(r, b, i - 1, before_ek1568(r, b, i, after))
+        false -> pieces_key32(r, b, start - 64, with_piece_key32(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_key32(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_key32(r, b, piece_end(start, 32), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_key32(r, b, i - 1, start, before_key32(r, b, i, after))
+    }
+}
+
+fn before_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 12 bytes of b as a string, made 64 bytes at a time.
+fn text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_nonce12(r, b, last_piece(12), none))
+    produces
+        pure text
+    end
+}
+
+fn pieces_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pieces_nonce12(r, b, start - 64, with_piece_nonce12(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_nonce12(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_nonce12(r, b, piece_end(start, 12), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_nonce12(r, b, i - 1, start, before_nonce12(r, b, i, after))
+    }
+}
+
+fn before_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 1568 bytes of b as a string, made 64 bytes at a time.
+fn text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_ek1568(r, b, last_piece(1568), none))
+    produces
+        pure text
+    end
+}
+
+fn pieces_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pieces_ek1568(r, b, start - 64, with_piece_ek1568(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_ek1568(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_ek1568(r, b, piece_end(start, 1568), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_ek1568(r, b, i - 1, start, before_ek1568(r, b, i, after))
     }
 }
 
@@ -520,20 +828,46 @@ fn before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int6
     end
 }
 
-// The 1568 bytes of b as a string.
+// The 1568 bytes of b as a string, made 64 bytes at a time.
 fn text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_ct1568(r, b, 1568 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_ct1568(r, b, last_piece(1568), none))
     produces
         pure text
     end
 }
 
-fn gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_ct1568(r, b, i - 1, before_ct1568(r, b, i, after))
+        false -> pieces_ct1568(r, b, start - 64, with_piece_ct1568(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_ct1568(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_ct1568(r, b, piece_end(start, 1568), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_ct1568(r, b, i - 1, start, before_ct1568(r, b, i, after))
     }
 }
 
@@ -546,20 +880,46 @@ fn before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int6
     end
 }
 
-// The 3168 bytes of b as a string.
+// The 3168 bytes of b as a string, made 64 bytes at a time.
 fn text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_dk3168(r, b, 3168 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_dk3168(r, b, last_piece(3168), none))
     produces
         pure text
     end
 }
 
-fn gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_dk3168(r, b, i - 1, before_dk3168(r, b, i, after))
+        false -> pieces_dk3168(r, b, start - 64, with_piece_dk3168(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_dk3168(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_dk3168(r, b, piece_end(start, 3168), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_dk3168(r, b, i - 1, start, before_dk3168(r, b, i, after))
     }
 }
 
@@ -572,20 +932,46 @@ fn before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int6
     end
 }
 
-// The 32 bytes of b as a string.
+// The 32 bytes of b as a string, made 64 bytes at a time.
 fn text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_ss32(r, b, 32 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_ss32(r, b, last_piece(32), none))
     produces
         pure text
     end
 }
 
-fn gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_ss32(r, b, i - 1, before_ss32(r, b, i, after))
+        false -> pieces_ss32(r, b, start - 64, with_piece_ss32(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_ss32(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_ss32(r, b, piece_end(start, 32), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_ss32(r, b, i - 1, start, before_ss32(r, b, i, after))
     }
 }
 
@@ -598,20 +984,46 @@ fn before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, a
     end
 }
 
-// The 2592 bytes of b as a string.
+// The 2592 bytes of b as a string, made 64 bytes at a time.
 fn text_of_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_pk2592(r, b, 2592 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_pk2592(r, b, last_piece(2592), none))
     produces
         pure text
     end
 }
 
-fn gather_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_pk2592(r, b, i - 1, before_pk2592(r, b, i, after))
+        false -> pieces_pk2592(r, b, start - 64, with_piece_pk2592(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_pk2592(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_pk2592(r, b, piece_end(start, 2592), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_pk2592(r, b, i - 1, start, before_pk2592(r, b, i, after))
     }
 }
 
@@ -624,20 +1036,46 @@ fn before_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int6
     end
 }
 
-// The 4896 bytes of b as a string.
+// The 4896 bytes of b as a string, made 64 bytes at a time.
 fn text_of_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_sk4896(r, b, 4896 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_sk4896(r, b, last_piece(4896), none))
     produces
         pure text
     end
 }
 
-fn gather_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_sk4896(r, b, i - 1, before_sk4896(r, b, i, after))
+        false -> pieces_sk4896(r, b, start - 64, with_piece_sk4896(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_sk4896(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_sk4896(r, b, piece_end(start, 4896), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_sk4896(r, b, i - 1, start, before_sk4896(r, b, i, after))
     }
 }
 
@@ -650,20 +1088,46 @@ fn before_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int6
     end
 }
 
-// The 4627 bytes of b as a string.
+// The 4627 bytes of b as a string, made 64 bytes at a time.
 fn text_of_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_sig4627(r, b, 4627 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_sig4627(r, b, last_piece(4627), none))
     produces
         pure text
     end
 }
 
-fn gather_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pieces_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> gather_sig4627(r, b, i - 1, before_sig4627(r, b, i, after))
+        false -> pieces_sig4627(r, b, start - 64, with_piece_sig4627(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- piece_sig4627(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_sig4627(r, b, piece_end(start, 4627), start, none))
+    produces
+        pure text
+    end
+}
+
+fn gather_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> gather_sig4627(r, b, i - 1, start, before_sig4627(r, b, i, after))
     }
 }
 

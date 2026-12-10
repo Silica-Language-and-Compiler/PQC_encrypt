@@ -22,6 +22,7 @@ LOADERS = [
 READERS = [
     ("out", "LO", "out_n"), ("msg", "LM", "msg_n"),
     ("out32", "LO", 32), ("out48", "LO", 48), ("out64", "LO", 64), ("tag16", "LT", 16),
+    ("key32", "LK", 32), ("nonce12", "LN", 12),
     ("ek1568", "LE", 1568), ("ct1568", "LX", 1568), ("dk3168", "LK", 3168), ("ss32", "LS", 32),
     ("pk2592", "LP", 2592), ("sk4896", "LK", 4896), ("sig4627", "LG", 4627),
 ]
@@ -57,22 +58,69 @@ fn set_{name}({p}, i: int64, text: string, at: int64) -> int64 {{
 """
 
 
+PIECE = 64
+PIECES = "List[string, mem(normal)]"
+
+SHARED = f"""// The index of the first byte of the last piece of n bytes.
+fn last_piece(n: int64) -> int64 {{
+    case n <= 0 of {{
+        true -> 0;
+        false -> ((n - 1) / {PIECE}) * {PIECE}
+    }}
+}}
+
+// The index of the last byte of the piece that starts at `start`, in n bytes.
+fn piece_end(start: int64, n: int64) -> int64 {{
+    case start + {PIECE} > n of {{
+        true -> n - 1;
+        false -> start + {PIECE - 1}
+    }}
+}}
+"""
+
+
 def reader(name, lifetime, size):
     p, a, n = params(lifetime, size)
-    return f"""// The {n} bytes of b as a string.
+    return f"""// The {n} bytes of b as a string, made {PIECE} bytes at a time.
 fn text_of_{name}({p}) -> string {{
     sequence proc[mem(normal), transport]
-        none: {LIST} <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_{name}({a}, {n} - 1, none))
+        none: {PIECES} <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pieces_{name}({a}, last_piece({n}), none))
     produces
         pure text
     end
 }}
 
-fn gather_{name}({p}, i: int64, after: {LIST}) -> {LIST} {{
-    case i < 0 of {{
+fn pieces_{name}({p}, start: int64, after: {PIECES}) -> {PIECES} {{
+    case start < 0 of {{
         true -> after;
-        false -> gather_{name}({a}, i - 1, before_{name}({a}, i, after))
+        false -> pieces_{name}({a}, start - {PIECE}, with_piece_{name}({a}, start, after))
+    }}
+}}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn with_piece_{name}({p}, start: int64, after: {PIECES}) -> {PIECES} {{
+    sequence proc[mem(normal)]
+        piece: string <- piece_{name}({a}, start);
+        longer: {PIECES} <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}}
+
+fn piece_{name}({p}, start: int64) -> string {{
+    sequence proc[mem(normal), transport]
+        none: {LIST} <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(gather_{name}({a}, piece_end(start, {n}), start, none))
+    produces
+        pure text
+    end
+}}
+
+fn gather_{name}({p}, i: int64, start: int64, after: {LIST}) -> {LIST} {{
+    case i < start of {{
+        true -> after;
+        false -> gather_{name}({a}, i - 1, start, before_{name}({a}, i, after))
     }}
 }}
 
@@ -100,7 +148,7 @@ def main():
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
 //           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
 //           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
-//   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
+//   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)  key32 (LK)  nonce12 (LN)
 //           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
@@ -108,13 +156,19 @@ def main():
 //
 // Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
 // with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
-// constant stack. A byte list is
-// built from the last byte to the first, because a list grows at its front.
+// constant stack. A list is built from its last item to its first, because a list grows at its front.
+//
+// Memory. bytes_of takes a list with one cell for each byte, and a cell is 24 bytes on the Nucleo, so a list
+// for a whole 4896-byte key would take 117 KB, more than the board has. text_of_X therefore makes the string
+// {PIECE} bytes at a time and joins the pieces with join_bytes. Each piece is bound to a name before it is used,
+// because that is when Silica releases the function that made it, and its byte list with it: a call in return
+// position would keep the list. The most held at once is one piece's list, the pieces and the final string:
+// about three times the bytes, where it was 24 times.
 
 export {exports};
 
 """
-    parts = [header] + [loader(*x) for x in LOADERS] + [reader(*x) for x in READERS]
+    parts = [header] + [loader(*x) for x in LOADERS] + [SHARED] + [reader(*x) for x in READERS]
     out = Path(__file__).resolve().parent.parent / "lib" / "actors" / "pqc_strings.silica"
     out.write_text("\n".join(p.rstrip("\n") + "\n" for p in parts))
     print("wrote", out)
