@@ -9,9 +9,9 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | | NUCLEO-L476RG | ESP32-S3 | Linux, macOS |
 |---|---|---|---|
 | AES-256-GCM encryption and decryption | Tested 2026-12-09 (from flash) | Tested 2026-12-09 (from RAM) | Tested |
-| ML-KEM-1024 | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS |
-| Hashes, HMAC, HKDF | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS; Linux needs a current compiler |
-| ML-DSA-87 | Not yet run | Not yet run (needs code in flash) | Tested on macOS |
+| ML-KEM-1024 | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS and Linux AArch64 |
+| Hashes, HMAC, HKDF | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS and Linux AArch64 |
+| ML-DSA-87 | Not yet run | Not yet run (needs code in flash) | Tested on macOS and Linux AArch64 |
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
@@ -19,7 +19,7 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 
 Sections marked **(planned)** below describe how things will work once they are built.
 
-ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.7 s to encapsulate and 2.8 s to decapsulate, so a handshake costs a Nucleo 6 to 9 seconds of work. On a Mac each takes under 1 ms. Sessions with a Nucleo should therefore last a long time. Details are in [partner-protocol.md](partner-protocol.md#speed-on-the-nucleo).
+ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.7 s to encapsulate and 2.8 s to decapsulate, so a handshake (PQNoise's pqKK pattern) costs a Nucleo 6 to 9 seconds of work. On a Mac each takes under 1 ms. Sessions with a Nucleo should therefore last a long time. Details are in [partner-protocol.md](partner-protocol.md#speed-on-the-nucleo).
 
 ## How boards communicate
 

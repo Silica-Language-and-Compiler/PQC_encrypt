@@ -72,34 +72,87 @@ A lost controller cannot be recovered over the air. Its devices must be enrolled
 
 ## The handshake
 
-Two enrolled devices already know each other's long-term public keys from their trust lists. The handshake authenticates both sides with ML-KEM alone, with no signatures. It also gives forward secrecy through a one-off (ephemeral) ML-KEM key pair.
+**Decision (2026-12-09): adopt PQNoise's pqKK pattern exactly**, from *Post Quantum Noise* (Angel, Dowling, Hülsing, Schwabe and Weber, ACM CCS 2022). A homemade handshake is the most likely place for a serious flaw, so this design uses a published, analysed one, message for message, with no changes.
 
-For initiator I and responder R, with long-term keys `sI` and `sR`:
+PQNoise is the Noise Protocol Framework with each Diffie-Hellman exchange replaced by a KEM. The paper proves its patterns secure in the fACCE model. Its pqKK pattern is for two parties that already know each other's long-term public keys, which is what enrollment and the controller's trust lists give every pair of devices.
+
+### The protocol
+
+The protocol name, which both sides hash in first and must agree on, is
 
 ```
-msg1  I -> R   I's identity, ephemeral public key eI, ct1 = Encaps(sR)           I knows ss1
-msg2  R -> I   ct2 = Encaps(eI), ct3 = Encaps(sI), confirmation tag of R        R knows ss1, ss2, ss3
-msg3  I -> R   confirmation tag of I                                            I knows ss2, ss3
+Noise_pqKK_MLKEM1024_AESGCM_SHA512
 ```
 
-- Only R can decapsulate `ct1`, so R's correct confirmation proves R's identity. Only I can decapsulate `ct3`, so I's confirmation proves I's.
-- `ss2` needs eI's private key, which I erases after the handshake. If both long-term keys are stolen later, past sessions still cannot be decrypted.
-- Session keys are derived with HKDF-SHA-384. The input is `ss1 || ss2 || ss3`, and the salt is the SHA-384 hash of the transcript (every byte of msg1 and msg2). The output is one AES-256 key and one 32-bit nonce prefix for each direction.
-- Each confirmation tag is AES-256-GCM over an empty message, with the transcript hash as additional data, under that side's direction key.
-- A device that is not in the other's trust list is refused with no reply.
+- **Pattern:** pqKK, from Figure 2 of the paper:
 
-**This handshake must be checked before it is built.** It follows the pattern of published, analysed KEM-only protocols (PQ-Noise's KK pattern; KEMTLS with mutual authentication). Two options:
+  ```
+  pqKK:
+    -> s
+    <- s
+    ...
+    -> skem, e
+    <- ekem, skem
+  ```
 
-- (a) Adopt one of them exactly, message for message.
-- (b) Have this variant reviewed by someone who does protocol analysis.
+  The two lines before `...` say that each side knows the other's long-term key in advance. In message 1 the initiator encapsulates to the responder's long-term key (`skem`) and sends a fresh ephemeral public key (`e`). In message 2 the responder encapsulates to that ephemeral key (`ekem`) and to the initiator's long-term key (`skem`). Each shared secret is mixed into the chaining key as soon as both sides have it. Public keys and ciphertexts sent after the first shared secret are encrypted, and everything sent is hashed into the handshake hash.
+- **KEM:** ML-KEM-1024 for all three KEMs: the ephemeral one, the initiator's and the responder's.
+- **AEAD:** AESGCM as the Noise specification defines it: AES-256-GCM with a 96-bit nonce of 32 zero bits followed by the 64-bit big-endian counter.
+- **Hash:** SHA512 as the Noise specification defines it, with HMAC-SHA-512 for its HKDF.
+- **Everything else** (the symmetric state, `MixHash`, `MixKey`, the encryption of handshake payloads, `Split` into one transport key for each direction) is the Noise specification's, as PQNoise prescribes. The paper names no particular hash or AEAD; Noise's AESGCM and SHA512 are standard Noise choices, and all of the above are CNSA 2.0 algorithms already in this extension.
+- **The protocol-name convention** (`pqKK`, `MLKEM1024`) is the one the Clatter implementation uses. The paper itself does not define one.
 
-A homemade protocol is the most likely place for a serious flaw.
+### Cost
+
+| | Initiator | Responder |
+|---|---|---|
+| KEM operations | 1 key generation, 1 encapsulation, 2 decapsulations | 1 decapsulation, 2 encapsulations |
+| Time on a Nucleo | about 9.0 s | about 6.4 s |
+
+There is one round trip. Message 1 is about 3.2 KB (a ciphertext and an encrypted public key) and message 2 about 3.2 KB (two ciphertexts).
+
+### Security properties
+
+From Table 2 of the paper, for pqKK:
+
+- **The responder is authenticated to the initiator at stage 2**, when the initiator processes message 2.
+- **The initiator is authenticated to the responder only at stage 3**, the first transport message from the initiator. Until the responder has received and decrypted that message, it must not treat the initiator as authenticated. In particular, it must not act on a controller command, or release anything meant only for that peer, before then.
+- **Forward secrecy** comes from the ephemeral key: once the initiator erases its ephemeral private key, stealing both long-term keys later does not reveal the session.
+- **Bad randomness.** Part of pqKK's confidentiality, when an attacker can learn a device's random numbers, relies on SEEC (static-ephemeral entropy combination). SEEC mixes a long-term secret into the random coins of every key generation and encapsulation. The paper leaves the construction to the implementer. Its own example, PRP-SEEC (Appendix E), encrypts the fresh random bytes under a long-term AES-256 key. This design uses PRP-SEEC with AES-256. Every device makes a SEEC key at enrollment and keeps it in its key store. It is used for nothing else. The ML-KEM module already takes its randomness from the caller (`keygen_from_seed`, `encaps_from_seed`), so SEEC needs no change to it. It does need a raw AES-256 block function, which `pqc_aes256_gcm` does not yet export.
+
+### What the protocol leaves to us
+
+- **Telling the responder who is calling.** In pqKK nothing in message 1 identifies the initiator, but the responder needs the initiator's long-term key to build message 2. The initiator's identity therefore travels in the clear in the link frame, outside the handshake, and the responder looks it up in its trust list. This reveals who is calling to anyone listening.
+- **Refusing strangers early is limited.** Anyone who has a device's public key can encapsulate to it, so a forged message 1 costs a Nucleo a decapsulation and two encapsulations, about 6.4 s, before it can tell the attempt is bogus at stage 3. Checking the identity in the frame against the trust list stops only identities that are not listed. A device must limit the rate of handshakes it accepts (see "Security considerations").
+- **Reordering.** Noise's transport phase expects messages in order, with an implicit counter. That holds on UART and TCP. Links that reorder or drop messages, such as BLE and some Wi-Fi uses, need explicit counters. The choice will be made when those links are built, and recorded here.
+
+### Testing it
+
+The handshake must be tested against an independent implementation, not only against itself. Two exist: the authors' Go implementation, an extension of `nyquist`, and Clatter, a Rust crate that names ML-KEM-1024 among its KEMs and says it has not been audited. Whether either offers AES-GCM and SHA-512 with ML-KEM-1024 must be checked before choosing one. A test should run a full handshake between this extension and one of them, in both roles, and compare the handshake hash and the first transport messages.
+
+### Why not KEMTLS
+
+KEMTLS with pre-distributed keys (Schwabe, Stebila and Wiggers, ESORICS 2021) is the other analysed candidate. Its standards form, the Internet-Draft `draft-wiggers-tls-authkem-psk`, is an individual draft with no formal standing. Building it means TLS 1.3's record layer, extensions, transcript and key schedule, which is far more code for a Nucleo. The draft also leaves open whether to use plain KEMs or HPKE, and its early data can be replayed. pqKK needs only Noise's small state machine over modules that already exist here.
+
+### The fingerprint option
+
+With fingerprints in trust lists (see "Clusters"), the long-term keys are no longer known in advance, and pqKK cannot be used. The pattern is then pqXX, also from Figure 2:
+
+```
+pqXX:
+  -> e
+  <- ekem, s
+  -> skem, s
+  <- skem
+```
+
+It takes two round trips instead of one, with the same number of KEM operations on each side. Each side checks the long-term key it receives against the fingerprint in its trust list before going on.
 
 ## Sessions
 
-Each message is AES-256-GCM. The 96-bit nonce is the direction's 32-bit prefix followed by a 64-bit message counter. The session identity and the counter travel in the clear as additional data.
+After the handshake, Noise's `Split` gives one AES-256-GCM key for each direction, and each message uses the next value of that direction's 64-bit counter as its nonce, as the Noise specification defines it.
 
-- A counter never repeats within a session. A receiver rejects a counter it has already accepted. A sliding window of 64 allows for the reordering that BLE and Wi-Fi can cause.
+- A counter never repeats within a session. On links that deliver in order, the counter is implicit, and a message that fails to decrypt ends the session.
 - A session ends, and a new handshake starts, after 2^32 messages, after a command from the controller, or when either side restarts. Counters are never stored, because a restart always means a new session and so new keys.
 - Neither board has a reliable clock, so nothing depends on time. Ordering uses counters and the controller's epoch numbers.
 
@@ -201,7 +254,7 @@ A cluster is a set of boards, such as several Nucleos, that acts as **one device
 
 Trust lists and the registry could hold the 48-byte SHA-384 hash of each public key instead of the key itself (1,568 bytes for ML-KEM, 2,592 for ML-DSA). Each side would send its long-term public key during the handshake, and the other side would check it against the fingerprint before using it. This shrinks every small device's trust list as well as a controller's registry.
 
-It changes the handshake: the long-term keys travel in it instead of being known in advance. The published protocol to adopt (see "The handshake") must then be one in which they do, such as PQ-Noise's XX or IK pattern, or KEMTLS. Sending its key also reveals which device is starting a handshake to anyone listening. In the current design that is already revealed by the identity in msg1.
+It changes the handshake: the long-term keys travel in it instead of being known in advance, so the pattern is PQNoise's pqXX instead of pqKK (see "The fingerprint option"). That takes a second round trip. In pqXX each long-term key is sent encrypted, but the initiator's identity still travels in the clear in the link frame.
 
 ## Security considerations
 
@@ -209,10 +262,12 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 
 ### Every device
 
-- **The handshake is not yet checked.** A homemade protocol is the most likely place for a serious flaw. It must be adopted from a published, analysed protocol exactly, or reviewed by someone who does protocol analysis, before it is built.
+- **The handshake must be exactly pqKK.** It is adopted from a published, proven protocol, PQNoise. Any change to it, however small, gives up that proof. PQNoise is a peer-reviewed paper, not a standard of the IETF or of the Noise specification. The implementation must be tested against an independent one (see "Testing it").
+- **The initiator is authenticated late.** A responder knows who is calling only at stage 3, the initiator's first transport message. Until then it must not act on anything the initiator sends.
+- **SEEC protects against bad randomness.** The long-term SEEC key mixed into every key generation and encapsulation keeps sessions confidential even if an attacker learns a device's random numbers. A device whose SEEC key is stolen loses that protection, though not its authentication.
 - **The debug port reads everything.** Every Nucleo has an ST-LINK on the board, and its SWD port can read all of flash and RAM, keys included. A deployed Nucleo must have its readout protection set. RDP level 2 is permanent and turns debugging off for good. RDP level 1 can be undone, and published attacks have bypassed it on STM32 parts by fault injection. The ESP32-S3 needs flash encryption and its JTAG turned off in eFuse for the same reason.
 - **Keys are stored in plain flash on the Nucleo.** The STM32L476 has no secure element and no tamper detection. Anyone who has the board and gets past readout protection has its keys. A variant with a secure element can keep them there.
-- **Slow handshakes make denial of service easy.** A handshake costs a Nucleo 6 to 9 seconds, so a stream of requests keeps it from doing anything else. A Nucleo must refuse a handshake from a device that is not in its trust list before doing any ML-KEM work. It must limit how often it accepts handshakes, and it should keep sessions for a long time rather than renew them often.
+- **Slow handshakes make denial of service easy.** A handshake costs a Nucleo 6 to 9 seconds, so a stream of requests keeps it from doing anything else. A Nucleo must refuse a handshake whose claimed initiator is not in its trust list before doing any ML-KEM work. That claim is not authenticated until stage 3, though, so anyone who has the Nucleo's public key and a listed device's identity can still make it work about 6.4 s per attempt. It must therefore also limit how often it accepts handshakes, and it should keep sessions for a long time rather than renew them often.
 - **Randomness.** Every key comes from `random_bytes`. On the ESP32-S3 the source is truly random only while the radio or the ADC entropy source is on, and its failure cannot be detected. A device must not make long-term keys until its entropy source is running.
 - **Nonces.** A nonce must never repeat under one key. The session design ensures this by starting a new session, with new keys, at every restart. Code that calls `pqc_aes256_gcm` directly must ensure it itself.
 - **Constant time is checked only where the compiler checks it.** `con_time_fn` bodies are checked for branches. Everything else relies on review: on branches being only on public values.
@@ -237,7 +292,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 
 ## Order of work
 
-1. Choose (a) or (b) for the handshake (see "The handshake").
+1. ~~Choose the handshake.~~ Done: PQNoise pqKK (see "The handshake"). Check which independent implementation to test against, and export a raw AES-256 block function for SEEC.
 2. Write the message formats, the session actor and the controller role in `lib/`. Test them between two programs on pix and the Mac over TCP.
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
@@ -248,7 +303,6 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 
 ## Open questions
 
-- Which published protocol to adopt for the handshake, or who reviews it.
 - How large a registry a small controller must hold. This decides whether a Nucleo can be a controller in practice, and whether fingerprints are needed.
 - Whether clusters are worth their security costs for any use (see "Clusters").
 - How a revocation reaches a device that is offline when it is issued.
