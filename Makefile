@@ -9,6 +9,7 @@
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat: the actors, by message, built against the hosted package
+#                   - acvp_aes, acvp_hash, acvp_mlkem, acvp_mldsa, acvp_lms: NIST's published test vectors (make acvp runs only these)
 #                   - hosted_private_check: a direct call into the hosted package must be refused
 #                   - package_check: packages built for the Nucleo compile with its cross compiler
 #   make clean      remove build output
@@ -17,13 +18,24 @@
 
 SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/silica-compiler))
 
-TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat actor_kat key_actor_kat kem_actor_kat signer_actor_kat
+# NIST's published test vectors (tests/acvp/vectors, fetched by tools/fetch_acvp.py), run by generated programs.
+ACVP_TESTS := acvp_aes acvp_hash acvp_mlkem acvp_mldsa acvp_lms
 
-.PHONY: test generate package clean hosted_private_check package_check $(TESTS)
+TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat actor_kat key_actor_kat kem_actor_kat signer_actor_kat $(ACVP_TESTS)
+
+.PHONY: test generate package clean hosted_private_check package_check acvp acvp_runners $(TESTS)
 
 test: $(TESTS) hosted_private_check package_check
 
 actor_kat key_actor_kat kem_actor_kat signer_actor_kat hosted_private_check: package
+
+# The ACVP programs are written from the vectors before they are built; they are not kept in the repository.
+$(ACVP_TESTS): acvp_runners
+
+acvp: $(ACVP_TESTS)
+
+acvp_runners:
+	@python3 tests/acvp/gen_runners.py > /dev/null
 
 generate:
 	python3 tools/gen_sha256.py
@@ -64,5 +76,6 @@ clean:
 	rm -f tests/*/silica.config.compiler tests/*/silica.atoms tests/*/silica.shapes tests/*/silica.link
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done
+	rm -f tests/acvp_*/*.silica tests/acvp_*/silica.config
 	rm -rf build
 	find dist \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete

@@ -1,0 +1,97 @@
+{
+  "acvp_server_commit": "c719d09ba78c58c8a2083f0967c23fafb2e088bc",
+  "gcm_zip": "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/mac/gcmtestvectors.zip",
+  "gcm_zip_sha256": "f9fc479e134cde2980b3bb7cddbcb567b2cd96fd753835243ed067699f26a023",
+  "sets": {
+    "aes_ecb": {
+      "source": "ACVP-AES-ECB-1.0",
+      "kept": {
+        "single blocks (AFT)": 830,
+        "Monte Carlo, encrypt (MCT)": 1
+      },
+      "left_out": {
+        "128-bit and 192-bit keys, which CNSA 2.0 does not use": 1312,
+        "Monte Carlo, decrypt: pqc_aes256_gcm has no block decryption, which AES-GCM does not need": 1
+      }
+    },
+    "aes_gcm": {
+      "source": "CAVP gcmtestvectors.zip: gcmEncryptExtIV256.rsp, gcmDecrypt256.rsp",
+      "kept": {
+        "encrypt": 375,
+        "decrypt": 375
+      },
+      "left_out": {
+        "nonces that are not 96 bits or tags that are not 128 bits: pqc_aes256_gcm offers only those lengths": 15000
+      }
+    },
+    "sha384": {
+      "source": "SHA2-384-1.0",
+      "kept": {
+        "messages (AFT)": 132,
+        "Monte Carlo (MCT)": 1
+      },
+      "left_out": {
+        "messages whose length is not a whole number of bytes: the hash modules take bytes": 892,
+        "large data tests, of 1 GiB and more each": 4
+      }
+    },
+    "sha512": {
+      "source": "SHA2-512-1.0",
+      "kept": {
+        "messages (AFT)": 1024,
+        "Monte Carlo (MCT)": 1
+      },
+      "left_out": {
+        "messages whose length is not a whole number of bytes: the hash modules take bytes": 0,
+        "large data tests, of 1 GiB and more each": 4
+      }
+    },
+    "hmac_sha384": {
+      "source": "HMAC-SHA2-384-1.0",
+      "kept": {
+        "cases": 975
+      },
+      "left_out": {}
+    },
+    "hmac_sha512": {
+      "source": "HMAC-SHA2-512-1.0",
+      "kept": {
+        "cases": 975
+      },
+      "left_out": {}
+    },
+    "mlkem1024": {
+      "source": "ML-KEM-keyGen-FIPS203, ML-KEM-encapDecap-FIPS203",
+      "kept": {
+        "keygen": 25,
+        "encap": 25,
+        "decap": 10,
+        "ek_check": 10,
+        "dk_check": 10
+      },
+      "left_out": {
+        "ML-KEM-512 and ML-KEM-768, which CNSA 2.0 does not use": 160
+      }
+    },
+    "mldsa87": {
+      "source": "ML-DSA-keyGen-FIPS204, ML-DSA-sigGen-FIPS204, ML-DSA-sigVer-FIPS204",
+      "kept": {
+        "keygen": 25,
+        "siggen": 15,
+        "sigver": 30
+      },
+      "left_out": {
+        "ML-DSA-44 and ML-DSA-65, which CNSA 2.0 does not use": 410,
+        "the internal interface (Sign_internal, Verify_internal, and with mu given): pqc_mldsa87 offers ML-DSA.Sign and ML-DSA.Verify, which call them": 90,
+        "HashML-DSA (pre-hash): pqc_mldsa87 offers pure ML-DSA only": 45
+      }
+    },
+    "lms": {
+      "source": "LMS-sigVer-1.0, LMS-sigVer-SP800-208",
+      "kept": {
+        "cases": 16
+      },
+      "left_out": {}
+    }
+  }
+}

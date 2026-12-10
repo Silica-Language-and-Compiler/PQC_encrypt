@@ -17,3 +17,9 @@ This NOTICE file is required by section 4(d) of the Apache License, Version 2.0,
 for distributions that include this project’s NOTICE file. Third-party
 dependencies may carry their own copyright and license notices in their
 respective packages or source trees.
+
+tests/acvp/vectors holds test vectors published by the U.S. National Institute of
+Standards and Technology: sample vector sets of the ACVP server
+(https://github.com/usnistgov/ACVP-Server) and the CAVP AES-GCM test vectors
+(https://csrc.nist.gov). tools/fetch_acvp.py names the exact sources. They are
+selected and reformatted here, and their values are unchanged.

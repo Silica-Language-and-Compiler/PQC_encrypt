@@ -34,3 +34,9 @@ tests/signer_actor_kat/signer_actor_kat
 # Packages built by tools/check_packages.sh
 build/
 tests/mlkem_timing/mlkem_timing
+
+# The ACVP test programs are generated from tests/acvp/vectors by tests/acvp/gen_runners.py
+tests/acvp_*/*.silica
+tests/acvp_*/silica.config
+tests/acvp_*/acvp_*
+!tests/acvp_*/expected.py
