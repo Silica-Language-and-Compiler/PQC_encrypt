@@ -138,7 +138,9 @@
 //   :pqc_mlkem_bad_encapsulation_key    a key of the peer fails the check of FIPS 203 section 7.2
 //   :pqc_mlkem_bad_decapsulation_key    this side's own key fails the check of section 7.3 (it was made here,
 //                                       so this means the actor's memory was damaged)
-//   :pqc_noise_session_used_up          the direction's counter has reached 2^64 - 1, which Noise reserves
+//   :pqc_noise_session_used_up          the direction's key has sealed (or opened) 4294967296 messages, 2^32,
+//                                       the most this actor allows under one AES-256-GCM key (the bound of
+//                                       NIST SP 800-38D; Noise's own limit is 2^64 - 1): start a new session
 //   :pqc_unknown_operation              op is none of the above
 // A handshake that answers :pqc_gcm_tag_mismatch or one of the two ML-KEM answers is over, and its handle is
 // forgotten. After any other refusal the handle names what it named before.
@@ -176,6 +178,21 @@ fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: str
 
 // Answers a request with an atom and nothing else: the reason it was not done, or the verdict of a check. The
 // state does not change.
+// Whether a direction's key has been used for 2^32 messages. A session entry is its kind (one byte) and then the
+// session state of pqc_pqnoise, in which the sending key's counter is bytes 32 .. 39 and the receiving key's
+// 72 .. 79, big-endian: `at` is where the upper four bytes of one of them are in the entry (33 or 73). The key is
+// used up when any of the four is not zero.
+fn key_used_up(entry: string, at: int64) -> boolean {
+    sequence proc[transport]
+        a: int64 <- byte_at(entry, at);
+        b: int64 <- byte_at(entry, at + 1);
+        c: int64 <- byte_at(entry, at + 2);
+        d: int64 <- byte_at(entry, at + 3)
+    produces
+        pure a + b + c + d > 0
+    end
+}
+
 fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, why, 0, { data: "", key: "", info: "" })
@@ -188,12 +205,21 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next entry
 // kept here will get. A table holds a handful of entries, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> find_in(keys, id)
+    }
+}
+
+fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> find(rest, id)
+            false -> find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -362,8 +388,14 @@ fn admitted(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: 
             :pqc_accept_ik -> begun(request, state, accepted(entry, "", request, :pqc_noise_pqik));
             :pqc_answer -> continued(request, state, answered(entry, request.data));
             :pqc_finish -> continued(request, state, finished(entry, request.data));
-            :pqc_seal -> session_continued(request, state, sealed(entry, request.data));
-            :pqc_open -> session_continued(request, state, opened(entry, request.data));
+            :pqc_seal -> case key_used_up(entry, 33) of {
+                true -> refuse(request, state, :pqc_noise_session_used_up);
+                false -> session_continued(request, state, sealed(entry, request.data))
+            };
+            :pqc_open -> case key_used_up(entry, 73) of {
+                true -> refuse(request, state, :pqc_noise_session_used_up);
+                false -> session_continued(request, state, opened(entry, request.data))
+            };
             :pqc_forget -> replied(request, { next: state.next, keys: without(state.keys, request.key_id) }, request.key_id, { answer: :pqc_done, data: "", key: "", info: "", entry: "" })
         }
     }

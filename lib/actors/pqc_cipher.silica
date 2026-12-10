@@ -24,9 +24,10 @@
 //
 // A key never goes back to the program that asked. The actor keeps each key in its own state under a handle,
 // a number, and requests name the key by that number. Every key arrives from :pqc_key_deriver, which hands a
-// derived key over directly (a :pqc_cipher_keep_key message whose answer field is :pqc_handoff) and tells the
-// requester only the handle. That hand-over is a message between the extension's own actors: no request lets a
-// program give this actor a key, and one that asks is answered :pqc_unknown_operation.
+// derived key over directly (a :pqc_cipher_keep_key message whose answer field is :pqc_handoff and whose nonce
+// field is the group's token) and tells the requester only the handle. That hand-over is a message between the
+// extension's own actors: a program does not have the token, so no message lets it give this actor a key, and
+// one that tries is answered :pqc_unknown_operation.
 //
 // The extension's one message record, for requests and answers:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
@@ -112,12 +113,21 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 // kept here will get. In this actor `key` is an entry of 44 bytes: the 32 key bytes, then the 12-byte nonce of
 // the key's next message. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> find_in(keys, id)
+    }
+}
+
+fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> find(rest, id)
+            false -> find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -145,11 +155,55 @@ fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> Li
     }
 }
 
+// --- the hand-over token ---------------------------------------------------------------------------------------
+// A secret passes between two actors of the extension in a hand-over: a message whose answer field is
+// :pqc_handoff. A program could send such a message too. So the supervisor of the group makes 32 random bytes
+// when it starts, the token, and gives them to each of its actors as the entry under handle 0. A hand-over
+// carries the token in its nonce field, and one without the right token is not a hand-over. A program never
+// sees the token: no answer carries it and no request reaches handle 0.
+
+fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- find_in(keys, 0);
+    held.key
+}
+
+// Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
+fn is_handover(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    case request.answer == :pqc_handoff of {
+        false -> false;
+        true -> same_token(request.nonce, token_of(keys))
+    }
+}
+
+// Compares every byte whatever the two hold. A token is 32 bytes: with none there is no hand-over.
+fn same_token(given: string, token: string) -> boolean {
+    case length_bytes(token) == 32 and length_bytes(given) == 32 of {
+        false -> false;
+        true -> token_difference(given, token, 0, 0) == 0
+    }
+}
+
+fn token_difference(given: string, token: string, i: int64, sum: int64) -> int64 {
+    case i >= 32 of {
+        true -> sum;
+        false -> token_difference(given, token, i + 1, sum + byte_difference(given, token, i))
+    }
+}
+
+fn byte_difference(given: string, token: string, i: int64) -> int64 {
+    sequence proc[transport]
+        x: int64 <- byte_at(given, i);
+        y: int64 <- byte_at(token, i)
+    produces
+        pure (x - y) * (x - y)
+    end
+}
+
 // Keeps the key that :pqc_key_deriver hands over, under the handle it names. Nothing is answered: the deriver
-// answers its requester itself. The same message without the hand-over mark is a program asking this actor to
-// take a key from outside the extension, which it does not do.
+// answers its requester itself. The same message without the hand-over mark and the group's token is a program
+// asking this actor to take a key from outside the extension, which it does not do.
 fn keep_key(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case request.answer == :pqc_handoff and length_bytes(request.key) == 32 of {
+    case is_handover(request, state.keys) and length_bytes(request.key) == 32 of {
         false -> refuse(request, state, :pqc_unknown_operation);
         true -> (:no_reply, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, new_entry(request.key)) })
     }

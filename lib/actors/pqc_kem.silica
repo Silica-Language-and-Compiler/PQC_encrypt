@@ -96,12 +96,21 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> find_in(keys, id)
+    }
+}
+
+fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> find(rest, id)
+            false -> find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -179,13 +188,20 @@ fn handed_or_refused(request: { op: atom, id: int64, reply_to: atom, answer: ato
     }
 }
 
-// Casts the secret straight to :pqc_key_deriver, marked as a hand-over, with the requester's op, id and
+// The group's hand-over token: the entry under handle 0, put there by the group's supervisor. A hand-over to
+// another actor of the group carries it, and the receiver takes nothing without it.
+fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- find_in(keys, 0);
+    held.key
+}
+
+// Casts the secret straight to :pqc_key_deriver, marked as a hand-over and carrying the group's token, with the requester's op, id and
 // reply_to and the data to give back. :pqc_key_deriver keeps the secret and answers the requester itself, so
 // this actor sends no answer. :pqc_key_deriver is always in a package that has this actor (tools/package.py
 // adds it), and it is in the same group.
 fn handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: data, key: secret, info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: data, key: secret, info: "", nonce: token_of(state.keys), length: 0, key_id: 0 } impl ActorMessage {})
     produces
         pure (:no_reply, state)
     end

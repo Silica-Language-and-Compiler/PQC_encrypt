@@ -2352,9 +2352,10 @@ fn pqc_strings_part_end(start: int64, stop: int64) -> int64 {
 //
 // A key never goes back to the program that asked. The actor keeps each key in its own state under a handle,
 // a number, and requests name the key by that number. Every key arrives from :pqc_key_deriver, which hands a
-// derived key over directly (a :pqc_cipher_keep_key message whose answer field is :pqc_handoff) and tells the
-// requester only the handle. That hand-over is a message between the extension's own actors: no request lets a
-// program give this actor a key, and one that asks is answered :pqc_unknown_operation.
+// derived key over directly (a :pqc_cipher_keep_key message whose answer field is :pqc_handoff and whose nonce
+// field is the group's token) and tells the requester only the handle. That hand-over is a message between the
+// extension's own actors: a program does not have the token, so no message lets it give this actor a key, and
+// one that tries is answered :pqc_unknown_operation.
 //
 // The extension's one message record, for requests and answers:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
@@ -2436,12 +2437,21 @@ fn pqc_cipher_refuse(request: { op: atom, id: int64, reply_to: atom, answer: ato
 // kept here will get. In this actor `key` is an entry of 44 bytes: the 32 key bytes, then the 12-byte nonce of
 // the key's next message. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn pqc_cipher_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> pqc_cipher_find_in(keys, id)
+    }
+}
+
+fn pqc_cipher_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> pqc_cipher_find(rest, id)
+            false -> pqc_cipher_find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -2469,11 +2479,55 @@ fn pqc_cipher_without(keys: List[{ id: int64, key: string }, mem(normal)], id: i
     }
 }
 
+// --- the hand-over token ---------------------------------------------------------------------------------------
+// A secret passes between two actors of the extension in a hand-over: a message whose answer field is
+// :pqc_handoff. A program could send such a message too. So the supervisor of the group makes 32 random bytes
+// when it starts, the token, and gives them to each of its actors as the entry under handle 0. A hand-over
+// carries the token in its nonce field, and one without the right token is not a hand-over. A program never
+// sees the token: no answer carries it and no request reaches handle 0.
+
+fn pqc_cipher_token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- pqc_cipher_find_in(keys, 0);
+    held.key
+}
+
+// Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
+fn pqc_cipher_is_handover(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    case request.answer == :pqc_handoff of {
+        false -> false;
+        true -> pqc_cipher_same_token(request.nonce, pqc_cipher_token_of(keys))
+    }
+}
+
+// Compares every byte whatever the two hold. A token is 32 bytes: with none there is no hand-over.
+fn pqc_cipher_same_token(given: string, token: string) -> boolean {
+    case length_bytes(token) == 32 and length_bytes(given) == 32 of {
+        false -> false;
+        true -> pqc_cipher_token_difference(given, token, 0, 0) == 0
+    }
+}
+
+fn pqc_cipher_token_difference(given: string, token: string, i: int64, sum: int64) -> int64 {
+    case i >= 32 of {
+        true -> sum;
+        false -> pqc_cipher_token_difference(given, token, i + 1, sum + pqc_cipher_byte_difference(given, token, i))
+    }
+}
+
+fn pqc_cipher_byte_difference(given: string, token: string, i: int64) -> int64 {
+    sequence proc[transport]
+        x: int64 <- byte_at(given, i);
+        y: int64 <- byte_at(token, i)
+    produces
+        pure (x - y) * (x - y)
+    end
+}
+
 // Keeps the key that :pqc_key_deriver hands over, under the handle it names. Nothing is answered: the deriver
-// answers its requester itself. The same message without the hand-over mark is a program asking this actor to
-// take a key from outside the extension, which it does not do.
+// answers its requester itself. The same message without the hand-over mark and the group's token is a program
+// asking this actor to take a key from outside the extension, which it does not do.
 fn pqc_cipher_keep_key(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case request.answer == :pqc_handoff and length_bytes(request.key) == 32 of {
+    case pqc_cipher_is_handover(request, state.keys) and length_bytes(request.key) == 32 of {
         false -> pqc_cipher_refuse(request, state, :pqc_unknown_operation);
         true -> (:no_reply, { next: state.next, keys: pqc_cipher_with_key(pqc_cipher_without(state.keys, request.key_id), request.key_id, pqc_cipher_new_entry(request.key)) })
     }
@@ -5778,12 +5832,21 @@ fn pqc_kem_refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, 
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn pqc_kem_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> pqc_kem_find_in(keys, id)
+    }
+}
+
+fn pqc_kem_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> pqc_kem_find(rest, id)
+            false -> pqc_kem_find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -5861,13 +5924,20 @@ fn pqc_kem_handed_or_refused(request: { op: atom, id: int64, reply_to: atom, ans
     }
 }
 
-// Casts the secret straight to :pqc_key_deriver, marked as a hand-over, with the requester's op, id and
+// The group's hand-over token: the entry under handle 0, put there by the group's supervisor. A hand-over to
+// another actor of the group carries it, and the receiver takes nothing without it.
+fn pqc_kem_token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- pqc_kem_find_in(keys, 0);
+    held.key
+}
+
+// Casts the secret straight to :pqc_key_deriver, marked as a hand-over and carrying the group's token, with the requester's op, id and
 // reply_to and the data to give back. :pqc_key_deriver keeps the secret and answers the requester itself, so
 // this actor sends no answer. :pqc_key_deriver is always in a package that has this actor (tools/package.py
 // adds it), and it is in the same group.
 fn pqc_kem_handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: data, key: secret, info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: data, key: secret, info: "", nonce: pqc_kem_token_of(state.keys), length: 0, key_id: 0 } impl ActorMessage {})
     produces
         pure (:no_reply, state)
     end
@@ -6722,10 +6792,11 @@ fn pqc_hkdf_expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), r
 //   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
 //
 // No request brings a secret in from the program, and none gives one out. The secrets kept here are made in the
-// extension: a shared secret from :pqc_kem arrives as a hand-over (a request whose answer field is :pqc_handoff),
-// which this actor keeps and answers, with the handle, in :pqc_kem's place; and every other secret here is
-// derived from one of those. A hand-over is a message between the extension's own actors, not a request for
-// programs.
+// extension: a shared secret from :pqc_kem arrives as a hand-over (a message whose answer field is :pqc_handoff
+// and whose nonce field is the group's token), which this actor keeps and answers, with the handle, in
+// :pqc_kem's place; and every other secret here is derived from one of those. A hand-over is a message between
+// the extension's own actors. A program cannot make one, because it does not have the token: a message marked
+// as a hand-over without it is answered :pqc_unknown_operation and nothing is kept.
 //
 // Answers other than :pqc_done
 //   :pqc_unknown_key            this actor keeps nothing under key_id
@@ -6740,10 +6811,57 @@ fn pqc_hkdf_expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), r
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn pqc_key_deriver_serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case request.answer == :pqc_handoff of {
+    case pqc_key_deriver_is_handover(request, state.keys) of {
         true -> pqc_key_deriver_taken_over(request, state);
-        false -> pqc_key_deriver_served(request, state)
+        false -> case request.answer == :pqc_handoff of {
+            true -> pqc_key_deriver_refuse(request, state, :pqc_unknown_operation);
+            false -> pqc_key_deriver_served(request, state)
+        }
     }
+}
+
+// --- the hand-over token ---------------------------------------------------------------------------------------
+// A secret passes between two actors of the extension in a hand-over: a message whose answer field is
+// :pqc_handoff. A program could send such a message too. So the supervisor of the group makes 32 random bytes
+// when it starts, the token, and gives them to each of its actors as the entry under handle 0. A hand-over
+// carries the token in its nonce field, and one without the right token is not a hand-over. A program never
+// sees the token: no answer carries it and no request reaches handle 0.
+
+fn pqc_key_deriver_token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- pqc_key_deriver_find_in(keys, 0);
+    held.key
+}
+
+// Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
+fn pqc_key_deriver_is_handover(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    case request.answer == :pqc_handoff of {
+        false -> false;
+        true -> pqc_key_deriver_same_token(request.nonce, pqc_key_deriver_token_of(keys))
+    }
+}
+
+// Compares every byte whatever the two hold. A token is 32 bytes: with none there is no hand-over.
+fn pqc_key_deriver_same_token(given: string, token: string) -> boolean {
+    case length_bytes(token) == 32 and length_bytes(given) == 32 of {
+        false -> false;
+        true -> pqc_key_deriver_token_difference(given, token, 0, 0) == 0
+    }
+}
+
+fn pqc_key_deriver_token_difference(given: string, token: string, i: int64, sum: int64) -> int64 {
+    case i >= 32 of {
+        true -> sum;
+        false -> pqc_key_deriver_token_difference(given, token, i + 1, sum + pqc_key_deriver_byte_difference(given, token, i))
+    }
+}
+
+fn pqc_key_deriver_byte_difference(given: string, token: string, i: int64) -> int64 {
+    sequence proc[transport]
+        x: int64 <- byte_at(given, i);
+        y: int64 <- byte_at(token, i)
+    produces
+        pure (x - y) * (x - y)
+    end
 }
 
 // A hand-over from another actor of the extension (:pqc_kem): the secret is in `key`, and op, id, reply_to and
@@ -6796,12 +6914,21 @@ fn pqc_key_deriver_refuse(request: { op: atom, id: int64, reply_to: atom, answer
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn pqc_key_deriver_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> pqc_key_deriver_find_in(keys, id)
+    }
+}
+
+fn pqc_key_deriver_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> pqc_key_deriver_find(rest, id)
+            false -> pqc_key_deriver_find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -6906,7 +7033,7 @@ fn pqc_key_deriver_expanded_to(request: { op: atom, id: int64, reply_to: atom, a
 // group, so it is there to take the key.
 fn pqc_key_deriver_handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: "", length: 0, key_id: state.next } impl ActorMessage {});
+        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: pqc_key_deriver_token_of(state.keys), length: 0, key_id: state.next } impl ActorMessage {});
         _: atom <- pqc_key_deriver_reply(request, :pqc_done, "", state.next)
     produces
         pure (:no_reply, { next: state.next + 1, keys: state.keys })
@@ -8994,7 +9121,9 @@ fn pqc_pqnoise_cs_to_b64_1(rz: region(LA, normal), cs: buf(LA, normal, uint8, 15
 //   :pqc_mlkem_bad_encapsulation_key    a key of the peer fails the check of FIPS 203 section 7.2
 //   :pqc_mlkem_bad_decapsulation_key    this side's own key fails the check of section 7.3 (it was made here,
 //                                       so this means the actor's memory was damaged)
-//   :pqc_noise_session_used_up          the direction's counter has reached 2^64 - 1, which Noise reserves
+//   :pqc_noise_session_used_up          the direction's key has sealed (or opened) 4294967296 messages, 2^32,
+//                                       the most this actor allows under one AES-256-GCM key (the bound of
+//                                       NIST SP 800-38D; Noise's own limit is 2^64 - 1): start a new session
 //   :pqc_unknown_operation              op is none of the above
 // A handshake that answers :pqc_gcm_tag_mismatch or one of the two ML-KEM answers is over, and its handle is
 // forgotten. After any other refusal the handle names what it named before.
@@ -9028,6 +9157,21 @@ fn pqc_session_reply(request: { op: atom, id: int64, reply_to: atom, answer: ato
 
 // Answers a request with an atom and nothing else: the reason it was not done, or the verdict of a check. The
 // state does not change.
+// Whether a direction's key has been used for 2^32 messages. A session entry is its kind (one byte) and then the
+// session state of pqc_pqnoise, in which the sending key's counter is bytes 32 .. 39 and the receiving key's
+// 72 .. 79, big-endian: `at` is where the upper four bytes of one of them are in the entry (33 or 73). The key is
+// used up when any of the four is not zero.
+fn pqc_session_key_used_up(entry: string, at: int64) -> boolean {
+    sequence proc[transport]
+        a: int64 <- byte_at(entry, at);
+        b: int64 <- byte_at(entry, at + 1);
+        c: int64 <- byte_at(entry, at + 2);
+        d: int64 <- byte_at(entry, at + 3)
+    produces
+        pure a + b + c + d > 0
+    end
+}
+
 fn pqc_session_refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- pqc_session_reply(request, why, 0, { data: "", key: "", info: "" })
@@ -9040,12 +9184,21 @@ fn pqc_session_refuse(request: { op: atom, id: int64, reply_to: atom, answer: at
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next entry
 // kept here will get. A table holds a handful of entries, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn pqc_session_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> pqc_session_find_in(keys, id)
+    }
+}
+
+fn pqc_session_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> pqc_session_find(rest, id)
+            false -> pqc_session_find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -9214,8 +9367,14 @@ fn pqc_session_admitted(request: { op: atom, id: int64, reply_to: atom, answer: 
             :pqc_accept_ik -> pqc_session_begun(request, state, pqc_session_accepted(entry, "", request, :pqc_noise_pqik));
             :pqc_answer -> pqc_session_continued(request, state, pqc_session_answered(entry, request.data));
             :pqc_finish -> pqc_session_continued(request, state, pqc_session_finished(entry, request.data));
-            :pqc_seal -> pqc_session_session_continued(request, state, pqc_session_sealed(entry, request.data));
-            :pqc_open -> pqc_session_session_continued(request, state, pqc_session_opened(entry, request.data));
+            :pqc_seal -> case pqc_session_key_used_up(entry, 33) of {
+                true -> pqc_session_refuse(request, state, :pqc_noise_session_used_up);
+                false -> pqc_session_session_continued(request, state, pqc_session_sealed(entry, request.data))
+            };
+            :pqc_open -> case pqc_session_key_used_up(entry, 73) of {
+                true -> pqc_session_refuse(request, state, :pqc_noise_session_used_up);
+                false -> pqc_session_session_continued(request, state, pqc_session_opened(entry, request.data))
+            };
             :pqc_forget -> pqc_session_replied(request, { next: state.next, keys: pqc_session_without(state.keys, request.key_id) }, request.key_id, { answer: :pqc_done, data: "", key: "", info: "", entry: "" })
         }
     }
@@ -11955,12 +12114,21 @@ fn pqc_signer_refuse(request: { op: atom, id: int64, reply_to: atom, answer: ato
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn pqc_signer_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> pqc_signer_find_in(keys, id)
+    }
+}
+
+fn pqc_signer_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> pqc_signer_find(rest, id)
+            false -> pqc_signer_find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }

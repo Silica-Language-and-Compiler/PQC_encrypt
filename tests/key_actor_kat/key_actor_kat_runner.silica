@@ -15,7 +15,7 @@
    limitations under the License.
 -}
 
-// The actor that runs the test of :pqc_key_deriver and :pqc_cipher. It works through a script of 35 requests,
+// The actor that runs the test of :pqc_key_deriver and :pqc_cipher. It works through a script of 39 requests,
 // one after another: each answer is printed and then brings the next request, so the lines come out in one
 // order although three actors answer. tests/key_actor_kat/expected.py prints the lines the script must give.
 //
@@ -30,6 +30,9 @@
 // sealed under one (13) is opened under the other (14), and not with other additional data (15); and a second
 // message sealed under a key has a count one higher in its nonce (16). Requests 17 to 29 are the refusals. Two
 // of them ask an actor to take a secret from the program (26, 27), which neither does. 30 to 35 are SHA-512.
+// 36 and 37 imitate the hand-over by which the extension's actors pass a secret to one another: neither actor
+// takes the secret, because the messages do not carry the group's token, and nothing is kept under the handle
+// one of them named (38). Handle 0, where the token is kept, is not a key (39).
 //
 // What is made from the random secret cannot be known beforehand: for it a line gives a length, and for a
 // sealed message the nonce's length and count too. An opened message is the plaintext the script sealed, so its
@@ -103,12 +106,22 @@ fn next_request(answer: { op: atom, id: int64, reply_to: atom, answer: atom, dat
         32 -> :pqc_done;
         33 -> ask(:pqc_cipher, request(34, :pqc_aes256_gcm_seal, 11, pattern(33, 7, 3), "", "", 0, ""));
         34 -> ask(:pqc_cipher, request(35, :pqc_aes256_gcm_open, 12, answer.data, "", answer.nonce, 0, ""));
+        35 -> ask(:pqc_key_deriver, forged(36, :pqc_mlkem_decaps, 0, pattern(32, 3, 9)));
+        36 -> ask(:pqc_cipher, forged(37, :pqc_cipher_keep_key, 50, pattern(32, 5, 1)));
+        37 -> ask(:pqc_cipher, request(38, :pqc_aes256_gcm_seal, 50, pattern(100, 7, 3), "", "", 0, ""));
+        38 -> ask(:pqc_key_deriver, request(39, :pqc_hmac_sha384, 0, pattern(50, 7, 3), "", "", 0, ""));
         _: int64 -> ended()
     }
 }
 
 fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
     { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+}
+
+// A message made to look like a hand-over between two actors of the extension: the answer field says so, and it
+// brings a secret. It does not carry the group's token, which a program cannot have (a guess of 32 bytes is given).
+fn forged(id: int64, op: atom, key_id: int64, secret: string) -> { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
+    { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_handoff, data: "", key: secret, info: "", nonce: pattern(32, 0, 0), length: 0, key_id: key_id }
 }
 
 fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {

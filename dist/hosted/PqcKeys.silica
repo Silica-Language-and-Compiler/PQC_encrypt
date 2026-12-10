@@ -35,7 +35,12 @@
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // These actors keep keys in their state, a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
-// Each starts with an empty table and with 1 as its next handle.
+// Each starts with 1 as its next handle and with a table that holds one entry, under handle 0: the group's
+// hand-over token, 32 random bytes that this supervisor draws each time it starts. Two actors of the group pass a
+// secret to one another in a message that carries the token, and an actor takes no secret from a message without
+// it, so a program cannot hand an actor a secret by imitating that message. Handle 0 is not a key: no request
+// reaches it. An actor that is started again alone gets the same token, as the others still have it; when this
+// supervisor is started again, all of them get a new one.
 //
 // This supervisor lists its actors in init, so when it is restarted it comes back with all of them.
 // Restart rule: one_for_one. A child that fails is started again, alone; a request it was working on is lost,
@@ -71,7 +76,7 @@ fn init(initial_state: int64) -> (
     ]
 ) {
     sequence proc[mem(normal)]
-        no_keys: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
+        no_keys: List[{ id: int64, key: string }, mem(normal)] <- [{ id: 0, key: handover_token() }];
         flags: {
         strategy: :one_for_one | :one_for_all | :rest_for_one,
         allowed_restart_count: int64,
@@ -143,6 +148,37 @@ fn init(initial_state: int64) -> (
         ]
     produces
         pure (flags, children)
+    end
+}
+
+// 32 bytes from the system's random source, as a string.
+fn handover_token() -> string {
+    sequence proc[mem(normal), entropy, transport]
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        drawn: buf(LT, normal, uint8, 32) <- alloc_buf(rt, 32);
+        _: atom <- random_bytes(rt, drawn, 32);
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        token: string <- bytes_of(token_bytes(rt, drawn, 31, none));
+        _: atom <- zeroize(rt, drawn)
+    produces
+        pure token
+    end
+}
+
+fn token_bytes(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> token_bytes(rt, drawn, i - 1, with_token_byte(rt, drawn, i, after))
+    }
+}
+
+fn with_token_byte(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(drawn, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
     end
 }
 

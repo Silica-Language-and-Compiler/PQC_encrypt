@@ -45,10 +45,11 @@
 //   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
 //
 // No request brings a secret in from the program, and none gives one out. The secrets kept here are made in the
-// extension: a shared secret from :pqc_kem arrives as a hand-over (a request whose answer field is :pqc_handoff),
-// which this actor keeps and answers, with the handle, in :pqc_kem's place; and every other secret here is
-// derived from one of those. A hand-over is a message between the extension's own actors, not a request for
-// programs.
+// extension: a shared secret from :pqc_kem arrives as a hand-over (a message whose answer field is :pqc_handoff
+// and whose nonce field is the group's token), which this actor keeps and answers, with the handle, in
+// :pqc_kem's place; and every other secret here is derived from one of those. A hand-over is a message between
+// the extension's own actors. A program cannot make one, because it does not have the token: a message marked
+// as a hand-over without it is answered :pqc_unknown_operation and nothing is kept.
 //
 // Answers other than :pqc_done
 //   :pqc_unknown_key            this actor keeps nothing under key_id
@@ -67,10 +68,57 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case request.answer == :pqc_handoff of {
+    case is_handover(request, state.keys) of {
         true -> taken_over(request, state);
-        false -> served(request, state)
+        false -> case request.answer == :pqc_handoff of {
+            true -> refuse(request, state, :pqc_unknown_operation);
+            false -> served(request, state)
+        }
     }
+}
+
+// --- the hand-over token ---------------------------------------------------------------------------------------
+// A secret passes between two actors of the extension in a hand-over: a message whose answer field is
+// :pqc_handoff. A program could send such a message too. So the supervisor of the group makes 32 random bytes
+// when it starts, the token, and gives them to each of its actors as the entry under handle 0. A hand-over
+// carries the token in its nonce field, and one without the right token is not a hand-over. A program never
+// sees the token: no answer carries it and no request reaches handle 0.
+
+fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- find_in(keys, 0);
+    held.key
+}
+
+// Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
+fn is_handover(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    case request.answer == :pqc_handoff of {
+        false -> false;
+        true -> same_token(request.nonce, token_of(keys))
+    }
+}
+
+// Compares every byte whatever the two hold. A token is 32 bytes: with none there is no hand-over.
+fn same_token(given: string, token: string) -> boolean {
+    case length_bytes(token) == 32 and length_bytes(given) == 32 of {
+        false -> false;
+        true -> token_difference(given, token, 0, 0) == 0
+    }
+}
+
+fn token_difference(given: string, token: string, i: int64, sum: int64) -> int64 {
+    case i >= 32 of {
+        true -> sum;
+        false -> token_difference(given, token, i + 1, sum + byte_difference(given, token, i))
+    }
+}
+
+fn byte_difference(given: string, token: string, i: int64) -> int64 {
+    sequence proc[transport]
+        x: int64 <- byte_at(given, i);
+        y: int64 <- byte_at(token, i)
+    produces
+        pure (x - y) * (x - y)
+    end
 }
 
 // A hand-over from another actor of the extension (:pqc_kem): the secret is in `key`, and op, id, reply_to and
@@ -123,12 +171,21 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
+// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
+// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+    case id == 0 of {
+        true -> { found: false, key: "" };
+        false -> find_in(keys, id)
+    }
+}
+
+fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
         []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
             true -> { found: true, key: k.key };
-            false -> find(rest, id)
+            false -> find_in(rest, id)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
     }
@@ -233,7 +290,7 @@ fn expanded_to(request: { op: atom, id: int64, reply_to: atom, answer: atom, dat
 // group, so it is there to take the key.
 fn handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: "", length: 0, key_id: state.next } impl ActorMessage {});
+        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: token_of(state.keys), length: 0, key_id: state.next } impl ActorMessage {});
         _: atom <- reply(request, :pqc_done, "", state.next)
     produces
         pure (:no_reply, { next: state.next + 1, keys: state.keys })

@@ -53,6 +53,10 @@ LINES = [
     ("pqc_derive_cipher_key_sha512", "pqc_done", 12, 0),
     ("pqc_aes256_gcm_seal", "pqc_done", 11, sealed(33, 0)),
     ("pqc_aes256_gcm_open", "pqc_done", 12, pattern(33, 7, 3)),
+    ("pqc_mlkem_decaps", "pqc_unknown_operation", 0, 0),
+    ("pqc_cipher_keep_key", "pqc_unknown_operation", 0, 0),
+    ("pqc_aes256_gcm_seal", "pqc_unknown_key", 0, 0),
+    ("pqc_hmac_sha384", "pqc_unknown_key", 0, 0),
 ]
 
 
