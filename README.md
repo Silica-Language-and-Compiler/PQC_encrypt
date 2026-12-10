@@ -53,7 +53,7 @@ A request names the operation in `op` (for example `:pqc_sha512`), puts the byte
 
 ### Keys stay inside the extension
 
-A program never holds a secret that the extension made. `:pqc_kem`, `:pqc_key_deriver` and `:pqc_cipher` keep secrets in their own state and answer with a **handle**, a number that names the secret in the actor that keeps it:
+A program never holds a secret: the extension makes every secret it uses and keeps it. `:pqc_kem`, `:pqc_key_deriver` and `:pqc_cipher` keep secrets in their own state and answer with a **handle**, a number that names the secret in the actor that keeps it:
 
 1. One side asks `:pqc_kem` for a key pair (`:pqc_mlkem_keygen`). It gets the encapsulation key, which is public, and a handle for the decapsulation key, which stays in `:pqc_kem`.
 2. The other side asks `:pqc_kem` to encapsulate to that key (`:pqc_mlkem_encaps`). `:pqc_kem` casts the shared secret straight to `:pqc_key_deriver`, which answers with the ciphertext and a handle. The first side decapsulates the ciphertext (`:pqc_mlkem_decaps`) and gets a handle the same way.
@@ -61,7 +61,9 @@ A program never holds a secret that the extension made. `:pqc_kem`, `:pqc_key_de
 4. Each side asks `:pqc_cipher` to seal or open data under that handle, and gets the ciphertext or the plaintext.
 5. A program asks each actor to forget the handles it no longer needs (`:pqc_forget_key`).
 
-Only handles, public data and answers cross between a program and the extension. The answer to a request is cast back by the actor that ends up holding the secret, after it holds it, so a request that names a handle cannot arrive before the secret does. Silica clears a message's memory when the message is released, and a secret's when it leaves an actor's state. `tests/kem_actor_kat/` runs this exchange from end to end, and `tests/key_actor_kat/` the derivation and encryption with known answers. A program that already holds a secret can give it to `:pqc_key_deriver` once (`:pqc_keep_secret`) and work by handle from there.
+Only handles, public data and answers cross between a program and the extension. The answer to a request is cast back by the actor that ends up holding the secret, after it holds it, so a request that names a handle cannot arrive before the secret does. Silica clears a message's memory when the message is released, and a secret's when it leaves an actor's state. `tests/kem_actor_kat/` runs this exchange from end to end, and `tests/key_actor_kat/` the derivation and encryption and their refusals.
+
+The rule has no exceptions: no request brings a secret into the extension from a program, and none gives one out. Every secret the actors keep was made in the extension, from its random source or by derivation. So a test cannot give an actor a known key and compare what it computes with a reference: the actor tests show instead that two chains of derivation from one shared secret agree, and the known answers are checked where the bytes can be given, in the tests of the buffer functions and in NIST's vectors.
 
 Signing works the same way. `:pqc_signer` makes a key pair (`:pqc_mldsa_keygen`), answers with the public key and a handle, and keeps the private key. A program asks for a signature by that handle (`:pqc_mldsa_sign`), and anyone with the public key asks for a verdict (`:pqc_mldsa_verify`). `tests/signer_actor_kat/` runs this.
 

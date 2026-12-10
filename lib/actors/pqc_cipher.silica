@@ -23,8 +23,10 @@
 // pqc-actor-does AES-256-GCM encryption and decryption under keys it keeps by handle
 //
 // A key never goes back to the program that asked. The actor keeps each key in its own state under a handle,
-// a number, and requests name the key by that number. Keys normally arrive from :pqc_key_deriver, which hands
-// a derived key over directly and tells the requester only the handle.
+// a number, and requests name the key by that number. Every key arrives from :pqc_key_deriver, which hands a
+// derived key over directly (a :pqc_cipher_keep_key message whose answer field is :pqc_handoff) and tells the
+// requester only the handle. That hand-over is a message between the extension's own actors: no request lets a
+// program give this actor a key, and one that asks is answered :pqc_unknown_operation.
 //
 // The extension's one message record, for requests and answers:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
@@ -32,10 +34,6 @@
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
 // Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
-//   :pqc_cipher_keep_key     key: 32 key bytes; key_id: the handle to keep them under (a key already under
-//                            that handle is replaced). This is how :pqc_key_deriver hands a key over, and
-//                            how a program gives the cipher a key it holds itself. A program that does so
-//                            should use handles below 0: :pqc_key_deriver's count up from 1.
 //   :pqc_aes256_gcm_seal     key_id: the key; info: additional data, authenticated but not encrypted (may
 //                            be empty); data: the plaintext; nonce: must be empty, because the actor issues it.
 //                            Answer data: the ciphertext followed by the 16-byte tag; nonce: the 12-byte nonce
@@ -48,7 +46,6 @@
 //
 // Answers other than :pqc_done
 //   :pqc_unknown_key          this actor keeps nothing under key_id
-//   :pqc_bad_key_length       the key is not 32 bytes
 //   :pqc_bad_nonce_length     the nonce to open with is not 12 bytes
 //   :pqc_seal_takes_no_nonce  a request to seal gave a nonce: the actor issues the nonce itself
 //   :pqc_gcm_key_used_up      the key has sealed 4294967295 messages, all its nonces: use a new key
@@ -148,18 +145,13 @@ fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> Li
     }
 }
 
-// Keeps a key under the handle the request names. A hand-over from :pqc_key_deriver is not answered: the
-// deriver answers its requester itself.
+// Keeps the key that :pqc_key_deriver hands over, under the handle it names. Nothing is answered: the deriver
+// answers its requester itself. The same message without the hand-over mark is a program asking this actor to
+// take a key from outside the extension, which it does not do.
 fn keep_key(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case length_bytes(request.key) == 32 of {
-        false -> refuse(request, state, :pqc_bad_key_length);
-        true -> {
-            sequence
-                _: atom <- answer_unless_handoff(request)
-            produces
-                pure (:no_reply, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, new_entry(request.key)) })
-            end
-        }
+    case request.answer == :pqc_handoff and length_bytes(request.key) == 32 of {
+        false -> refuse(request, state, :pqc_unknown_operation);
+        true -> (:no_reply, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, new_entry(request.key)) })
     }
 }
 
@@ -187,13 +179,6 @@ fn used_up(entry: string) -> boolean {
     produces
         pure a + b + c + d == 1020
     end
-}
-
-fn answer_unless_handoff(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
-    case request.answer == :pqc_handoff of {
-        true -> :pqc_done;
-        false -> reply(request, :pqc_done, "", request.key_id)
-    }
 }
 
 fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_seal | :pqc_open | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {

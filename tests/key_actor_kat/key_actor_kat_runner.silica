@@ -15,21 +15,26 @@
    limitations under the License.
 -}
 
-// The actor that runs the known-answer test of :pqc_key_deriver and :pqc_cipher. It works through a script of
-// 30 requests, one after another: each answer is printed and then brings the next request, so the lines come
-// out in one order although two actors answer. tests/key_actor_kat/expected.py prints the same lines from
-// Python's hmac module, RFC 5869 and the reference AES-256-GCM of tests/aes_gcm_kat.
+// The actor that runs the test of :pqc_key_deriver and :pqc_cipher. It works through a script of 35 requests,
+// one after another: each answer is printed and then brings the next request, so the lines come out in one
+// order although three actors answer. tests/key_actor_kat/expected.py prints the lines the script must give.
 //
-// A line is:  <request id> <operation> <answer> key=<handle> <data in hex>
+// A line is:  <request id> <operation> <answer> key=<handle> <what came back>
 //
-// The script never sees a key. It gives the deriver one secret (request 1) and from then on names keys by
-// handle: the deriver extracts and expands (2, 3), proves what it holds by making and checking tags (4 to 6),
-// and hands a derived key to the cipher (7). The cipher seals under it and issues the nonce (8); the script
-// opens that message with that nonce (9), and with other additional data, which must fail (10). The cipher then
-// opens a message that expected.py sealed under the key the cipher must hold (11): that it can shows the key is
-// right. A second message sealed under the key has a count one higher in its nonce (12). Requests 13 to 23 are
-// the refusals, one of them for a request to seal that brings a nonce of its own (14). 24 to 30 are SHA-512 and
-// a key given to the cipher directly, each proved by opening a message from expected.py.
+// No request gives the extension a secret, so the script cannot start from a known key. It starts from one
+// shared secret that the extension makes and keeps twice: :pqc_kem makes a key pair (1), encapsulates to it (2)
+// and decapsulates the ciphertext (3), which leaves the same secret under handles 1 and 2 of :pqc_key_deriver.
+// Everything is then done once from each handle, and the two chains must agree: both are extracted (4, 5) and
+// expanded (6, 7); a tag made with the key of one chain (8) is checked with the key of the other (9), and
+// against another message, which must fail (10); a cipher key is derived in each chain (11, 12), a message
+// sealed under one (13) is opened under the other (14), and not with other additional data (15); and a second
+// message sealed under a key has a count one higher in its nonce (16). Requests 17 to 29 are the refusals. Two
+// of them ask an actor to take a secret from the program (26, 27), which neither does. 30 to 35 are SHA-512.
+//
+// What is made from the random secret cannot be known beforehand: for it a line gives a length, and for a
+// sealed message the nonce's length and count too. An opened message is the plaintext the script sealed, so its
+// bytes are printed. The known answers of HMAC, HKDF and AES-256-GCM are checked where the bytes can be given:
+// in mac_kdf_kat, aes_gcm_kat and NIST's vectors.
 //
 // Pattern (n, m, a) is the n bytes (m * i + a) mod 256.
 
@@ -63,36 +68,41 @@ fn step_after(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data:
 
 fn next_request(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id of {
-        0 -> ask(:pqc_key_deriver, request(1, :pqc_keep_secret, 0, "", "", "", 0, pattern(22, 3, 9)));
-        1 -> ask(:pqc_key_deriver, request(2, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, ""));
-        2 -> ask(:pqc_key_deriver, request(3, :pqc_hkdf_expand_sha384, 2, "", pattern(10, 13, 4), "", 48, ""));
-        3 -> ask(:pqc_key_deriver, request(4, :pqc_hmac_sha384, 3, pattern(50, 7, 3), "", "", 0, ""));
-        4 -> both(ask(:pqc_key_deriver, request(5, :pqc_hmac_verify_sha384, 3, pattern(50, 7, 3), answer.data, "", 0, "")), ask(:pqc_key_deriver, request(6, :pqc_hmac_verify_sha384, 3, pattern(51, 7, 3), answer.data, "", 0, "")));
-        5 -> :pqc_done;
-        6 -> ask(:pqc_key_deriver, request(7, :pqc_derive_cipher_key_sha384, 2, "", pattern(12, 13, 4), "", 0, ""));
-        7 -> ask(:pqc_cipher, request(8, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
-        8 -> both(ask(:pqc_cipher, request(9, :pqc_aes256_gcm_open, 4, answer.data, pattern(20, 11, 2), answer.nonce, 0, "")), ask(:pqc_cipher, request(10, :pqc_aes256_gcm_open, 4, answer.data, pattern(21, 11, 2), answer.nonce, 0, "")));
+        0 -> ask(:pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
+        1 -> ask(:pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
+        2 -> ask(:pqc_kem, request(3, :pqc_mlkem_decaps, 1, answer.data, "", "", 0, ""));
+        3 -> both(ask(:pqc_key_deriver, request(4, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, "")), ask(:pqc_key_deriver, request(5, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, "")));
+        4 -> :pqc_done;
+        5 -> both(ask(:pqc_key_deriver, request(6, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 48, "")), ask(:pqc_key_deriver, request(7, :pqc_hkdf_expand_sha384, 4, "", pattern(10, 13, 4), "", 48, "")));
+        6 -> :pqc_done;
+        7 -> ask(:pqc_key_deriver, request(8, :pqc_hmac_sha384, 5, pattern(50, 7, 3), "", "", 0, ""));
+        8 -> both(ask(:pqc_key_deriver, request(9, :pqc_hmac_verify_sha384, 6, pattern(50, 7, 3), answer.data, "", 0, "")), ask(:pqc_key_deriver, request(10, :pqc_hmac_verify_sha384, 6, pattern(51, 7, 3), answer.data, "", 0, "")));
         9 -> :pqc_done;
-        10 -> ask(:pqc_cipher, request(11, :pqc_aes256_gcm_open, 4, from_hex(box_4()), pattern(20, 11, 2), pattern(12, 9, 7), 0, ""));
-        11 -> ask(:pqc_cipher, request(12, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
-        12 -> ask(:pqc_cipher, request(13, :pqc_aes256_gcm_seal, 99, pattern(100, 7, 3), "", "", 0, ""));
-        13 -> ask(:pqc_cipher, request(14, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), "", pattern(12, 9, 7), 0, ""));
-        14 -> ask(:pqc_cipher, request(15, :pqc_aes256_gcm_open, 4, from_hex(box_4()), "", pattern(11, 9, 7), 0, ""));
-        15 -> ask(:pqc_cipher, request(16, :pqc_aes256_gcm_open, 4, pattern(5, 7, 3), "", pattern(12, 9, 7), 0, ""));
-        16 -> ask(:pqc_cipher, request(17, :pqc_forget_key, 4, "", "", "", 0, ""));
-        17 -> ask(:pqc_cipher, request(18, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), "", "", 0, ""));
-        18 -> ask(:pqc_key_deriver, request(19, :pqc_hkdf_expand_sha384, 2, "", pattern(10, 13, 4), "", 12241, ""));
-        19 -> ask(:pqc_key_deriver, request(20, :pqc_hkdf_expand_sha384, 1, "", pattern(10, 13, 4), "", 48, ""));
-        20 -> ask(:pqc_key_deriver, request(21, :pqc_not_an_operation, 2, "", "", "", 0, ""));
-        21 -> ask(:pqc_key_deriver, request(22, :pqc_forget_key, 3, "", "", "", 0, ""));
-        22 -> ask(:pqc_key_deriver, request(23, :pqc_hmac_sha384, 3, pattern(50, 7, 3), "", "", 0, ""));
-        23 -> ask(:pqc_key_deriver, request(24, :pqc_hkdf_extract_sha512, 1, pattern(13, 11, 2), "", "", 0, ""));
-        24 -> ask(:pqc_key_deriver, request(25, :pqc_derive_cipher_key_sha512, 5, "", pattern(12, 13, 4), "", 0, ""));
-        25 -> ask(:pqc_cipher, request(26, :pqc_aes256_gcm_open, 6, from_hex(box_6()), "", pattern(12, 9, 7), 0, ""));
-        26 -> ask(:pqc_cipher, request(27, :pqc_cipher_keep_key, 0 - 1, "", "", "", 0, pattern(32, 5, 1)));
-        27 -> ask(:pqc_cipher, request(28, :pqc_aes256_gcm_open, 0 - 1, from_hex(box_given()), pattern(7, 11, 2), pattern(12, 9, 7), 0, ""));
-        28 -> ask(:pqc_cipher, request(29, :pqc_aes256_gcm_seal, 0 - 1, pattern(33, 7, 3), pattern(7, 11, 2), "", 0, ""));
-        29 -> ask(:pqc_cipher, request(30, :pqc_aes256_gcm_open, 0 - 1, answer.data, pattern(7, 11, 2), answer.nonce, 0, ""));
+        10 -> both(ask(:pqc_key_deriver, request(11, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, "")), ask(:pqc_key_deriver, request(12, :pqc_derive_cipher_key_sha384, 4, "", pattern(12, 13, 4), "", 0, "")));
+        11 -> :pqc_done;
+        12 -> ask(:pqc_cipher, request(13, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
+        13 -> both(ask(:pqc_cipher, request(14, :pqc_aes256_gcm_open, 8, answer.data, pattern(20, 11, 2), answer.nonce, 0, "")), ask(:pqc_cipher, request(15, :pqc_aes256_gcm_open, 8, answer.data, pattern(21, 11, 2), answer.nonce, 0, "")));
+        14 -> :pqc_done;
+        15 -> ask(:pqc_cipher, request(16, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
+        16 -> ask(:pqc_cipher, request(17, :pqc_aes256_gcm_seal, 99, pattern(100, 7, 3), "", "", 0, ""));
+        17 -> ask(:pqc_cipher, request(18, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), "", pattern(12, 9, 7), 0, ""));
+        18 -> ask(:pqc_cipher, request(19, :pqc_aes256_gcm_open, 8, pattern(40, 7, 3), "", pattern(11, 9, 7), 0, ""));
+        19 -> ask(:pqc_cipher, request(20, :pqc_aes256_gcm_open, 8, pattern(5, 7, 3), "", pattern(12, 9, 7), 0, ""));
+        20 -> ask(:pqc_cipher, request(21, :pqc_forget_key, 7, "", "", "", 0, ""));
+        21 -> ask(:pqc_cipher, request(22, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), "", "", 0, ""));
+        22 -> ask(:pqc_key_deriver, request(23, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 12241, ""));
+        23 -> ask(:pqc_key_deriver, request(24, :pqc_hkdf_expand_sha384, 1, "", pattern(10, 13, 4), "", 48, ""));
+        24 -> ask(:pqc_key_deriver, request(25, :pqc_not_an_operation, 3, "", "", "", 0, ""));
+        25 -> ask(:pqc_key_deriver, request(26, :pqc_keep_secret, 0, "", "", "", 0, pattern(22, 3, 9)));
+        26 -> ask(:pqc_cipher, request(27, :pqc_cipher_keep_key, -1, "", "", "", 0, pattern(32, 5, 1)));
+        27 -> ask(:pqc_key_deriver, request(28, :pqc_forget_key, 5, "", "", "", 0, ""));
+        28 -> ask(:pqc_key_deriver, request(29, :pqc_hmac_sha384, 5, pattern(50, 7, 3), "", "", 0, ""));
+        29 -> both(ask(:pqc_key_deriver, request(30, :pqc_hkdf_extract_sha512, 1, pattern(13, 11, 2), "", "", 0, "")), ask(:pqc_key_deriver, request(31, :pqc_hkdf_extract_sha512, 2, pattern(13, 11, 2), "", "", 0, "")));
+        30 -> :pqc_done;
+        31 -> both(ask(:pqc_key_deriver, request(32, :pqc_derive_cipher_key_sha512, 9, "", pattern(12, 13, 4), "", 0, "")), ask(:pqc_key_deriver, request(33, :pqc_derive_cipher_key_sha512, 10, "", pattern(12, 13, 4), "", 0, "")));
+        32 -> :pqc_done;
+        33 -> ask(:pqc_cipher, request(34, :pqc_aes256_gcm_seal, 11, pattern(33, 7, 3), "", "", 0, ""));
+        34 -> ask(:pqc_cipher, request(35, :pqc_aes256_gcm_open, 12, answer.data, "", answer.nonce, 0, ""));
         _: int64 -> ended()
     }
 }
@@ -166,13 +176,26 @@ fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
     end
 }
 
-// The data of an answer in hex. A sealed message cannot be known beforehand, because its nonce holds random
-// bytes: for one, the line gives its length, its nonce's length and the count in the nonce's last four bytes.
+// What came back with an answer. An opened message is the plaintext the script sealed, so its bytes are printed.
+// Everything else is made from a random secret: for a sealed message the line gives its length and its nonce's
+// length and count, and for the rest the length.
 fn show_data(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
-    case answer.op == :pqc_aes256_gcm_seal and answer.answer == :pqc_done of {
-        true -> show_sealed(answer.data, answer.nonce);
-        false -> show_hex(answer.data, 0)
+    case answer.op == :pqc_aes256_gcm_open of {
+        true -> show_hex(answer.data, 0);
+        false -> case answer.op == :pqc_aes256_gcm_seal and answer.answer == :pqc_done of {
+            true -> show_sealed(answer.data, answer.nonce);
+            false -> show_length(length_bytes(answer.data))
+        }
     }
+}
+
+fn show_length(n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(n);
+        print(" bytes")
+    produces
+        pure :pqc_done
+    end
 }
 
 fn show_sealed(data: string, nonce: string) -> atom {
@@ -185,53 +208,6 @@ fn show_sealed(data: string, nonce: string) -> atom {
         _: atom <- show_hex(nonce, 8)
     produces
         pure :pqc_done
-    end
-}
-
-// Messages that tests/key_actor_kat/expected.py sealed, with the nonce pattern (12, 9, 7), under the keys the
-// actors must hold: `python3 expected.py --boxes` prints them. The cipher can open one only with the right key.
-fn box_4() -> string {
-    "5aa3c611a74cf85fc4efd019e3b38163f371c00742b771006b2fe1ff6e6180c3d3875815b036000f5adac4976f8c3c707bbe00628ed7878c289a3378712e3e653fa77883f6f81e21f4d40905d5977177012165075ab9660090f3260eb5e5133a02b3b58336eaf3dbde494b24b051910708ef8602"
-}
-
-fn box_6() -> string {
-    "7b8d57db0bf7eba96841a2626a249d6c34b6c58f5403d434fc553e304d5df75b7f7f034c1e2d34f68ffecdcbbfd874bbfd"
-}
-
-fn box_given() -> string {
-    "03445f0c7eb810546ac8033625f7d1a749d1a6af24b255f6137562d38e7fb51ddb0e2710f5e9b92d58c63dfb1f13f70d43"
-}
-
-fn hex_value(c: int64) -> int64 {
-    case c >= 97 of {
-        true -> c - 87;
-        false -> c - 48
-    }
-}
-
-// The bytes a hex string spells.
-fn from_hex(text: string) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        out: string <- bytes_of(hex_from(text, length_bytes(text) / 2, none))
-    produces
-        pure out
-    end
-}
-
-fn hex_from(text: string, left: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case left of {
-        0 -> after;
-        n: int64 -> hex_from(text, n - 1, with_front(hex_byte(text, n - 1), after))
-    }
-}
-
-fn hex_byte(text: string, i: int64) -> int64 {
-    sequence proc[transport]
-        hi: int64 <- byte_at(text, 2 * i);
-        lo: int64 <- byte_at(text, 2 * i + 1)
-    produces
-        pure 16 * hex_value(hi) + hex_value(lo)
     end
 }
 

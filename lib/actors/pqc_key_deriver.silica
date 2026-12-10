@@ -33,8 +33,6 @@
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
 // Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
-//   :pqc_keep_secret                 key: the secret bytes. Keeps them. Answer key_id: their handle.
-//                                    This is how a secret from outside the extension comes in.
 //   :pqc_hkdf_extract_sha384/512     key_id: the input keying material; data: the salt (may be empty).
 //                                    Keeps the PRK. Answer key_id: its handle.
 //   :pqc_hkdf_expand_sha384/512      key_id: a PRK (48 or 64 bytes); info: the context; length: bytes wanted.
@@ -46,8 +44,11 @@
 //                                    Answer :pqc_done or :pqc_hmac_tag_mismatch.
 //   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
 //
-// A shared secret from :pqc_kem arrives here as a hand-over (a request whose answer field is :pqc_handoff): this
-// actor keeps it and answers :pqc_kem's requester, with the handle, in :pqc_kem's place.
+// No request brings a secret in from the program, and none gives one out. The secrets kept here are made in the
+// extension: a shared secret from :pqc_kem arrives as a hand-over (a request whose answer field is :pqc_handoff),
+// which this actor keeps and answers, with the handle, in :pqc_kem's place; and every other secret here is
+// derived from one of those. A hand-over is a message between the extension's own actors, not a request for
+// programs.
 //
 // Answers other than :pqc_done
 //   :pqc_unknown_key            this actor keeps nothing under key_id
@@ -85,7 +86,6 @@ fn taken_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data
 
 fn served(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
-        :pqc_keep_secret -> kept(request, state, request.key);
         :pqc_hkdf_extract_sha384 -> with_secret(request, state, :pqc_extract, :pqc_sha384);
         :pqc_hkdf_extract_sha512 -> with_secret(request, state, :pqc_extract, :pqc_sha512);
         :pqc_hkdf_expand_sha384 -> with_secret(request, state, :pqc_expand, :pqc_sha384);
