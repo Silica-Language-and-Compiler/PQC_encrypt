@@ -1,0 +1,121 @@
+# Using the extension on boards
+
+This guide is for people who put the extension on a board and build programs for it, or who add a new board. It explains how boards take part in post-quantum communication, how differences between boards are handled, and what to do for each kind of change.
+
+The design behind it, for people implementing it, is in [partner-protocol.md](partner-protocol.md). How packages are built is in [packaging.md](packaging.md).
+
+## What works today, and what is planned
+
+| | NUCLEO-L476RG | ESP32-S3 | Linux, macOS |
+|---|---|---|---|
+| AES-256-GCM encryption and decryption | Tested 2026-12-09 (from flash) | Tested 2026-12-09 (from RAM) | Tested |
+| Hashes, HMAC, HKDF, ML-KEM-1024, ML-DSA-87 | Too large so far | Not yet run (needs code in flash) | Tested on macOS; Linux needs a current compiler |
+| Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
+| Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
+| Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
+| Checking signed firmware (LMS) | Planned | Planned | Planned |
+
+Sections marked **(planned)** below describe how things will work once they are built.
+
+## How boards communicate
+
+Each device that uses the extension is a **partner**: a Nucleo, an ESP32-S3, a Linux machine or a BEES node.
+
+- **Partners talk to each other directly.** Two partners agree on fresh keys with ML-KEM-1024 and then encrypt with AES-256-GCM. Only those two devices ever have the keys. A device in between cannot read the messages, even one that carries them.
+- **Partners are subservient to one controller.** A partner talks only to the devices its controller has approved. It takes commands only from its controller. It installs only firmware signed by the firmware authority.
+- **Any device can be the controller**, including a BEES node, as long as its board pack says it can hold the role. The controller is in charge of trust: it is not in the path of the messages.
+- **A bridge carries messages between links.** The Nucleo has only a UART. To reach a device on Wi-Fi or Bluetooth, it connects by UART to a device that has those links, such as an ESP32-S3 or a Linux machine. That device forwards the Nucleo's encrypted messages without being able to read them. The Nucleo remains a full partner.
+
+So a Nucleo on a UART, an ESP32-S3 on Wi-Fi and a Linux machine on Ethernet can all talk to each other end to end. Each uses the same protocol code. Only the parts below it differ.
+
+## How differences between boards are handled
+
+Boards differ in memory, in links (UART, Bluetooth, Wi-Fi), and in extra hardware, such as a secure element or an add-on radio. Two boards of the same kind can differ too. None of these differences go into the shared code in `lib/`. They go in layers on top of it:
+
+```
+lib/                                   the same on every device: algorithms, protocol, controller
+boards/<target>/                       one kind of board: its board pack
+boards/<target>/variants/<name>/       one variant of that board, with different or extra hardware
+```
+
+A build lays the layers over each other in that order. If a board pack has a module with the same name as one in `lib/`, the pack's module is used instead. A variant's module likewise replaces the pack's.
+
+| Layer | What goes in it | Example |
+|---|---|---|
+| `lib/` | Anything that is the same on every device | ML-KEM-1024, the handshake, the controller role |
+| Board pack | What every board of that kind needs that others do not | The Nucleo's smaller AES-GCM; the ESP32-S3's Bluetooth link |
+| Variant | What only some boards of that kind have | An ESP32-S3 with a secure element to hold its keys |
+
+A pack or variant also has a manifest, `pack.json` **(planned)**. It says which links the board has, which roles it can take (partner, controller, bridge), whether it can sign its own data, and where it keeps its keys. See [partner-protocol.md](partner-protocol.md#the-pack-manifest).
+
+Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds one module: a version of `pqc_aes256_gcm` that is small enough for the Nucleo.
+
+## Tasks
+
+### Run a test on a board
+
+Attach the board and run:
+
+```
+tools/board_test.sh ESP32-S3_raw aes_gcm_kat /dev/cu.usbserial-120
+BOARD_EXEC=flash tools/board_test.sh STM32-L476RG_raw aes_gcm_kat
+```
+
+The tool lays the board's pack over `lib/` and compiles the test with that board's cross compiler on this computer. Then it loads the program onto the board, runs it, and compares what it prints with the test's `expected.py`. It prints `PASS` or `FAIL` with the difference.
+
+- The cross compilers come from `../silica/binaries/silica-compiler-<target>`. Set `SILICA_BOARD_COMPILER` to use another.
+- On the ESP32-S3 the program is loaded into RAM, and nothing is written to flash.
+- On the Nucleo, programs are too large for RAM, so `BOARD_EXEC=flash` writes them to flash and runs them from there. Each run writes the flash once. The STM32L476's flash takes about 10,000 writes.
+- Build output goes to `build/board/<target>/<port>/`.
+
+Programs never run on Linux machines this way: a Linux machine compiles and runs its own programs with its own compiler.
+
+### Build a package for a board program
+
+```
+python3 tools/package.py --target nucleo --actors cipher --out ../my_board_app/pqc
+```
+
+A Nucleo package uses the modules of the Nucleo pack in place of the shared ones, and lists them under "from the board pack". See [packaging.md](packaging.md) for the options. Packages for other boards and for variants will choose their layers from `--board` and `--variant` options **(planned)**.
+
+### Replace a module for one kind of board
+
+Do this when a shared module does not fit a board, or when a board has hardware that does the job better.
+
+1. Put the new module in `boards/<target>/lib/`, in the same folder and with the same file name as the shared one, for example `boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica`.
+2. Keep the interface exactly the same: the module name, its exported functions and their parameters, buffer sizes, and results. Programs, actors and tests must not notice the change.
+3. If the shared module is generated, generate the board's version too, with a generator in `boards/<target>/tools/`. Reuse the shared generator for everything that does not change, as `boards/STM32-L476RG_raw/tools/gen_aes256_gcm.py` does.
+4. Check the module on your computer with the shared test, then on the board with `tools/board_test.sh`. Both must pass.
+5. Never change `lib/` or `tools/gen_*.py` to suit one board.
+
+### Add a variant of a board **(planned)**
+
+Do this when some boards of a kind have different or extra hardware, such as a Nucleo with an add-on radio.
+
+1. Create `boards/<target>/variants/<name>/`.
+2. Add only what differs: a link actor for the extra hardware, a key store for a secure element, or a module that uses an accelerator. Everything else comes from the board pack.
+3. Write its `pack.json` with the links and roles the variant has.
+4. Test it with `tools/board_test.sh`, naming the variant.
+
+### Add a new kind of board
+
+1. Make sure Silica supports the board: a cross compiler and board tools under the Silica repository's `compiler/src/emitter/<target>/board/`.
+2. Create `boards/<target>/` and its `pack.json` **(planned)**.
+3. Run the tests with `tools/board_test.sh <target> <test>`. Where a module does not fit, replace it as described above.
+4. Write a link actor for each of the board's links **(planned)**.
+5. Add the board to the table at the top of this guide.
+
+### Set up a group of devices **(planned)**
+
+1. **Choose a controller.** Any device whose pack lists the `controller` role can be one, including a BEES node.
+2. **Enroll each device**, once, over a cable, before it is deployed. The device makes its own keys. It stores the controller's public key and the firmware authority's public key. The controller records the device and what it may do.
+3. **Approve who talks to whom.** The controller sends each device the list of peers it may talk to.
+4. **Deploy.** Devices then start sessions with their peers on their own. A Nucleo reaches devices beyond its UART through a bridge.
+5. **Manage.** From the controller you can add or revoke a device, force new keys, move the controller role to another device, announce firmware, or wipe a device. A wiped device, or every device of a lost controller, must be enrolled again over a cable.
+
+## Things to keep in mind
+
+- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt today. Being a full partner requires smaller versions of ML-KEM, Keccak and SHA-512 in its pack. It will never sign its own data, because ML-DSA-87 does not fit.
+- **A nonce must never repeat under one key.** The partner protocol takes care of this. A program that calls `pqc_aes256_gcm` directly must make sure itself that no nonce is used twice with the same key.
+- **Randomness.** Keys are made with Silica's `random_bytes`. On the ESP32-S3 it is truly random only while the radio or the ADC entropy source is on.
+- **Firmware is signed elsewhere.** LMS signing must never reuse a one-time key, so it is done by the build system or a hardware security module, never by a board. Boards only check signatures.

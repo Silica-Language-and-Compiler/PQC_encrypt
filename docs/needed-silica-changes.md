@@ -2,7 +2,7 @@
 
 *Written 2026-12-07. Tested against `silica-999895-macos-applesilicon`.*
 
-Status updated 2026-12-08 against Silica main and the open branches named below.
+Status updated 2026-12-09 against Silica main 57135acaf6.
 
 PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for project-bees and for any other Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
 
@@ -10,7 +10,7 @@ This document lists the changes to Silica that would make that work fast and saf
 
 "Tested" means the behaviour was checked on the compiler named above. Every other item comes from the specification or from what the algorithms need.
 
-Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS and both boards contain them (PR #108); the Linux x86-64 compiler follows in a separate PR, and the Linux AArch64 one is still to be built. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113): the Mac, ESP32-S3 and STM32 compilers on main contain them, together with main's foreign-call change; the rebuilt Linux x86-64 compiler is one commit behind on branch pqc-byte-order, awaiting a second merge. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. Items 11 and 18 are implemented in branch pqc-bulk-buffer, verified on macOS only so far, with the spec being written and no PR yet; the bulk built-ins take whole buffers only, so item 10 (buffer views) is next after them, and until views exist, code that works on part of a buffer keeps its own loop. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
+Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS, both boards and Linux x86-64 contain them. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113, with the Linux x86-64 compiler in PR #115). Items 11 and 18 are merged in Silica main (PR #116, merge 57135acaf6), with spec §22.3.7; the published Mac, ESP32-S3, STM32 and Linux x86-64 compilers contain them. The published Linux AArch64 compiler (`silica-999921-linux-aarch64`) predates every item in this document, although the source on main has them all; it must be built and published on that platform. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. The bulk built-ins take whole buffers only, so item 10 (buffer views) is next, and until views exist, code that works on part of a buffer keeps its own loop. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
 
 ## Summary
 
@@ -25,15 +25,16 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 7 | Bitwise operators on every unsigned width | Should have | Done — merged (PR #107); spec §7.3.1 updated, trials for every width |
 | 8 | Read-only constant tables in flash | Should have | Planned (not started) |
 | 9 | Byte-order loads and stores | Should have | Done — merged (PR #113), as `read_buf_le16/32/64`, `read_buf_be16/32/64` and the matching `write_buf_*` |
-| 10 | Buffer views | Should have | Planned, next after items 11 and 18 (moved up 2026-12-09) |
-| 11 | Bulk copy and fill | Should have | Implemented on branch pqc-bulk-buffer, as `copy_buf`, `fill_buf` (item 11); macOS verified |
+| 10 | Buffer views | Should have | Planned, next now that items 11 and 18 are merged |
+| 11 | Bulk copy and fill | Should have | Done — merged (PR #116), as `copy_buf` and `fill_buf` |
 | 12 | Bounds-check hoisting | Should have | Planned (not started) |
 | 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Planned (not started) |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
+| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Not investigated |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
-| 18 | Buffer XOR builtin | Should have | Implemented on branch pqc-bulk-buffer, as `xor_buf` (item 18); macOS verified |
+| 18 | Buffer XOR builtin | Should have | Done — merged (PR #116), as `xor_buf` |
 | 19 | Constant-time buffer equality builtin | Must have | Done — merged (PR #113), as `con_time_buf_eq` |
 
 ## Completeness
@@ -42,25 +43,26 @@ As of 2026-12-09.
 
 | # | Implemented | Spec | Trials | macOS verified | Linux x86-64 verified | Linux AArch64 verified | Boards compiled | Boards run | Merged to main | In a release |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 1 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
 | 2 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 3 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 4 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 5 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 6 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 7 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 5 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
+| 6 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
+| 7 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
 | 8 | — | — | — | — | — | — | — | — | — | — |
 | 9 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 10 | — | — | — | — | — | — | — | — | — | — |
-| 11 | ✅ | ◐ | ✅ | ✅ | — | — | — | — | — | — |
+| 11 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 12 | — | — | — | — | — | — | — | — | — | — |
 | 13 | — | — | — | — | — | — | — | — | — | — |
 | 14 | — | — | — | — | — | — | — | — | — | — |
-| 15 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 15 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
 | 16 | — | — | — | — | — | — | — | — | — | — |
 | 17 | ✅ | n/a | — | ◐ | n/a | n/a | n/a | n/a | ✅ | — |
-| 18 | ✅ | ◐ | ✅ | ✅ | — | — | — | — | — | — |
+| 18 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
 | 19 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 20 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -69,9 +71,10 @@ Notes:
 - Item 17: macOS is partial because the trials do not exercise the project Makefile.
 - Items 2, 3, 4 and 19: Linux x86-64 verified on 2026-12-08 with the compiler built from branch pqc-ct-buf-eq (con_time, entropy and inline_fn suites pass). The ESP32-S3 and STM32 outputs, runtime included, assemble with each board's assembler.
 - Items 2 and 3 are merged in PR #109. Item 4 is merged in PR #110.
-- Items 9 and 19 are merged in PR #113, with the Mac, ESP32-S3 and STM32 compilers that contain them. The rebuilt Linux x86-64 compiler is one commit behind on branch pqc-byte-order.
-- "Boards run" means executed in QEMU or on hardware. That is not yet possible from the Mac used. The CI emulator run after merge will be the first.
-- The published compilers for macOS and both boards are merged (PR #108); the Linux x86-64 compiler follows in a separate PR.
+- Items 9 and 19 are merged in PR #113, with the Mac, ESP32-S3 and STM32 compilers that contain them. The Linux x86-64 compiler containing them is merged in PR #115.
+- Items 11 and 18 are merged in PR #116 (merge 57135acaf6). Their source is in all five emitter trees. The published Mac, ESP32-S3 and STM32 compilers (commit 1bf7a4071b) and the Linux x86-64 compiler (commit ab8bc764e9) contain `copy_buf`, `fill_buf` and `xor_buf`; the commit messages record that the Linux x86-64 compiler passes the bulk_buffer, byte_order, con_time, memory_region, buffer element width and bitwise suites, and that the board compilers compile the bulk_buffer_addition suite and their output assembles. Spec §22.3.7 is complete.
+- Linux AArch64: `binaries/silica-compiler-linux_aarch64` links to `silica-999921-linux-aarch64`. It contains none of `bxor`, `rotl`, `random_bytes`, `con_time_buf_eq`, `read_buf_le32`, `inline_fn`, `copy_buf`, `fill_buf` or `xor_buf` (checked with `strings`). The published Linux AArch64 compiler therefore predates all of these items, although the source on main has them. A build and publish on that platform is needed before any of them can be verified there.
+- "Boards run" means executed on a board or in an emulator. Both ESP32-S3 boards and the NUCLEO-L476RG are now attached, and PQC's `tools/board_test.sh` ran `aes_gcm_kat` on all three on 2026-12-09 (see the README). The column records Silica's own trials. It is ✅ only for items whose trials passed on both board targets in these runs: `/Volumes/2T/silica_trial_runs/20261208-092108` (ESP32-S3_raw and STM32-L476RG_raw) and `/Volumes/2T/silica_trial_runs/20261208-183608` (ESP32-S3_raw). Items 1, 5, 6 and 7 are covered by `bitwise_addition`: 314 trials passed on the Nucleo (run 20261208-092108) and the suite ran on both ESP32-S3 boards in both ESP32 runs with no failure (the 20261208-183608 run had none at all). Item 15 is covered by `functions_addition/fn_named_m_one_letter_names`, in a suite that passed on the Nucleo (671 passed, one unrelated trial skipped) and on the ESP32-S3. The one failure in each of the 20261208-092108 board runs is unrelated (transport_etf_list_sum on the ESP32-S3, a foreign call with more than six argument words on the Nucleo). Items 2, 3, 4 and 19 (suites inline_fn_addition, entropy_addition, con_time_addition), item 9 (byte_order_addition) and items 11 and 18 (bulk_buffer_addition) do not appear in any of these board reports, because those suites or their compilers came after the runs, so their cell stays —. No suite for these items is in a board skip file.
 
 ---
 
@@ -186,9 +189,11 @@ These give large speed and memory gains, mostly on the board.
 
 **Asked for:** A constant buffer literal that is immutable and that the linker places in read-only memory (flash on raw targets). Reads with `read_buf` work as usual; writes are a compile error.
 
+The board AES computes its S-box as a Boolean circuit with no table (`con_time_fn sbox` in `boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica`), because a table lookup indexed by a secret byte would leak timing. Constant tables therefore help the board AES path only for small tables such as the round constants; the larger gains are for the ML-KEM, ML-DSA and SHA tables.
+
 ### 9. Byte-order loads and stores
 
-**Status:** Done — merged in Silica main (PR #113). The Linux x86-64 compiler is one commit behind on branch pqc-byte-order, awaiting a second merge.
+**Status:** Done — merged in Silica main (PR #113); the Linux x86-64 compiler is merged in PR #115.
 
 **Why:** Hashes read and write their message words as big-endian (SHA-2) or little-endian (Keccak) 32- and 64-bit words. ML-KEM and ML-DSA pack and unpack coefficients to and from bytes all the time.
 
@@ -196,11 +201,11 @@ These give large speed and memory gains, mostly on the board.
 
 **Asked for:** Built-ins on `buf(L, Space, uint8, N)` such as `load_le32`, `load_le64`, `load_be32`, `load_be64` and the matching stores, with one bounds check per word.
 
-**Silica (2026-12-09):** Twelve built-ins: `read_buf_le16`, `read_buf_le32`, `read_buf_le64`, `read_buf_be16`, `read_buf_be32`, `read_buf_be64`, and `write_buf_le16`, `write_buf_le32`, `write_buf_le64`, `write_buf_be16`, `write_buf_be32`, `write_buf_be64`. The call shape is `(buffer, offset)` for reads and `(buffer, offset, value)` for writes. There is no region argument, as with `read_buf` / `write_buf`. The offset is a byte offset at any alignment. The buffer must be `buf(L, Space, uint8, N)`. A read returns exactly `uint16`, `uint32` or `uint64`; a write's value must be exactly that type, so nothing is silently truncated. There is one bounds check per word, `offset + W <= N`. A literal offset out of range is E2314; a run-time one ends the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The calls need `mem(Space)` (E3002) and may not be used inside a `con_time_fn` (E4056). Other errors: E2003 (non-uint8 buffer, or wrong value or result type), E2010 (not a buffer) and E2005 (argument count). The byte order is the same on every target. It is specified in `silica-specification.md` §22.3.6. The names differ from the `load_le32` names originally asked for. It is in Silica PR branch pqc-byte-order (commits 6ad590e15e code, a64379aef0 trials and spec, bfec7528c2 published compilers). That branch is built on pqc-ct-buf-eq, so merging it also brings in item 19.
+**Silica (2026-12-09):** Twelve built-ins: `read_buf_le16`, `read_buf_le32`, `read_buf_le64`, `read_buf_be16`, `read_buf_be32`, `read_buf_be64`, and `write_buf_le16`, `write_buf_le32`, `write_buf_le64`, `write_buf_be16`, `write_buf_be32`, `write_buf_be64`. The call shape is `(buffer, offset)` for reads and `(buffer, offset, value)` for writes. There is no region argument, as with `read_buf` / `write_buf`. The offset is a byte offset at any alignment. The buffer must be `buf(L, Space, uint8, N)`. A read returns exactly `uint16`, `uint32` or `uint64`; a write's value must be exactly that type, so nothing is silently truncated. There is one bounds check per word, `offset + W <= N`. A literal offset out of range is E2314; a run-time one ends the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The calls need `mem(Space)` (E3002) and may not be used inside a `con_time_fn` (E4056). Other errors: E2003 (non-uint8 buffer, or wrong value or result type), E2010 (not a buffer) and E2005 (argument count). The byte order is the same on every target. It is specified in `silica-specification.md` §22.3.6. The names differ from the `load_le32` names originally asked for. It is merged in Silica main (PR #113; commits 6ad590e15e code, a64379aef0 trials and spec, bfec7528c2 published compilers), together with item 19.
 
 ### 10. Buffer views
 
-**Status:** Planned, next after items 11 and 18 (moved up 2026-12-09): the bulk built-ins take whole buffers only, so views are how a sub-range is named.
+**Status:** Planned, next now that items 11 and 18 are merged: the bulk built-ins take whole buffers only, so views are how a sub-range is named.
 
 **Why:** ML-DSA works one polynomial at a time inside larger key and signature buffers. Hash functions absorb parts of larger messages.
 
@@ -210,7 +215,7 @@ These give large speed and memory gains, mostly on the board.
 
 ### 11. Bulk copy and fill
 
-**Status:** Implemented on Silica branch pqc-bulk-buffer (commits d5bf04f80d code, 4b5acb36b8 trials); verified on macOS only so far (Linux x86-64 and board builds in progress); spec being written; not yet in a PR.
+**Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS and Linux x86-64; the board compilers compile it and the output assembles. Not yet run on a board.
 
 **Why:** Copying keys and seeds, absorbing blocks into a hash state, and wiping secrets.
 
@@ -218,7 +223,7 @@ These give large speed and memory gains, mostly on the board.
 
 **Asked for:** `buf_copy(dst, dst_off, src, src_off, n)` and `buf_fill(b, off, n, value)`, emitted as tight loops with one bounds check per call.
 
-**Silica (2026-12-09):** `copy_buf(dst, src)` and `fill_buf(b, value)`. The offset-and-count forms asked for (`buf_copy(dst, dst_off, src, src_off, n)`, `buf_fill(b, off, n, value)`) were NOT adopted: Lee chose whole buffers only, for safety. An offset or count that is in range but wrong gives a silently partial copy or fill, so sub-ranges are to come from buffer views (item 10). There is no region argument, as with `read_buf` / `write_buf`. `dst` and `src` may be in different regions and spaces; the sequence declares `mem(Space)` for each buffer's space, and a missing one is E3002. The lengths must be equal: two different literal lengths are E2313, and lengths that differ only at run time end the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The length is checked once per call. Both buffers have exactly the same element type, one of `uint8` to `uint64` or `int8` to `int64`; otherwise E2003. The value of `fill_buf` has exactly the buffer's element type, so nothing is truncated silently. A non-buffer argument is E2010 and a wrong argument count is E2005. The same buffer as `dst` and `src` is allowed (`copy_buf` then changes nothing), and a zero-length buffer is valid and does nothing. The running time depends only on the length. `fill_buf(b, 0)` is an ordinary write that an optimiser may remove if the buffer is not read again; `zeroize` is the call for wiping secrets. The calls may not be used inside a `con_time_fn` (E4056). It is in Silica branch pqc-bulk-buffer.
+**Silica (2026-12-09):** `copy_buf(dst, src)` and `fill_buf(b, value)`. The offset-and-count forms asked for (`buf_copy(dst, dst_off, src, src_off, n)`, `buf_fill(b, off, n, value)`) were NOT adopted: Lee chose whole buffers only, for safety. An offset or count that is in range but wrong gives a silently partial copy or fill, so sub-ranges are to come from buffer views (item 10). There is no region argument, as with `read_buf` / `write_buf`. `dst` and `src` may be in different regions and spaces; the sequence declares `mem(Space)` for each buffer's space, and a missing one is E3002. The lengths must be equal: two different literal lengths are E2313, and lengths that differ only at run time end the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The length is checked once per call. Both buffers have exactly the same element type, one of `uint8` to `uint64` or `int8` to `int64`; otherwise E2003. The value of `fill_buf` has exactly the buffer's element type, so nothing is truncated silently. A non-buffer argument is E2010 and a wrong argument count is E2005. The same buffer as `dst` and `src` is allowed (`copy_buf` then changes nothing), and a zero-length buffer is valid and does nothing. The running time depends only on the length. `fill_buf(b, 0)` is an ordinary write that an optimiser may remove if the buffer is not read again; `zeroize` is the call for wiping secrets. The calls may not be used inside a `con_time_fn` (E4056). It is specified in `silica-specification.md` §22.3.7 and merged in Silica main (PR #116).
 
 ### 12. Bounds-check hoisting
 
@@ -236,12 +241,14 @@ These give large speed and memory gains, mostly on the board.
 
 **Status:** Not tested on the board.
 
-**Why:** ML-DSA-87 signing needs a working set of about 40 to 60 KB, even when the matrix A is generated one row at a time. The secret key alone is 4,896 bytes, and the signature 4,627 bytes.
+**Why:** The first estimate was that ML-DSA-87 signing needs a working set of about 40 to 60 KB, even when the matrix A is generated one row at a time. `lib/sig/pqc_mldsa87.silica` now holds a figure from its code, not from a run: an operation allocates one working buffer of 4,880 32-bit words (19.5 KB) and 1,536 bytes of scratch, about 21 KB, plus what SHA-3 needs, because the matrix A is never held and the private key's polynomials are unpacked each time they are used. That is more than the Nucleo has free, and the file says signing there needs a version that also streams w. The earlier 40 to 60 KB is an estimate made before the code existed; the 21 KB is the sum of the buffer sizes in the code. Peak stack and region use on the board have not been measured. The secret key alone is 4,896 bytes, and the signature 4,627 bytes.
+
+The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is not needed now, and this item can wait.
 
 **Asked for:**
 
 - Confirm that an actor on `STM32-L476RG_raw` can be given a region and stack of that size.
-- A compiler or runtime report of each actor's peak stack and region use, so a library can state and check its budget.
+- A compiler or runtime report of each actor's peak stack and region use, so a library can state and check its budget. The Nucleo runtime already reports each actor's high-water stack use through `get_actor_memory_usage` (`compiler/src/emitter/STM32-L476RG_raw/board/README.md`), which covers part of this ask. What remains is a report at compile time, and a region figure alongside the stack figure.
 
 ### 14. Optional hardware crypto intrinsics on hosts
 
@@ -258,7 +265,7 @@ These give large speed and memory gains, mostly on the board.
 
 ### 18. Buffer XOR
 
-**Status:** Implemented on Silica branch pqc-bulk-buffer (commits d5bf04f80d code, 4b5acb36b8 trials); verified on macOS only so far (Linux x86-64 and board builds in progress); spec being written; not yet in a PR.
+**Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS and Linux x86-64; the board compilers compile it and the output assembles. Not yet run on a board.
 
 **Why:** Block XOR is on hot paths. Keccak absorb XORs each 136- or 168-byte block into the 200-byte state, so it is in SHAKE and through it ML-KEM and ML-DSA. AES-256 CTR and GCM use it for the keystream and AddRoundKey. GHASH accumulates with it. XMSS bitmasks need thousands per signature. HMAC and HKDF use it for pads.
 
@@ -266,11 +273,11 @@ These give large speed and memory gains, mostly on the board.
 
 **Asked for:** An element-wise XOR builtin over buffers of any unsigned element type, so Keccak and AES can work on `uint64` or `uint32` words, not bytes. One bounds check per call, emitted as a tight loop. Name and signature to be decided, for example `buf_xor(region, dst, src, n)`.
 
-**Silica (2026-12-09):** `xor_buf(dst, src)` sets `dst[i]` to `dst[i] bxor src[i]`. The form asked for, `buf_xor(region, dst, src, n)` with a count, was NOT adopted: Lee chose whole buffers only, for safety, because a count that is in range but wrong gives a silently partial XOR; sub-ranges are to come from buffer views (item 10). There is no region argument, as with `read_buf` / `write_buf`. `dst` and `src` may be in different regions and spaces; the sequence declares `mem(Space)` for each buffer's space, and a missing one is E3002. The lengths must be equal: two different literal lengths are E2313, and lengths that differ only at run time end the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The length is checked once per call. Both buffers have exactly the same element type, `uint8`, `uint16`, `uint32` or `uint64` only (the rule of `bxor`), so Keccak and AES can work on words; otherwise E2003. A non-buffer argument is E2010 and a wrong argument count is E2005. The same buffer as `dst` and `src` is allowed (`xor_buf` then clears it), and a zero-length buffer is valid and does nothing. The running time depends only on the length. The calls may not be used inside a `con_time_fn` (E4056). It is in Silica branch pqc-bulk-buffer.
+**Silica (2026-12-09):** `xor_buf(dst, src)` sets `dst[i]` to `dst[i] bxor src[i]`. The form asked for, `buf_xor(region, dst, src, n)` with a count, was NOT adopted: Lee chose whole buffers only, for safety, because a count that is in range but wrong gives a silently partial XOR; sub-ranges are to come from buffer views (item 10). There is no region argument, as with `read_buf` / `write_buf`. `dst` and `src` may be in different regions and spaces; the sequence declares `mem(Space)` for each buffer's space, and a missing one is E3002. The lengths must be equal: two different literal lengths are E2313, and lengths that differ only at run time end the actor with `(:explicit, :buf_bounds)` (abort 71 in main). The length is checked once per call. Both buffers have exactly the same element type, `uint8`, `uint16`, `uint32` or `uint64` only (the rule of `bxor`), so Keccak and AES can work on words; otherwise E2003. A non-buffer argument is E2010 and a wrong argument count is E2005. The same buffer as `dst` and `src` is allowed (`xor_buf` then clears it), and a zero-length buffer is valid and does nothing. The running time depends only on the length. The calls may not be used inside a `con_time_fn` (E4056). It is specified in `silica-specification.md` §22.3.7 and merged in Silica main (PR #116).
 
 ### 19. Constant-time buffer equality
 
-**Status:** Done — merged in Silica main (PR #113). The Linux x86-64 compiler is one commit behind on branch pqc-byte-order, awaiting a second merge.
+**Status:** Done — merged in Silica main (PR #113); the Linux x86-64 compiler is merged in PR #115.
 
 **Why:** ML-KEM decapsulation compares the re-encrypted ciphertext with the received one, and must do so in constant time. MAC and tag checks need the same.
 
@@ -279,6 +286,15 @@ These give large speed and memory gains, mostly on the board.
 **Asked for:** A builtin that compares two buffers in constant time and returns an all-ones or all-zeros mask. It is a buffer form of `con_time_eq`. Name and signature to be decided.
 
 **Silica (2026-12-08):** `con_time_buf_eq(region, a, b)` compares two whole buffers of the same unsigned element type (`uint8`, `uint16`, `uint32` or `uint64`) in time that depends only on length. It returns a `uint64` mask: all ones if the buffers are equal, 0 otherwise. Buffers of different lengths compare unequal; differing literal lengths are a compile error (E2313). It needs the region's mem effect and may not be called inside a `con_time_fn` (E4056). It is specified in `silica-specification.md` §22.3.5. It is in Silica PR branch pqc-ct-buf-eq (commits 115dd9c338 and 1f48b52ef7); the second publishes the Mac, linux_x86_64, ESP32-S3 and STM32 compilers that contain it.
+
+
+### 20. Code size of AES-256-GCM on the Cortex-M4
+
+**Status:** Not investigated.
+
+**Why:** The Nucleo pack's word-wise AES (`boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica`) is about 101 KB of Cortex-M4 code, and the shared byte-wise module is 143 KB. That is more than SRAM1 can hold beside a program, so a Nucleo program runs from flash (PQC README). AES-256-GCM is usually a few KB of code. The cause has not been measured. A likely place to look is how `con_time_fn` and `inline_fn` bodies are expanded at call sites, since the S-box circuit is called for every byte of every round.
+
+**Asked for:** Find what makes it large and reduce it, so a Nucleo program can run from RAM.
 
 ---
 
@@ -314,6 +330,8 @@ The program compiles, then aborts with `[silica] abort: stack reservation failed
 A module listed in `silica.config` by a path outside the application, such as `../lib/pqc_sha512.silica`, gets its `.sams` and `.iface` files written into that library directory. A library shared by several applications then collects build output from all of them, and two applications built at the same time can overwrite each other's files.
 
 **Asked for:** An output-directory option, so each application's build output stays in its own tree.
+
+Until it exists, PQC's `tools/board_test.sh` copies `lib/` and the test into `build/board/<target>/<port>/` before it compiles. The reason, from the script, is that a library module writes its build output beside its source, and a board's output must not replace the host's. That is a workaround for this defect.
 
 ### 17. The project Makefiles do not link on macOS
 
