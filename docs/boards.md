@@ -15,7 +15,7 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
-| Checking signed firmware (LMS) | Planned | Planned | Planned |
+| Checking signed firmware (LMS) | Verification tested 2026-12-10 (from flash; too large beside the partner modules until smaller) | Not yet run | Verification tested on macOS and Linux AArch64 |
 
 Sections marked **(planned)** below describe how things will work once they are built.
 
