@@ -87,6 +87,7 @@ HEADER = LICENSE + """// pqc_mlkem1024: ML-KEM-1024, the module-lattice key-enca
 //   keygen(re, ek, rk, dk)                       a new key pair, from the system's random source
 //   encaps(re, ek, rx, ct, rs, ss)               a shared secret and its ciphertext, for the holder of dk
 //   decaps(rk, dk, rx, ct, rs, ss)               the shared secret, from the ciphertext
+//   check_encapsulation_key(re, ek)              whether ek may be used: the check encaps makes first, alone
 //
 //   ek   the encapsulation key (public): a buf of 1568 bytes       dk   the decapsulation key (secret): 3168 bytes
 //   ct   the ciphertext: 1568 bytes                                 ss   the shared secret: 32 bytes
@@ -131,7 +132,7 @@ HEADER = LICENSE + """// pqc_mlkem1024: ML-KEM-1024, the module-lattice key-enca
 
 use pqc_keccak;
 
-export keygen/4, keygen_from_seed/6, encaps/6, encaps_from_seed/8, decaps/6;
+export keygen/4, keygen_from_seed/6, encaps/6, encaps_from_seed/8, decaps/6, check_encapsulation_key/2;
 
 """
 
@@ -1047,11 +1048,21 @@ fn not_below_q(c: int64) -> int64 {
     }
 }
 
+// The check of an encapsulation key that FIPS 203 section 7.2 requires before it is used: every coefficient is
+// below q. (The section's other check, the key's length, is the buffer's type.) encaps makes this check itself;
+// it is offered alone for a program that wants to refuse a peer's key when it first receives it.
+fn check_encapsulation_key(@EK@) -> @ANSWER_EK@ {
+    case bad_coefficients(re, ek, 0, 0) of {
+        0 -> :pqc_done;
+        _: int64 -> :pqc_mlkem_bad_encapsulation_key
+    }
+}
+
 // ML-KEM.Encaps_internal, after the check of ek. The 32 random bytes are m.
 fn encaps_from_seed(@EK@, rm: region(LM, normal), m: buf(LM, normal, uint8, 32), @CT@, @SS@) -> @ANSWER_EK@ {
-    case bad_coefficients(re, ek, 0, 0) of {
-        0 -> encapsulated(re, ek, rm, m, rx, ct, rs, ss);
-        _: int64 -> :pqc_mlkem_bad_encapsulation_key
+    case check_encapsulation_key(re, ek) of {
+        :pqc_done -> encapsulated(re, ek, rm, m, rx, ct, rs, ss);
+        :pqc_mlkem_bad_encapsulation_key -> :pqc_mlkem_bad_encapsulation_key
     }
 }
 

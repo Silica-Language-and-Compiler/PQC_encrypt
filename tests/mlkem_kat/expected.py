@@ -253,7 +253,9 @@ def main():
         print(f"encaps {label} key {key.hex()}")
         print(f"decaps {label} pqc_done key {decaps(dk, ct).hex()}")
         print(f"decaps {label} pqc_done altered ciphertext key {decaps(dk, bad).hex()}")
+        print(f"check {label} pqc_done")
         print(f"encaps {label} first coefficient made 4095: pqc_mlkem_bad_encapsulation_key")
+        print(f"check {label} first coefficient made 4095: pqc_mlkem_bad_encapsulation_key")
         print(f"decaps {label} stored hash altered: pqc_mlkem_bad_decapsulation_key")
     print("random key pair: encaps pqc_done, decaps pqc_done, same secret: true")
 

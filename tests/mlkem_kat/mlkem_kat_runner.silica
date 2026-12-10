@@ -22,8 +22,10 @@
 // encapsulation with the message bytes (t * i + 5) mod 256, the decapsulation of that ciphertext, and the
 // decapsulation of the same ciphertext with one bit changed, which must give the other, rejection, secret.
 //
-// Then the refusals: an encapsulation key with a coefficient that is not below q, and a decapsulation key whose
-// stored hash is wrong. Last, a key pair and an encapsulation from the system's random source, which cannot be
+// Then the check of the encapsulation key on its own, and the refusals: an encapsulation key with a
+// coefficient that is not below q, which both encaps and the check alone must refuse, and a decapsulation key
+// whose stored hash is wrong. Last, a key pair and an encapsulation from the system's random source, which
+// cannot be
 // compared with a known answer: the line says only whether both sides got the same secret.
 
 use pqc_mlkem1024;
@@ -243,10 +245,17 @@ fn one_case(seed_step: int64, message_step: int64) -> atom {
         _: atom <- hex_32(rs, ss, 0);
         println("");
 
+        good_check: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key(re, ek);
+        _: atom <- label("check", seed_step, message_step, " ");
+        println(atom_name(good_check));
+
         _: atom <- make_first_coefficient_4095(re, ek);
         bad_ek: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
         _: atom <- label("encaps", seed_step, message_step, " first coefficient made 4095: ");
         println(atom_name(bad_ek));
+        bad_check: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key(re, ek);
+        _: atom <- label("check", seed_step, message_step, " first coefficient made 4095: ");
+        println(atom_name(bad_check));
 
         _: atom <- flip_3168(rk, dk, 3104, 1);
         bad_dk: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
