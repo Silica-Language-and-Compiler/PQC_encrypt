@@ -49,6 +49,8 @@
 //   :pqc_bad_key_length       the key is not 32 bytes
 //   :pqc_bad_nonce_length     the nonce is not 12 bytes
 //   :pqc_data_too_short       the data to open is shorter than a tag
+//   :pqc_gcm_message_too_long the message is longer than the 68719476704 bytes (2^39 - 256 bits) that
+//                             SP 800-38D allows under one nonce
 //   :pqc_gcm_tag_mismatch     the tag is not the message's: it was altered, or the key, nonce or additional
 //                             data differ from those it was sealed with
 //   :pqc_unknown_operation    op is none of the above
@@ -171,7 +173,10 @@ fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: 
 fn sealed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length_bytes(request.nonce) == 12 of {
         false -> refuse(request, state, :pqc_bad_nonce_length);
-        true -> answered(request, state, { answer: :pqc_done, data: seal(key, request.nonce, request.info, request.data) })
+        true -> case length_bytes(request.data) > 68719476704 of {
+            true -> refuse(request, state, :pqc_gcm_message_too_long);
+            false -> answered(request, state, { answer: :pqc_done, data: seal(key, request.nonce, request.info, request.data) })
+        }
     }
 }
 
@@ -180,7 +185,10 @@ fn opened(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
         false -> refuse(request, state, :pqc_bad_nonce_length);
         true -> case length_bytes(request.data) < 16 of {
             true -> refuse(request, state, :pqc_data_too_short);
-            false -> answered(request, state, open(key, request.nonce, request.info, request.data))
+            false -> case length_bytes(request.data) - 16 > 68719476704 of {
+                true -> refuse(request, state, :pqc_gcm_message_too_long);
+                false -> answered(request, state, open(key, request.nonce, request.info, request.data))
+            }
         }
     }
 }
@@ -258,7 +266,7 @@ fn open(key_text: string, nonce_text: string, aad_text: string, sealed_text: str
         _: atom <- pqc_strings@load_tag16(rt, tag, sealed_text, msg_n);
         _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
         _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        answer: :pqc_done | :pqc_gcm_tag_mismatch <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
         plaintext: string <- plaintext_if(answer, rm, msg_n, msg);
         _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
         _: atom <- zeroize(rk, key);
@@ -268,9 +276,10 @@ fn open(key_text: string, nonce_text: string, aad_text: string, sealed_text: str
     end
 }
 
-fn plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+fn plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
     case answer of {
         :pqc_done -> pqc_strings@text_of_msg(rm, msg_n, msg);
-        :pqc_gcm_tag_mismatch -> ""
+        :pqc_gcm_tag_mismatch -> "";
+        :pqc_gcm_message_too_long -> ""
     }
 }

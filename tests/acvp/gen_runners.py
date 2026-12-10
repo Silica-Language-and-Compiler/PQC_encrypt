@@ -142,7 +142,7 @@ fn gcm_open(id: string, key_hex: string, iv_hex: string, aad_hex: string, pt_hex
         _: atom <- load_16(rt, tag, tag_hex, 16, 0);
         _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
         _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        answer: :pqc_done | :pqc_gcm_tag_mismatch <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
         _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
         _: atom <- line("gcm_open", id);
         _: atom <- opened(answer, rm, msg_n, msg);
@@ -152,7 +152,7 @@ fn gcm_open(id: string, key_hex: string, iv_hex: string, aad_hex: string, pt_hex
     end
 }}
 
-fn opened(answer: :pqc_done | :pqc_gcm_tag_mismatch, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {{
+fn opened(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {{
     case answer of {{
         :pqc_done -> {{
             sequence proc[device_io]
@@ -165,6 +165,13 @@ fn opened(answer: :pqc_done | :pqc_gcm_tag_mismatch, rm: region(LM, normal), msg
         :pqc_gcm_tag_mismatch -> {{
             sequence proc[device_io]
                 print("pqc_gcm_tag_mismatch")
+            produces
+                pure :pqc_done
+            end
+        }};
+        :pqc_gcm_message_too_long -> {{
+            sequence proc[device_io]
+                print("pqc_gcm_message_too_long")
             produces
                 pure :pqc_done
             end

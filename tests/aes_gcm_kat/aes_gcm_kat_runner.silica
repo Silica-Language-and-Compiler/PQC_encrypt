@@ -205,7 +205,7 @@ fn one_case(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(
 
         _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
         _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        opened: :pqc_done | :pqc_gcm_tag_mismatch <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        opened: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
         _: atom <- label("open", al, ml);
         print(atom_name(opened));
         print(" ");
@@ -218,7 +218,7 @@ fn one_case(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(
         _: atom <- flip_tag_bit(rt, tag);
         _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
         _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        refused: :pqc_done | :pqc_gcm_tag_mismatch <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        refused: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
         _: atom <- label("open", al, ml);
         print(atom_name(refused));
         print(" ");

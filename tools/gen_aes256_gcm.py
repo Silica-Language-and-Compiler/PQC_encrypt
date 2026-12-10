@@ -246,6 +246,10 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 // open answers :pqc_done, or :pqc_gcm_tag_mismatch, in which case msg is left as it was: nothing of a message
 // that fails the check is decrypted. The tag is compared in constant time.
 //
+// SP 800-38D allows at most 2^39 - 256 bits in one message, which is 68719476704 bytes: beyond that the 32-bit
+// block counter would repeat. seal and open answer :pqc_gcm_message_too_long for a longer msg and do nothing to
+// it or to the tag. (The limit on the additional data, 2^61 bytes, is beyond any buffer.)
+//
 // A nonce must never be used twice with the same key: that breaks both the secrecy and the authentication of
 // GCM. The caller chooses the nonce and is responsible for this.
 //
@@ -632,7 +636,14 @@ fn aad({BOTH}, ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8,
 }}
 
 // Encrypts all msg_n bytes of msg in place and writes the 16-byte tag.
-fn seal({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {{
+fn seal({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_message_too_long {{
+    case msg_n > 68719476704 of {{
+        true -> :pqc_gcm_message_too_long;
+        false -> seal_all(rc, cx, gx, rm, msg_n, msg, rt, tag)
+    }}
+}}
+
+fn seal_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_message_too_long {{
     sequence proc[mem(normal)]
         _: atom <- write_buf(gx, 9, to_uint64(msg_n));
         _: atom <- crypt(rc, cx, rm, msg_n, msg, 0);
@@ -645,7 +656,14 @@ fn seal({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8
 
 // Checks the tag of the encrypted msg and, only if it is right, decrypts msg in place. A wrong tag is
 // answered :pqc_gcm_tag_mismatch and msg is left as it was.
-fn open({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch {{
+fn open({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
+    case msg_n > 68719476704 of {{
+        true -> :pqc_gcm_message_too_long;
+        false -> open_all(rc, cx, gx, rm, msg_n, msg, rt, tag)
+    }}
+}}
+
+fn open_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     sequence proc[mem(normal)]
         _: atom <- write_buf(gx, 9, to_uint64(msg_n));
         _: atom <- absorb_msg(rc, gx, rm, msg_n, msg, 0);
@@ -655,14 +673,14 @@ fn open({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8
     end
 }}
 
-fn decrypt_if(authentic: boolean, {CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> :pqc_done | :pqc_gcm_tag_mismatch {{
+fn decrypt_if(authentic: boolean, {CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     case authentic of {{
         true -> decrypted(rc, cx, rm, msg_n, msg);
         false -> :pqc_gcm_tag_mismatch
     }}
 }}
 
-fn decrypted({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> :pqc_done | :pqc_gcm_tag_mismatch {{
+fn decrypted({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     sequence
         _: atom <- crypt(rc, cx, rm, msg_n, msg, 0)
     produces
