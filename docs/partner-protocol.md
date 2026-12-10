@@ -138,13 +138,13 @@ Cortex-M4 code size of each module, measured on 2026-12-09 with `silica-999960-S
 |---|---|---|
 | `pqc_aes256_gcm` (Nucleo pack) | Sessions | 101 KB |
 | `pqc_hkdf`, `pqc_hmac` | Session keys | 58 KB, 75 KB |
-| `pqc_sha512` (SHA-384) | Transcript hash, HKDF | 120 KB |
-| `pqc_keccak` | ML-KEM | 105 KB |
+| `pqc_sha512` (SHA-384, Nucleo pack) | Transcript hash, HKDF | 70 KB (shared module: 120 KB) |
+| `pqc_keccak` (Nucleo pack) | ML-KEM | 100 KB (shared module: 105 KB) |
 | `pqc_mlkem1024` (Nucleo pack) | Handshake, identity | 288 KB (shared module: 389 KB) |
 | `pqc_sha256` + LMS verification | Firmware | 97 KB + not written |
 | `pqc_mldsa87` | Signing own data (optional) | 478 KB |
 
-- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 747 KB without firmware checking, and about 845 KB with SHA-256 for LMS, before the LMS module itself, the protocol, the links and the runtime. That is tight. Smaller pack versions of Keccak and SHA-512 would make room. ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
+- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 691 KB without firmware checking, and about 788 KB with SHA-256 for LMS, before the LMS module itself, the protocol, the links and the runtime. All of them pass their known-answer tests on the board. HMAC (75 KB) and HKDF (58 KB) have no smaller pack versions yet. ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
 
 Why the code is large on this board: for Cortex-M4 the compiler keeps AArch64-style 64-bit virtual registers in memory and saves them around every function, so even a one-line function costs about 870 bytes, and it emits the body of a tail-recursive function twice. Splitting work into more, smaller functions makes a module larger, not smaller. See item 20 of [needed-silica-changes.md](needed-silica-changes.md).
 - **ESP32-S3** (several MB of external flash, 512 KB SRAM): everything fits, ML-DSA included, once program code runs from flash (`BOARD_FLASH_FILES`).
@@ -159,6 +159,8 @@ ML-KEM-1024 on the NUCLEO-L476RG, measured on 2026-12-09 with `tests/mlkem_timin
 | Key generation | 1.50 s | 0.65 ms |
 | Encapsulation | 1.73 s | 0.73 ms |
 | Decapsulation | 2.81 s | 0.90 ms |
+
+With the pack's Keccak (24 rounds by tail recursion) each operation is about 2% slower: 1.53 s, 1.76 s and 2.84 s.
 
 The three runs of each operation differed by less than 0.1%. That is what constant-time code should show, but it does not prove it.
 
@@ -192,7 +194,7 @@ A cluster is a set of boards, such as several Nucleos, that acts as **one device
 - **Internal links.** The STM32L476 has six serial ports (USART1 to 3, UART4 and 5, LPUART1), so a board can be wired to several neighbours. They are link actors in the Nucleo pack.
 - **Every internal message is authenticated and encrypted.** Each pair of boards that talk has its own AES-256-GCM key and runs sessions as in "Sessions", with counters and replay protection. The keys come from the cluster's own enrollment, done in a trusted setting before the cluster is enrolled with its controller. Pairs could instead run the ML-KEM handshake between themselves. That gives forward secrecy at about 15 s per pair at each start.
 - **Members are variants.** Each member is a variant of its board's pack, such as `boards/STM32-L476RG_raw/variants/signer/`. A cluster description lists the members, their links and roles, and the one external identity.
-- **Sizes.** The front board's modules come to about 747 KB. The signer board's (ML-DSA-87 and Keccak) come to about 583 KB, and ML-DSA's 21 KB of working memory fits once code runs from flash.
+- **Sizes.** The front board's modules come to about 691 KB. The signer board's (ML-DSA-87 and Keccak) come to about 583 KB, and ML-DSA's 21 KB of working memory fits once code runs from flash.
 - **A controller cluster.** The controller board's flash left after its code, about 250 KB, holds about 150 registry entries with full ML-KEM public keys, or about 60 with ML-DSA keys as well. With fingerprints (below) it holds thousands.
 
 ### Fingerprints in place of keys (proposed)
@@ -239,7 +241,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 2. Write the message formats, the session actor and the controller role in `lib/`. Test them between two programs on pix and the Mac over TCP.
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
-5. Make the Nucleo pack's Keccak and SHA-512 smaller until a partner image fits with room for the protocol (ML-KEM is done: 288 KB, tested on the board). Then write the UART link. Test Nucleo to ESP32-S3 bridge to pix.
+5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.
 6. Write LMS verification and the firmware command.
 7. Add ML-DSA signing to the ESP32-S3 pack.
 8. Have `tools/package.py` read `pack.json`, and lay variants over packs.
