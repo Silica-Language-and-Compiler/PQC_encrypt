@@ -126,7 +126,7 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 
 ## Things to keep in mind
 
-- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, hash, derive keys and run ML-KEM-1024 today. The partner modules together come to about 691 KB, so a partner image fits, with about 300 KB left for the protocol, the links, firmware checking and the runtime. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
+- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, hash, derive keys and run ML-KEM-1024 today. The partner modules together come to about 677 KB, so a partner image fits, with about 320 KB left for the protocol, the links, firmware checking and the runtime. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
 - **Lock the debug port before deploying.** The Nucleo's on-board ST-LINK can read all of flash and RAM, keys included. Set the STM32's readout protection on a deployed board (level 2 is permanent). On the ESP32-S3, turn on flash encryption and turn JTAG off in eFuse.
 - **Keys are in plain flash on the Nucleo.** It has no secure element and no tamper detection, so a stolen board can give up its keys. Revoke a lost device from its controller at once.
 - **A Nucleo is easy to keep busy.** Each handshake costs it seconds. It must refuse handshakes from devices not in its trust list before any ML-KEM work, and limit how often it accepts them.
