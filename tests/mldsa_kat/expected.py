@@ -311,7 +311,47 @@ def self_check():
             (tmp / "bad.bin").write_bytes(bad)
             assert run("pkeyutl", "-verify", "-pubin", "-inkey", "pub.pem", "-in", "msg.bin", "-sigfile", "bad.bin", ok=False).returncode != 0
             assert run("pkeyutl", "-verify", "-pubin", "-inkey", "pub.pem", "-in", "msg.bin", "-sigfile", "sig.bin", ok=False).returncode == 0
-    print(f"all {len(CASES)} cases agree with {version.strip()}: public keys from a seed, deterministic signatures byte for byte, verification both ways")
+            for name, changed in malformed_hints(sig):
+                assert not verify_internal(pk, framed(message), changed), "this reference accepts a signature with " + name
+                (tmp / "bad.bin").write_bytes(changed)
+                refused = run("pkeyutl", "-verify", "-pubin", "-inkey", "pub.pem", "-in", "msg.bin", "-sigfile", "bad.bin", ok=False).returncode != 0
+                assert refused, "OpenSSL accepts a signature with " + name
+    print(f"all {len(CASES)} cases agree with {version.strip()}: public keys from a seed, deterministic signatures byte for byte, verification both ways, and the refusal of 8 malformed hint encodings of each signature")
+
+
+def malformed_hints(sig):
+    """A valid signature with each of eight changes to its hint encoding, which HintBitUnpack must refuse.
+
+    The hints are the last 83 bytes: 75 positions, then for each of the 8 rows the number of positions used up to
+    and including that row. Every change leaves the rest of the signature as it was.
+    """
+    counts = sig[4619:4627]
+    first = 0
+    for row in range(8):
+        if counts[row] - first >= 2:
+            break
+        first = counts[row]
+    else:
+        raise AssertionError("no row of this signature has two hints")
+    assert counts[7] < 75 and 1 <= counts[0] and counts[1] < 75, "this signature cannot take every change"
+
+    def change(*pairs):
+        out = bytearray(sig)
+        for at, value in pairs:
+            out[at] = value
+        return bytes(out)
+
+    p = 4544 + first
+    return [
+        ("two hint positions swapped", change((p, sig[p + 1]), (p + 1, sig[p]))),
+        ("a hint position repeated", change((p + 1, sig[p]))),
+        ("the first unused hint position not zero", change((4544 + counts[7], 1))),
+        ("the last hint position not zero", change((4618, 200))),
+        ("a hint count of 76", change((4626, 76))),
+        ("a hint count of 255", change((4626, 255))),
+        ("a hint count above the next", change((4619, counts[1] + 1))),
+        ("a hint moved to the next row", change((4619, counts[0] - 1))),
+    ]
 
 
 def main():
@@ -330,6 +370,8 @@ def main():
         altered_message = bytes([message[0] ^ 1]) + message[1:] if message else message
         altered_sig = sig[:100] + bytes([sig[100] ^ 1]) + sig[101:]
         print(f"verify {label}: {verdict(verify_internal(pk, framed(message), sig))}")
+        for name, changed in malformed_hints(sig):
+            print(f"verify {label} with {name}: {verdict(verify_internal(pk, framed(message), changed))}")
         print(f"verify {label} under another context: {verdict(verify_internal(pk, framed(message, b'other'), sig))}")
         print(f"verify {label} against an altered message: {verdict(verify_internal(pk, framed(altered_message), sig))}")
         print(f"verify {label} an altered signature: {verdict(verify_internal(pk, framed(message), altered_sig))}")

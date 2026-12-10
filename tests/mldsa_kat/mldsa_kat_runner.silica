@@ -19,8 +19,9 @@
 // from a reference ML-DSA-87 written from FIPS 204, which `expected.py --self-check` compares with OpenSSL.
 //
 // For each case: a key pair from a seed (byte i = (s * i + 1) mod 256), the deterministic signature of a message
-// (byte i = (7 * i + 3) mod 256) with an empty context, and four verifications: of that signature; of it with
-// one bit changed; of it against a message with one bit changed; and of it under another context.
+// (byte i = (7 * i + 3) mod 256) with an empty context, and its verifications: of that signature; of it with each
+// of eight changes to its hint encoding, which must all be refused (see "malformed hint encodings" below); of it
+// under another context; of it against a message with one bit changed; and of it with one bit changed.
 //
 // Then a signature with the context "label", which must differ and must verify only under that context; a
 // context of 256 bytes, which must be refused; and a key pair from the system's random source with a hedged
@@ -197,6 +198,76 @@ fn one_more(after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     end
 }
 
+// --- malformed hint encodings ------------------------------------------------------------------------------------
+//
+// The last 83 bytes of a signature are its hints (FIPS 204, HintBitPack): 75 positions, at bytes 4544 .. 4618,
+// then for each of the 8 rows the number of positions used up to and including that row, at bytes 4619 .. 4626.
+// HintBitUnpack (algorithm 21) must refuse an encoding whose positions within a row are not in increasing order,
+// whose counts decrease or pass 75, or whose unused positions are not zero. A verifier that does not would accept
+// a second encoding of a valid signature. Each change below alters only the hints of a valid signature, and the
+// signature must then be refused.
+
+fn sig_at(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(sig, i)
+    produces
+        pure to_int64(v)
+    end
+}
+
+fn set_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64, v: int64) -> atom {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(sig, i, to_uint8(v))
+    produces
+        pure :pqc_done
+    end
+}
+
+// The index of the first position of the first row that has two hints or more. `first` is the number of
+// positions used before `row`. The test's signatures all have such a row: expected.py checks that.
+fn first_pair(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), row: int64, first: int64) -> int64 {
+    case row >= 8 of {
+        true -> 0;
+        false -> case sig_at(rg, sig, 4619 + row) - first >= 2 of {
+            true -> first;
+            false -> first_pair(rg, sig, row + 1, sig_at(rg, sig, 4619 + row))
+        }
+    }
+}
+
+// A change is two bytes of the signature and their new values (the same byte twice when one is enough).
+fn one_byte(at: int64, v: int64) -> { a: int64, av: int64, b: int64, bv: int64 } {
+    { a: at, av: v, b: at, bv: v }
+}
+
+// The first two positions of a row exchanged: the same hints, out of order.
+fn swapped(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) -> { a: int64, av: int64, b: int64, bv: int64 } {
+    p: int64 <- first_pair(rg, sig, 0, 0);
+    { a: 4544 + p, av: sig_at(rg, sig, 4545 + p), b: 4545 + p, bv: sig_at(rg, sig, 4544 + p) }
+}
+
+// The second position of a row made equal to the first.
+fn repeated(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) -> { a: int64, av: int64, b: int64, bv: int64 } {
+    p: int64 <- first_pair(rg, sig, 0, 0);
+    one_byte(4545 + p, sig_at(rg, sig, 4544 + p))
+}
+
+// Makes the change, prints the verdict on the changed signature, and puts the signature back.
+fn with_hints_changed(rp: region(LP, normal), pk: buf(LP, normal, uint8, 2592), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), c: { a: int64, av: int64, b: int64, bv: int64 }) -> atom {
+    sequence proc[device_io]
+        old_a: int64 <- sig_at(rg, sig, c.a);
+        old_b: int64 <- sig_at(rg, sig, c.b);
+        _: atom <- set_sig(rg, sig, c.a, c.av);
+        _: atom <- set_sig(rg, sig, c.b, c.bv);
+        verdict: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        println(atom_name(verdict));
+        _: atom <- set_sig(rg, sig, c.b, old_b);
+        _: atom <- set_sig(rg, sig, c.a, old_a)
+    produces
+        pure :pqc_done
+    end
+}
+
 // pqc_mldsa87 names its regions LP (public key), LK (private key), LG (signature), LM (message) and LD (seed),
 // and Silica matches those names across modules.
 fn one_case(step: int64, length: int64) -> atom {
@@ -238,6 +309,23 @@ fn one_case(step: int64, length: int64) -> atom {
         good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
         _: atom <- label("verify", step, length, ": ");
         println(atom_name(good));
+
+        _: atom <- label("verify", step, length, " with two hint positions swapped: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, swapped(rg, sig));
+        _: atom <- label("verify", step, length, " with a hint position repeated: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, repeated(rg, sig));
+        _: atom <- label("verify", step, length, " with the first unused hint position not zero: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4544 + sig_at(rg, sig, 4626), 1));
+        _: atom <- label("verify", step, length, " with the last hint position not zero: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4618, 200));
+        _: atom <- label("verify", step, length, " with a hint count of 76: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4626, 76));
+        _: atom <- label("verify", step, length, " with a hint count of 255: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4626, 255));
+        _: atom <- label("verify", step, length, " with a hint count above the next: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4619, sig_at(rg, sig, 4620) + 1));
+        _: atom <- label("verify", step, length, " with a hint moved to the next row: ");
+        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4619, sig_at(rg, sig, 4619) - 1));
 
         other_context: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "other", rg, sig);
         _: atom <- label("verify", step, length, " under another context: ");
