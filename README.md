@@ -100,14 +100,16 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 
 A module is written only once every Silica feature it needs is in a published compiler. Everything above was last built and tested on 2026-12-09 with the macOS compiler `silica-999890`, published on Silica's `pqc-bulk-buffer` branch. It needs a compiler from the `pqc-byte-order` branch or later, for the byte-order buffer reads and writes (`read_buf_be64` and the others) and `con_time_buf_eq`, which are not on Silica's `main` yet. It is built and tested on macOS (Apple Silicon) only, and has not been built on Linux.
 
-On 2026-12-09 `aes_gcm_kat` passed on both ESP32-S3 boards (loaded into RAM, `silica-999929-ESP32_S3_raw`) and on the NUCLEO-L476RG (run from flash, `silica-999960-STM32_L476RG_raw`). `mlkem_kat` passed on the NUCLEO-L476RG, from flash, with the Nucleo pack's ML-KEM. `tests/mlkem_timing` measured it there: 1.5 s to make a key pair, 1.7 s to encapsulate, 2.8 s to decapsulate. `make package_check` also compiles two Nucleo packages to assembly: `pqc_aes256_gcm` alone, and every actor with function modules beside it.
+On 2026-12-09 `aes_gcm_kat` passed on both ESP32-S3 boards (loaded into RAM, `silica-999929-ESP32_S3_raw`) and on the NUCLEO-L476RG (run from flash, `silica-999960-STM32_L476RG_raw`). On the NUCLEO-L476RG, from flash, with the Nucleo pack's modules, `mlkem_kat`, `hash_kat` and `mac_kdf_kat` passed as well. `tests/mlkem_timing` measured it there: 1.5 s to make a key pair, 1.7 s to encapsulate, 2.8 s to decapsulate. `make package_check` also compiles two Nucleo packages to assembly: `pqc_aes256_gcm` alone, and every actor with function modules beside it.
 
 ### The Nucleo pack
 
-`boards/STM32-L476RG_raw/` holds the NUCLEO-L476RG's own versions of modules, in the way a Silica board pack does. A module there has the same name and interface as the shared one in `lib/` and replaces it in a Nucleo build. There are two so far, each made by a generator in `boards/STM32-L476RG_raw/tools/` that reuses the shared generator:
+`boards/STM32-L476RG_raw/` holds the NUCLEO-L476RG's own versions of modules, in the way a Silica board pack does. A module there has the same name and interface as the shared one in `lib/` and replaces it in a Nucleo build. There are four so far, each made by a generator in `boards/STM32-L476RG_raw/tools/` that reuses the shared generator:
 
 - `lib/cipher/pqc_aes256_gcm.silica` reads and writes the AES state and round keys as 32-bit words instead of single bytes: about 101 KB of Cortex-M4 code instead of 143 KB.
 - `lib/kem/pqc_mlkem1024.silica` writes K-PKE's repeated steps once each, as tail recursion, and computes its zeta and gamma tables instead of writing out 256 constants: about 288 KB instead of 389 KB.
+- `lib/hash/pqc_sha512.silica` does the 80 rounds of the compression function by tail recursion, with the round constants from a `case`: about 70 KB instead of 120 KB.
+- `lib/hash/pqc_keccak.silica` does the 24 rounds of Keccak-f[1600] the same way: about 100 KB instead of 105 KB.
 
 That is still more than SRAM1 can hold beside a program, so a Nucleo program runs from flash.
 

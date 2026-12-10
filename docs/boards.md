@@ -10,7 +10,8 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 |---|---|---|---|
 | AES-256-GCM encryption and decryption | Tested 2026-12-09 (from flash) | Tested 2026-12-09 (from RAM) | Tested |
 | ML-KEM-1024 | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS |
-| Hashes, HMAC, HKDF, ML-DSA-87 | Not yet run | Not yet run (needs code in flash) | Tested on macOS; Linux needs a current compiler |
+| Hashes, HMAC, HKDF | Tested 2026-12-09 (from flash, Nucleo pack) | Not yet run (needs code in flash) | Tested on macOS; Linux needs a current compiler |
+| ML-DSA-87 | Not yet run | Not yet run (needs code in flash) | Tested on macOS |
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
@@ -57,7 +58,7 @@ A build lays the layers over each other in that order. If a board pack has a mod
 
 A pack or variant also has a manifest, `pack.json` **(planned)**. It says which links the board has, which roles it can take (partner, controller, bridge), whether it can sign its own data, and where it keeps its keys. See [partner-protocol.md](partner-protocol.md#the-pack-manifest).
 
-Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds two modules: versions of `pqc_aes256_gcm` and `pqc_mlkem1024` that are small enough for the Nucleo.
+Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds four modules: versions of `pqc_aes256_gcm`, `pqc_mlkem1024`, `pqc_sha512` and `pqc_keccak` that are small enough for the Nucleo.
 
 ## Tasks
 
@@ -75,7 +76,8 @@ The tool lays the board's pack over `lib/` and compiles the test with that board
 - The cross compilers come from `../silica/binaries/silica-compiler-<target>`. Set `SILICA_BOARD_COMPILER` to use another.
 - On the ESP32-S3 the program is loaded into RAM, and nothing is written to flash.
 - On the Nucleo, programs are too large for RAM, so `BOARD_EXEC=flash` writes them to flash and runs them from there. Each run writes the flash once. The STM32L476's flash takes about 10,000 writes.
-- Build output goes to `build/board/<target>/<port>/`.
+- Build output goes to `build/board/<target>/<port>/`. Each run replaces the previous run's.
+- Now and then a flash run on the Nucleo restarts the board part-way through: the output shows `SILICA:START` a second time and the run fails with a meaningless status. It happened twice on 2026-12-09, right after a seven-minute run, and both tests passed when run again. It comes from loading and resetting the board, not from the program. Run the test again.
 
 Programs never run on Linux machines this way: a Linux machine compiles and runs its own programs with its own compiler.
 
@@ -124,7 +126,7 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 
 ## Things to keep in mind
 
-- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, and run ML-KEM-1024, today. Being a full partner requires the rest of the partner modules to fit beside them, which needs smaller versions of Keccak and SHA-512 in its pack. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
+- **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, hash, derive keys and run ML-KEM-1024 today. The partner modules together come to about 691 KB, so a partner image fits, with about 300 KB left for the protocol, the links, firmware checking and the runtime. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
 - **Lock the debug port before deploying.** The Nucleo's on-board ST-LINK can read all of flash and RAM, keys included. Set the STM32's readout protection on a deployed board (level 2 is permanent). On the ESP32-S3, turn on flash encryption and turn JTAG off in eFuse.
 - **Keys are in plain flash on the Nucleo.** It has no secure element and no tamper detection, so a stolen board can give up its keys. Revoke a lost device from its controller at once.
 - **A Nucleo is easy to keep busy.** Each handshake costs it seconds. It must refuse handshakes from devices not in its trust list before any ML-KEM work, and limit how often it accepts them.
