@@ -1,8 +1,8 @@
 # Needed Silica changes for the CNSA 2.0 algorithms
 
-*Written 2026-12-07. Tested against `silica-999895-macos-applesilicon`.*
+*Written 2026-12-07. First tested against `silica-999895-macos-applesilicon`; the 2026-12-09 runs used the published compilers from Silica main (see Completeness).*
 
-Status updated 2026-12-09 against Silica main 57135acaf6.
+Status updated 2026-12-09 against Silica main e48205992c.
 
 PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for project-bees and for any other Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
 
@@ -10,7 +10,7 @@ This document lists the changes to Silica that would make that work fast and saf
 
 "Tested" means the behaviour was checked on the compiler named above. Every other item comes from the specification or from what the algorithms need.
 
-Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS, both boards and Linux x86-64 contain them. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113, with the Linux x86-64 compiler in PR #115). Items 11 and 18 are merged in Silica main (PR #116, merge 57135acaf6), with spec §22.3.7; the published Mac, ESP32-S3, STM32 and Linux x86-64 compilers contain them. The published Linux AArch64 compiler (`silica-999921-linux-aarch64`) predates every item in this document, although the source on main has them all; it must be built and published on that platform. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. The bulk built-ins take whole buffers only, so item 10 (buffer views) is next, and until views exist, code that works on part of a buffer keeps its own recursion. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
+Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS, both boards and Linux x86-64 contain them. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113, with the Linux x86-64 compiler in PR #115). Items 11 and 18 are merged in Silica main (PR #116, merge 57135acaf6), with spec §22.3.7; the published Mac, ESP32-S3, STM32 and Linux x86-64 compilers contain them. Published compilers for all five targets were rebuilt from main's source and committed in `binaries/` (PR #117, merge e48205992c), so every published compiler, Linux AArch64 included, contains every item. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. The bulk built-ins take whole buffers only, so item 10 (buffer views) is next, and until views exist, code that works on part of a buffer keeps its own recursion. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
 
 ## Summary
 
@@ -43,25 +43,25 @@ As of 2026-12-09.
 
 | # | Implemented | Spec | Trials | macOS verified | Linux x86-64 verified | Linux AArch64 verified | Boards compiled | Boards run | Merged to main | In a release |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
-| 2 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 3 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 4 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 5 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
-| 6 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
-| 7 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
+| 1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 6 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 7 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 8 | — | — | — | — | — | — | — | — | — | — |
-| 9 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 9 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 10 | — | — | — | — | — | — | — | — | — | — |
-| 11 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 11 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 12 | — | — | — | — | — | — | — | — | — | — |
 | 13 | — | — | — | — | — | — | — | — | — | — |
 | 14 | — | — | — | — | — | — | — | — | — | — |
-| 15 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
+| 15 | ✅ | ✅ | ✅ | ✅ | ✅ | ◐ | ✅ | ✅ | ✅ | — |
 | 16 | — | — | — | — | — | — | — | — | — | — |
 | 17 | ✅ | n/a | — | ◐ | n/a | n/a | n/a | n/a | ✅ | — |
-| 18 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
-| 19 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | — |
+| 18 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 19 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 20 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
@@ -73,8 +73,10 @@ Notes:
 - Items 2 and 3 are merged in PR #109. Item 4 is merged in PR #110.
 - Items 9 and 19 are merged in PR #113, with the Mac, ESP32-S3 and STM32 compilers that contain them. The Linux x86-64 compiler containing them is merged in PR #115.
 - Items 11 and 18 are merged in PR #116 (merge 57135acaf6). Their source is in all five emitter trees. The published Mac, ESP32-S3 and STM32 compilers (commit 1bf7a4071b) and the Linux x86-64 compiler (commit ab8bc764e9) contain `copy_buf`, `fill_buf` and `xor_buf`; the commit messages record that the Linux x86-64 compiler passes the bulk_buffer, byte_order, con_time, memory_region, buffer element width and bitwise suites, and that the board compilers compile the bulk_buffer_addition suite and their output assembles. Spec §22.3.7 is complete.
-- Linux AArch64: `binaries/silica-compiler-linux_aarch64` links to `silica-999921-linux-aarch64`. It contains none of `bxor`, `rotl`, `random_bytes`, `con_time_buf_eq`, `read_buf_le32`, `inline_fn`, `copy_buf`, `fill_buf` or `xor_buf` (checked with `strings`). The published Linux AArch64 compiler therefore predates all of these items, although the source on main has them. A build and publish on that platform is needed before any of them can be verified there.
-- "Boards run" means executed on a board or in an emulator. Both ESP32-S3 boards and the NUCLEO-L476RG are now attached, and PQC's `tools/board_test.sh` ran `aes_gcm_kat` on all three on 2026-12-09 (see the README). The column records Silica's own trials. It is ✅ only for items whose trials passed on both board targets in these runs: `/Volumes/2T/silica_trial_runs/20261208-092108` (ESP32-S3_raw and STM32-L476RG_raw) and `/Volumes/2T/silica_trial_runs/20261208-183608` (ESP32-S3_raw). Items 1, 5, 6 and 7 are covered by `bitwise_addition`: 314 trials passed on the Nucleo (run 20261208-092108) and the suite ran on both ESP32-S3 boards in both ESP32 runs with no failure (the 20261208-183608 run had none at all). Item 15 is covered by `functions_addition/fn_named_m_one_letter_names`, in a suite that passed on the Nucleo (671 passed, one unrelated trial skipped) and on the ESP32-S3. The one failure in each of the 20261208-092108 board runs is unrelated (transport_etf_list_sum on the ESP32-S3, a foreign call with more than six argument words on the Nucleo). Items 2, 3, 4 and 19 (suites inline_fn_addition, entropy_addition, con_time_addition), item 9 (byte_order_addition) and items 11 and 18 (bulk_buffer_addition) do not appear in any of these board reports, because those suites or their compilers came after the runs, so their cell stays —. No suite for these items is in a board skip file.
+- Published compilers (PR #117, merge e48205992c, 2026-12-09): `silica-compiler` links to `silica-999889-macos-applesilicon`, `silica-compiler-linux_aarch64` to `silica-999920-linux-aarch64`, `silica-compiler-linux_x86_64` to `silica-999924-linux-x86_64`, `silica-compiler-ESP32-S3_raw` to `silica-999928-ESP32_S3_raw-macos-applesilicon` and `silica-compiler-STM32-L476RG_raw` to `silica-999959-STM32_L476RG_raw-macos-applesilicon`. The Linux AArch64 compiler is now published with every item; it was the one that was missing.
+- Linux AArch64 verified, on pix with that compiler, 2026-12-09: bitwise_addition 314/0 (items 1, 5, 6, 7), inline_fn_addition 16/0 (item 2), entropy_addition 9/0 (item 3), con_time_addition 8/0 (items 4, 19), byte_order_addition 6/0 (item 9), bulk_buffer_addition 12/0 (items 11, 18), and the feature rejection trials. Item 15's trial (`functions_addition/fn_named_m_one_letter_names`) was not run singly on pix, so its cell is ◐: the evidence is that the linux_aarch64 job of PR #117's CI passed, and that job runs the suites with the published compiler.
+- "Boards run" means executed on a board or in an emulator. Both ESP32-S3 boards and the NUCLEO-L476RG are attached, and PQC's `tools/board_test.sh` ran `aes_gcm_kat` on all three on 2026-12-09 (see the README). The column records Silica's own trials. Older runs: `/Volumes/2T/silica_trial_runs/20261208-092108` (ESP32-S3_raw and STM32-L476RG_raw) and `/Volumes/2T/silica_trial_runs/20261208-183608` (ESP32-S3_raw). Items 1, 5, 6 and 7 are covered by `bitwise_addition`: 314 trials passed on the Nucleo (run 20261208-092108) and the suite ran on both ESP32-S3 boards in both ESP32 runs with no failure. Item 15 is covered by `functions_addition/fn_named_m_one_letter_names`, in a suite that passed on the Nucleo (671 passed, one unrelated trial skipped) and on the ESP32-S3. The one failure in each of the 20261208-092108 board runs is unrelated (transport_etf_list_sum on the ESP32-S3, a foreign call with more than six argument words on the Nucleo).
+- Boards run, 2026-12-09: the suites for items 2, 3, 4, 9, 11, 18 and 19 ran on hardware, with normal compilers built from the same source, on both ESP32-S3 boards and the NUCLEO-L476RG. inline_fn_addition 16/0 on each (item 2); entropy_addition 8/0 on the ESP32-S3 and 7/0 on the Nucleo (item 3), the difference being trials skipped for a memory space the board does not provide; con_time_addition 8/0 on each, including the con_time_buf_eq trials (items 4 and 19); byte_order_addition 6/0 on each (item 9); bulk_buffer_addition 11/0 on each, one trial skipped for a memory space (items 11 and 18); bitwise_addition 314/0 on each (items 1, 5, 6, 7). `random_bytes` ran on the Nucleo's hardware generator. No suite for these items is in a board skip file.
 
 ---
 
@@ -102,7 +104,7 @@ Without these the code is very slow or cannot be made safe.
 
 **Asked for:** Automatic inlining of small leaf functions, or an explicit `inline` marker on a `fn`.
 
-**Silica (2026-12-08):** The keyword `inline_fn` is used in place of `fn`. An `inline_fn` is inlined at every call site, across modules, because the bodies travel in the `.iface`. It is also emitted out of line, so it can still be passed as a value. The marker is a checked promise, like effects. E4027: not pure. E4028: recursive. E4029: larger than 200 SIR nodes. E4035: calls a function that is not an `inline_fn`. E4050: uses a form that cannot be copied. Strings are accepted as parameters, results, in `==` and `!=`, and as body literals, but `concat` and the other string built-ins, string-literal case patterns and string literals whose source text contains a raw line break are E4050 (the `\n` escape is accepted); tuples, records, list patterns, sum-typed parameters, and generic or overloaded functions are not supported yet. E4051: missing interface body. E1082: no name. An `inline_fn` may call only operators, integer conversions and other `inline_fn`s. Lambdas cannot be inline.
+**Silica (2026-12-08):** The keyword `inline_fn` is used in place of `fn`. An `inline_fn` is inlined at every call site, across modules, because the bodies travel in the `.iface`. It is also emitted out of line, so it can still be passed as a value. The marker is a checked promise, like effects. E4027: not pure. E4028: recursive. E4029: larger than 200 SIR nodes. E4035: calls a function that is not an `inline_fn`. E4050: uses a form that cannot be copied. Strings are accepted as parameters, results, in `==` and `!=`, and as body literals, but `concat` and the other string built-ins, string-literal case patterns and string literals whose source text contains a raw line break are E4050 (the `\n` escape is accepted); tuples, records, list patterns, sum-typed parameters, and generic or overloaded functions are not supported yet. E4051: missing interface body. E1082: no name. An `inline_fn` may call only operators, integer conversions and other `inline_fn`s. Lambdas cannot be inline. Silica now has trials for integer widths, cross-module use, use inside `con_time_fn`, actors and recursion, and E4051 has a trial.
 
 ### 3. A CSPRNG built-in
 
@@ -215,7 +217,7 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 ### 11. Bulk copy and fill
 
-**Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS and Linux x86-64; the board compilers compile it and the output assembles. Not yet run on a board.
+**Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS, Linux x86-64 and Linux AArch64, and run on both ESP32-S3 boards and the Nucleo (2026-12-09).
 
 **Why:** Copying keys and seeds, absorbing blocks into a hash state, and wiping secrets.
 
@@ -265,7 +267,7 @@ The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is
 
 ### 18. Buffer XOR
 
-**Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS and Linux x86-64; the board compilers compile it and the output assembles. Not yet run on a board.
+**Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS, Linux x86-64 and Linux AArch64, and run on both ESP32-S3 boards and the Nucleo (2026-12-09).
 
 **Why:** Block XOR is on hot paths. Keccak absorb XORs each 136- or 168-byte block into the 200-byte state, so it is in SHAKE and through it ML-KEM and ML-DSA. AES-256 CTR and GCM use it for the keystream and AddRoundKey. GHASH accumulates with it. XMSS bitmasks need thousands per signature. HMAC and HKDF use it for pads.
 
@@ -299,6 +301,8 @@ The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is
 - The Cortex-M4 output keeps AArch64-style 64-bit virtual registers (`SVR_X19`, `SVR_X20`, ...) in memory. Every value is stored and reloaded as two 32-bit halves (`XS32` / `XL32`) around each operation, and saved around every call. A function whose body is one call costs about 870 bytes.
 - Every buffer access computes its index in 64-bit arithmetic, checks bounds, and checks the aux stack (`silica_rt_aux_grow`). One `read_buf` / `write_buf` pair is about 300 to 600 bytes.
 - A tail-recursive function's body is emitted twice: once as the function and once as its `L_tcob_` copy.
+
+The Nucleo trials show the same size. Silica's own trials link to run from 96 KiB of RAM and need 16 KiB left for the heap. Three existing trials did not link until each was split in two (.text 101,872 B, 78,352 B and 76,896 B, runtime included), and three new trials of 430 to 510 lines of simple integer comparisons came to 85,600 to 93,168 B each and had to be split in three (34 to 53 KB per part). So the size is general to generated Cortex-M4 code, not specific to AES.
 
 So splitting work into more, smaller functions makes a module larger. For ML-KEM, a bit-stream ByteEncode in place of written-out groups made the module larger. Writing K-PKE's repeated steps once each, as tail recursion, cut it from 389 KB to 288 KB.
 
