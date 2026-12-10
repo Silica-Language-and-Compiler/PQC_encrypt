@@ -66,9 +66,31 @@ def fail(message):
     sys.exit(f"package.py: {message}")
 
 
-# The board pack whose modules replace the shared ones of the same name in a package for that target
-# (docs/boards.md). A hosted package uses lib/ alone.
-PACKS = {"nucleo": ROOT / "boards" / "STM32-L476RG_raw" / "lib"}
+# A board target's pack (docs/boards.md): boards/<board>/lib holds modules that replace the shared ones of the
+# same name, and boards/<board>/package.conf holds the target's settings, as `name = value` lines. A hosted
+# package uses lib/ alone and the defaults.
+BOARDS = {"nucleo": ROOT / "boards" / "STM32-L476RG_raw", "esp32": ROOT / "boards" / "ESP32-S3_raw"}
+PACKS = {target: board / "lib" for target, board in BOARDS.items()}
+# actor_release: the release algorithm the extension's root supervisor is spawned with, which its actors take.
+SETTINGS = {"actor_release": ":keep_last_message"}
+RELEASE_ALGORITHMS = {":release_on_return", ":keep_last_message", ":track_recent_peak", ":release_when_idle", ":keep_high_water"}
+
+
+def settings(target):
+    values = dict(SETTINGS)
+    conf = BOARDS[target] / "package.conf" if target in BOARDS else None
+    if conf and conf.is_file():
+        for n, line in enumerate(conf.read_text().splitlines(), 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            name, eq, value = (x.strip() for x in line.partition("="))
+            if not eq or name not in SETTINGS:
+                fail(f"{conf}:{n}: expected one of {', '.join(SETTINGS)} = value")
+            values[name] = value
+    if values["actor_release"] not in RELEASE_ALGORITHMS:
+        fail(f"actor_release {values['actor_release']} is not a release algorithm ({', '.join(sorted(RELEASE_ALGORITHMS))})")
+    return values
 
 
 def find_modules(target="hosted"):
@@ -182,7 +204,7 @@ def group_text(name, group, members, hosted):
     return fill(text, group["path"].name, {"//@CHILDREN_DOC@": doc, "//@USES@": uses})
 
 
-def root_text(used_groups):
+def root_text(used_groups, release):
     """The root supervisor, with one add_child per group that has a chosen actor."""
     width = max(len(g["id"]) for _, g, _ in used_groups)
     doc = "\n".join(
@@ -211,6 +233,7 @@ def root_text(used_groups):
         "//@USES@": uses,
         "//@ATTACH@": "\n".join(lines),
         "//@GROUP_COUNT@": str(len(used_groups)),
+        "@ACTOR_RELEASE@": release,
     })
 
 
@@ -253,7 +276,7 @@ def merged_module(files, chosen):
     return "".join(parts).rstrip("\n") + "\n", order
 
 
-def write_package(out, files, groups, chosen, functions, hosted):
+def write_package(out, files, groups, chosen, functions, hosted, release):
     out.mkdir(parents=True, exist_ok=True)
     written, modules = [], []
     if hosted:
@@ -277,7 +300,7 @@ def write_package(out, files, groups, chosen, functions, hosted):
         (out / f"{name}.silica").write_text(group_text(name, group, members, hosted))
         written.append(f"{name}.silica")
     if used_groups:
-        (out / f"{SUPERVISOR}.silica").write_text(root_text(used_groups))
+        (out / f"{SUPERVISOR}.silica").write_text(root_text(used_groups, release))
         written.append(f"{SUPERVISOR}.silica")
     (out / "silica.config.lines").write_text("".join(f"{w}\n" for w in written))
     return written, modules, used_groups
@@ -329,7 +352,7 @@ def main():
         fail("a hosted package needs at least one actor")
     if not chosen and not functions:
         fail("nothing to package: give --actors, --functions or both")
-    written, modules, used_groups = write_package(out, files, groups, chosen, functions, hosted)
+    written, modules, used_groups = write_package(out, files, groups, chosen, functions, hosted, settings(args.target)["actor_release"])
 
     shown = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
     print(f"{args.target} package in {shown}: {', '.join(written)}")

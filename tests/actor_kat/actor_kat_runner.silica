@@ -21,13 +21,14 @@
 // tests/actor_kat/expected.py prints the same lines from Python's hashlib.
 //
 // Message "pN" is the first N bytes of the pattern byte(i) = (7 * i + 3) mod 256, and "a1000000" is one
-// million bytes of 'a'. The request id carries N, so an answer says which message it is for. The last two
+// million bytes of 'a' (long_length(); the boards' copy of this test, tests/actor_board_kat, uses 10,000). The request id carries N, so an answer says which message it is for. The last two
 // requests must be refused: an operation that does not exist, and SHA-256, which the extension has but does
 // not offer, because CNSA 2.0 names only SHA-384 and SHA-512 as hashes.
 //
 // The actor's message type is the extension's message record, because the answers are cast back to it. Its
-// state is its own: the number of answers still to come. The first message (op :pqc_kat_start) sends every
-// request and sets it, each answer lowers it by one, and at zero the actor ends the program with status 0.
+// state is its own: the number of answers still to come. The first message (op :pqc_kat_start) sends the
+// pattern requests and sets it, the other requests follow answers (follow_up), each answer lowers it by one, and
+// at zero the actor ends the program with status 0.
 // :pqc_hasher answers in the order it was asked, so the lines come out in the order of the requests.
 
 export run/2;
@@ -62,7 +63,7 @@ fn ask_each(ops: List[atom, mem(normal)], id: int64, data: string, asked: int64)
 fn ask_each_length(lengths: List[int64, mem(normal)], ops: List[atom, mem(normal)], asked: int64) -> int64 {
     case lengths of {
         []: List[int64, mem(normal)] -> asked;
-        [n: int64, rest: List[int64, mem(normal)]] -> ask_each_length(rest, ops, ask_each(ops, n, pattern(n), asked));
+        [n: int64, rest: List[int64, mem(normal)]] -> ask_each_length(rest, ops, ask_each(ops, n, pattern7(n), asked));
         _: List[int64, mem(normal)] -> asked
     }
 }
@@ -71,72 +72,103 @@ fn ask_everything() -> int64 {
     sequence proc[mem(normal)]
         lengths: List[int64, mem(normal)] <- [0, 1, 3, 55, 56, 63, 64, 71, 72, 73, 111, 112, 113, 127, 128, 129, 135, 136, 137, 167, 168, 169, 239, 240, 255, 256, 1000];
         ops: List[atom, mem(normal)] <- [:pqc_sha384, :pqc_sha512];
-        patterns: int64 <- ask_each_length(lengths, ops, 0);
-        long: int64 <- ask_each(ops, 1000000, million_a(), 0);
-        not_a_hash: int64 <- ask(:pqc_not_a_hash, 7, pattern(7));
-        not_offered: int64 <- ask(:pqc_sha256, 7, pattern(7))
+        patterns: int64 <- ask_each_length(lengths, ops, 0)
     produces
-        pure patterns + long + not_a_hash + not_offered
+        pure patterns
+    end
+}
+
+// The requests that follow an answer, and how many answers they will bring. The long message and the two refusals
+// are asked one step at a time, after the answer before them, so that the hasher's mailbox never holds the long
+// message twice beside every pattern: on the Nucleo, asking everything at once ran the runner out of memory. The
+// hasher answers in the order it is asked, so the lines come out in the same order either way.
+fn follow_up(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+    case answer.id == 1000 and answer.op == :pqc_sha512 of {
+        true -> ask(:pqc_sha384, long_length(), long_a());
+        false -> case answer.id == long_length() of {
+            false -> 0;
+            true -> case answer.op == :pqc_sha384 of {
+                true -> ask(:pqc_sha512, long_length(), long_a());
+                false -> ask_refusals()
+            }
+        }
+    }
+}
+
+fn ask_refusals() -> int64 {
+    sequence
+        not_a_hash: int64 <- ask(:pqc_not_a_hash, 7, pattern7(7));
+        not_offered: int64 <- ask(:pqc_sha256, 7, pattern7(7))
+    produces
+        pure not_a_hash + not_offered
     end
 }
 
 // --- the messages -----------------------------------------------------------------------------------------
 
-// The first n bytes of the pattern. The byte list is built from the last byte to the first, because a list
-// grows at its front.
-fn pattern(n: int64) -> string {
+// Message "pN": the first n bytes of the pattern byte(i) = (7 * i + 3) mod 256.
+fn pattern7(n: int64) -> string {
+    pattern(n, 7, 3)
+}
+
+// The length of the long message of 'a' bytes.
+fn long_length() -> int64 {
+    1000000
+}
+
+// long_length() bytes of 'a', which is pattern (n, 0, 97).
+fn long_a() -> string {
+    pattern(long_length(), 0, 97)
+}
+
+// Pattern (n, m, a) as a string. It is made as a balanced tree: a part longer than 16 bytes is made as two halves,
+// each made the same way, and joined. A list that grows by one byte per step of a recursion is returned at every
+// step, and on a board each returned value is kept until the recursion ends, so its memory grows with the square
+// of its length; a pattern of 1,568 bytes made that way ran a Nucleo out of memory. Here no list is longer than
+// 16 bytes, and the recursion is only log2(n / 16) deep.
+fn pattern(n: int64, m: int64, a: int64) -> string {
+    pattern_part(m, a, 0, n)
+}
+
+fn pattern_part(m: int64, a: int64, start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pattern_joined(m, a, start, start + (stop - start) / 2, stop);
+        false -> pattern_piece(m, a, start, stop)
+    }
+}
+
+fn pattern_joined(m: int64, a: int64, start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pattern_from(n - 1, none))
+        left: string <- pattern_part(m, a, start, middle);
+        right: string <- pattern_part(m, a, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pattern_from(i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+// Pattern bytes start up to (not including) stop. The byte list is built from the last byte to the first,
+// because a list grows at its front.
+fn pattern_piece(m: int64, a: int64, start: int64, stop: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pattern_from(stop - 1, start, m, a, none))
+    produces
+        pure text
+    end
+}
+
+fn pattern_from(i: int64, start: int64, m: int64, a: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
         true -> after;
-        false -> pattern_from(i - 1, with_front((7 * i + 3) % 256, after))
+        false -> pattern_from(i - 1, start, m, a, with_front((m * i + a) % 256, after))
     }
 }
 
 fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](value, after)
-    produces
-        pure longer
-    end
-}
-
-// One million bytes of 'a': a thousand copies of a thousand-byte string, joined.
-fn million_a() -> string {
-    sequence proc[mem(normal), transport]
-        no_bytes: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        thousand: string <- bytes_of(repeat_byte(97, 1000, no_bytes));
-        no_parts: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(repeat_text(thousand, 1000, no_parts))
-    produces
-        pure text
-    end
-}
-
-fn repeat_byte(value: int64, times: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case times of {
-        0 -> after;
-        n: int64 -> repeat_byte(value, n - 1, with_front(value, after))
-    }
-}
-
-fn repeat_text(part: string, times: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case times of {
-        0 -> after;
-        n: int64 -> repeat_text(part, n - 1, with_part(part, after))
-    }
-}
-
-fn with_part(part: string, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](part, after)
     produces
         pure longer
     end
@@ -153,13 +185,13 @@ fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
         _: atom <- show_result(answer.answer, answer.data);
         println("")
     produces
-        pure end_at_zero(waiting_for - 1)
+        pure end_at_zero(waiting_for - 1 + follow_up(answer))
     end
 }
 
 fn show_label(id: int64) -> atom {
     sequence proc[device_io]
-        print(case id < 1000000 of { true -> " p"; false -> " a" });
+        print(case id < long_length() of { true -> " p"; false -> " a" });
         _: atom <- print_int64(id);
         print(" ")
     produces

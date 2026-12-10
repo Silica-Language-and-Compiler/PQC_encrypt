@@ -59,7 +59,7 @@ app="$work/tests/$test"
 # The actor tests: a board package with the test's actors, in place of dist/hosted/.
 if grep -q 'dist/hosted/' "$app/silica.config"; then
     case "$test" in
-        actor_kat) actors=hasher ;;
+        actor_kat|actor_board_kat) actors=hasher ;;
         key_actor_kat) actors=key_deriver ;;
         kem_actor_kat) actors=kem ;;
         signer_actor_kat) actors=signer ;;

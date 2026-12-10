@@ -965,12 +965,12 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 // with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
 // constant stack. A list is built from its last item to its first, because a list grows at its front.
 //
-// Memory. bytes_of takes a list with one cell for each byte, and a cell is 24 bytes on the Nucleo, so a list
-// for a whole 4896-byte key would take 117 KB, more than the board has. text_of_X therefore makes the string
-// 64 bytes at a time and joins the pieces with join_bytes. Each piece is bound to a name before it is used,
-// because that is when Silica releases the function that made it, and its byte list with it: a call in return
-// position would keep the list. The most held at once is one piece's list, the pieces and the final string:
-// about three times the bytes, where it was 24 times.
+// Building a string. bytes_of makes a string from a list of byte values, but a list that grows by one element
+// per step of a recursion is a value returned at every step, and on a board each returned value is kept until
+// the recursion ends: the memory grows with the square of the length, and a key of 1,568 bytes ran a Nucleo
+// out of memory. So text_of_X makes its string as a balanced tree: a part longer than 16 bytes is made
+// as two halves, each made the same way, and the halves are joined with join_bytes. No list is longer than
+// 16, and the recursion is only log2(n / 16) deep (9 for the 4,896 bytes of an ML-DSA-87 private key).
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn pqc_strings_load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -1332,53 +1332,35 @@ fn pqc_strings_set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal,
     end
 }
 
-// The index of the first byte of the last piece of n bytes.
-fn pqc_strings_last_piece(n: int64) -> int64 {
-    case n <= 0 of {
-        true -> 0;
-        false -> ((n - 1) / 64) * 64
-    }
-}
-
-// The index of the last byte of the piece that starts at `start`, in n bytes.
-fn pqc_strings_piece_end(start: int64, n: int64) -> int64 {
-    case start + 64 > n of {
-        true -> n - 1;
-        false -> start + 63
-    }
-}
-
-// The out_n bytes of b as a string, made 64 bytes at a time.
+// The out_n bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
+    pqc_strings_text_part_out(r, out_n, b, 0, out_n)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_out(r, out_n, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_out(r, out_n, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_out(r, out_n, b, pqc_strings_last_piece(out_n), none))
+        left: string <- pqc_strings_text_part_out(r, out_n, b, start, middle);
+        right: string <- pqc_strings_text_part_out(r, out_n, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_out(r, out_n, b, start - 64, pqc_strings_with_piece_out(r, out_n, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_out(r, out_n, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64) -> string {
+fn pqc_strings_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out(r, out_n, b, pqc_strings_piece_end(start, out_n), start, none))
+        text: string <- bytes_of(pqc_strings_gather_out(r, out_n, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1400,37 +1382,35 @@ fn pqc_strings_before_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal
     end
 }
 
-// The msg_n bytes of b as a string, made 64 bytes at a time.
+// The msg_n bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n)) -> string {
+    pqc_strings_text_part_msg(r, msg_n, b, 0, msg_n)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_msg(r, msg_n, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_msg(r, msg_n, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_msg(r, msg_n, b, pqc_strings_last_piece(msg_n), none))
+        left: string <- pqc_strings_text_part_msg(r, msg_n, b, start, middle);
+        right: string <- pqc_strings_text_part_msg(r, msg_n, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_msg(r, msg_n, b, start - 64, pqc_strings_with_piece_msg(r, msg_n, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_msg(r, msg_n, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64) -> string {
+fn pqc_strings_piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_msg(r, msg_n, b, pqc_strings_piece_end(start, msg_n), start, none))
+        text: string <- bytes_of(pqc_strings_gather_msg(r, msg_n, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1452,37 +1432,35 @@ fn pqc_strings_before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal
     end
 }
 
-// The 32 bytes of b as a string, made 64 bytes at a time.
+// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string {
+    pqc_strings_text_part_out32(r, b, 0, 32)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_out32(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_out32(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_out32(r, b, pqc_strings_last_piece(32), none))
+        left: string <- pqc_strings_text_part_out32(r, b, start, middle);
+        right: string <- pqc_strings_text_part_out32(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_out32(r, b, start - 64, pqc_strings_with_piece_out32(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_out32(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64) -> string {
+fn pqc_strings_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out32(r, b, pqc_strings_piece_end(start, 32), start, none))
+        text: string <- bytes_of(pqc_strings_gather_out32(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1504,37 +1482,35 @@ fn pqc_strings_before_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)
     end
 }
 
-// The 48 bytes of b as a string, made 64 bytes at a time.
+// The 48 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string {
+    pqc_strings_text_part_out48(r, b, 0, 48)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_out48(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_out48(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_out48(r, b, pqc_strings_last_piece(48), none))
+        left: string <- pqc_strings_text_part_out48(r, b, start, middle);
+        right: string <- pqc_strings_text_part_out48(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_out48(r, b, start - 64, pqc_strings_with_piece_out48(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_out48(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64) -> string {
+fn pqc_strings_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out48(r, b, pqc_strings_piece_end(start, 48), start, none))
+        text: string <- bytes_of(pqc_strings_gather_out48(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1556,37 +1532,35 @@ fn pqc_strings_before_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)
     end
 }
 
-// The 64 bytes of b as a string, made 64 bytes at a time.
+// The 64 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string {
+    pqc_strings_text_part_out64(r, b, 0, 64)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_out64(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_out64(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_out64(r, b, pqc_strings_last_piece(64), none))
+        left: string <- pqc_strings_text_part_out64(r, b, start, middle);
+        right: string <- pqc_strings_text_part_out64(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_out64(r, b, start - 64, pqc_strings_with_piece_out64(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_out64(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64) -> string {
+fn pqc_strings_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out64(r, b, pqc_strings_piece_end(start, 64), start, none))
+        text: string <- bytes_of(pqc_strings_gather_out64(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1608,37 +1582,35 @@ fn pqc_strings_before_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)
     end
 }
 
-// The 16 bytes of b as a string, made 64 bytes at a time.
+// The 16 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string {
+    pqc_strings_text_part_tag16(r, b, 0, 16)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_tag16(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_tag16(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_tag16(r, b, pqc_strings_last_piece(16), none))
+        left: string <- pqc_strings_text_part_tag16(r, b, start, middle);
+        right: string <- pqc_strings_text_part_tag16(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_tag16(r, b, start - 64, pqc_strings_with_piece_tag16(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_tag16(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64) -> string {
+fn pqc_strings_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_tag16(r, b, pqc_strings_piece_end(start, 16), start, none))
+        text: string <- bytes_of(pqc_strings_gather_tag16(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1660,37 +1632,35 @@ fn pqc_strings_before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)
     end
 }
 
-// The 32 bytes of b as a string, made 64 bytes at a time.
+// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string {
+    pqc_strings_text_part_key32(r, b, 0, 32)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_key32(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_key32(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_key32(r, b, pqc_strings_last_piece(32), none))
+        left: string <- pqc_strings_text_part_key32(r, b, start, middle);
+        right: string <- pqc_strings_text_part_key32(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_key32(r, b, start - 64, pqc_strings_with_piece_key32(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_key32(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64) -> string {
+fn pqc_strings_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_key32(r, b, pqc_strings_piece_end(start, 32), start, none))
+        text: string <- bytes_of(pqc_strings_gather_key32(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1712,37 +1682,35 @@ fn pqc_strings_before_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)
     end
 }
 
-// The 12 bytes of b as a string, made 64 bytes at a time.
+// The 12 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> string {
+    pqc_strings_text_part_nonce12(r, b, 0, 12)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_nonce12(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_nonce12(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_nonce12(r, b, pqc_strings_last_piece(12), none))
+        left: string <- pqc_strings_text_part_nonce12(r, b, start, middle);
+        right: string <- pqc_strings_text_part_nonce12(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_nonce12(r, b, start - 64, pqc_strings_with_piece_nonce12(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_nonce12(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64) -> string {
+fn pqc_strings_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_nonce12(r, b, pqc_strings_piece_end(start, 12), start, none))
+        text: string <- bytes_of(pqc_strings_gather_nonce12(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1764,37 +1732,35 @@ fn pqc_strings_before_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 1
     end
 }
 
-// The 1568 bytes of b as a string, made 64 bytes at a time.
+// The 1568 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+    pqc_strings_text_part_ek1568(r, b, 0, 1568)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_ek1568(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_ek1568(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_ek1568(r, b, pqc_strings_last_piece(1568), none))
+        left: string <- pqc_strings_text_part_ek1568(r, b, start, middle);
+        right: string <- pqc_strings_text_part_ek1568(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_ek1568(r, b, start - 64, pqc_strings_with_piece_ek1568(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_ek1568(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64) -> string {
+fn pqc_strings_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ek1568(r, b, pqc_strings_piece_end(start, 1568), start, none))
+        text: string <- bytes_of(pqc_strings_gather_ek1568(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1816,37 +1782,35 @@ fn pqc_strings_before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 15
     end
 }
 
-// The 1568 bytes of b as a string, made 64 bytes at a time.
+// The 1568 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
+    pqc_strings_text_part_ct1568(r, b, 0, 1568)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_ct1568(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_ct1568(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_ct1568(r, b, pqc_strings_last_piece(1568), none))
+        left: string <- pqc_strings_text_part_ct1568(r, b, start, middle);
+        right: string <- pqc_strings_text_part_ct1568(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_ct1568(r, b, start - 64, pqc_strings_with_piece_ct1568(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_ct1568(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64) -> string {
+fn pqc_strings_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ct1568(r, b, pqc_strings_piece_end(start, 1568), start, none))
+        text: string <- bytes_of(pqc_strings_gather_ct1568(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1868,37 +1832,35 @@ fn pqc_strings_before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 15
     end
 }
 
-// The 3168 bytes of b as a string, made 64 bytes at a time.
+// The 3168 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
+    pqc_strings_text_part_dk3168(r, b, 0, 3168)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_dk3168(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_dk3168(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_dk3168(r, b, pqc_strings_last_piece(3168), none))
+        left: string <- pqc_strings_text_part_dk3168(r, b, start, middle);
+        right: string <- pqc_strings_text_part_dk3168(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_dk3168(r, b, start - 64, pqc_strings_with_piece_dk3168(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_dk3168(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64) -> string {
+fn pqc_strings_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_dk3168(r, b, pqc_strings_piece_end(start, 3168), start, none))
+        text: string <- bytes_of(pqc_strings_gather_dk3168(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1920,37 +1882,35 @@ fn pqc_strings_before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 31
     end
 }
 
-// The 32 bytes of b as a string, made 64 bytes at a time.
+// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
+    pqc_strings_text_part_ss32(r, b, 0, 32)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_ss32(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_ss32(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_ss32(r, b, pqc_strings_last_piece(32), none))
+        left: string <- pqc_strings_text_part_ss32(r, b, start, middle);
+        right: string <- pqc_strings_text_part_ss32(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_ss32(r, b, start - 64, pqc_strings_with_piece_ss32(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_ss32(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64) -> string {
+fn pqc_strings_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ss32(r, b, pqc_strings_piece_end(start, 32), start, none))
+        text: string <- bytes_of(pqc_strings_gather_ss32(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -1972,37 +1932,35 @@ fn pqc_strings_before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32),
     end
 }
 
-// The 2592 bytes of b as a string, made 64 bytes at a time.
+// The 2592 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592)) -> string {
+    pqc_strings_text_part_pk2592(r, b, 0, 2592)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_pk2592(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_pk2592(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_pk2592(r, b, pqc_strings_last_piece(2592), none))
+        left: string <- pqc_strings_text_part_pk2592(r, b, start, middle);
+        right: string <- pqc_strings_text_part_pk2592(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_pk2592(r, b, start - 64, pqc_strings_with_piece_pk2592(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_pk2592(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64) -> string {
+fn pqc_strings_piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_pk2592(r, b, pqc_strings_piece_end(start, 2592), start, none))
+        text: string <- bytes_of(pqc_strings_gather_pk2592(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -2024,37 +1982,35 @@ fn pqc_strings_before_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 25
     end
 }
 
-// The 4896 bytes of b as a string, made 64 bytes at a time.
+// The 4896 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896)) -> string {
+    pqc_strings_text_part_sk4896(r, b, 0, 4896)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_sk4896(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_sk4896(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_sk4896(r, b, pqc_strings_last_piece(4896), none))
+        left: string <- pqc_strings_text_part_sk4896(r, b, start, middle);
+        right: string <- pqc_strings_text_part_sk4896(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_sk4896(r, b, start - 64, pqc_strings_with_piece_sk4896(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_sk4896(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64) -> string {
+fn pqc_strings_piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_sk4896(r, b, pqc_strings_piece_end(start, 4896), start, none))
+        text: string <- bytes_of(pqc_strings_gather_sk4896(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -2076,37 +2032,35 @@ fn pqc_strings_before_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 48
     end
 }
 
-// The 4627 bytes of b as a string, made 64 bytes at a time.
+// The 4627 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627)) -> string {
+    pqc_strings_text_part_sig4627(r, b, 0, 4627)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_sig4627(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_sig4627(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_sig4627(r, b, pqc_strings_last_piece(4627), none))
+        left: string <- pqc_strings_text_part_sig4627(r, b, start, middle);
+        right: string <- pqc_strings_text_part_sig4627(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_sig4627(r, b, start - 64, pqc_strings_with_piece_sig4627(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_sig4627(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64) -> string {
+fn pqc_strings_piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_sig4627(r, b, pqc_strings_piece_end(start, 4627), start, none))
+        text: string <- bytes_of(pqc_strings_gather_sig4627(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -2128,37 +2082,35 @@ fn pqc_strings_before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4
     end
 }
 
-// The 8112 bytes of b as a string, made 64 bytes at a time.
+// The 8112 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112)) -> string {
+    pqc_strings_text_part_hs(r, b, 0, 8112)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_hs(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_hs(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_hs(r, b, pqc_strings_last_piece(8112), none))
+        left: string <- pqc_strings_text_part_hs(r, b, start, middle);
+        right: string <- pqc_strings_text_part_hs(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_hs(r, b, start - 64, pqc_strings_with_piece_hs(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_hs(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64) -> string {
+fn pqc_strings_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_hs(r, b, pqc_strings_piece_end(start, 8112), start, none))
+        text: string <- bytes_of(pqc_strings_gather_hs(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -2180,37 +2132,35 @@ fn pqc_strings_before_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112),
     end
 }
 
-// The 152 bytes of b as a string, made 64 bytes at a time.
+// The 152 bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
+    pqc_strings_text_part_cs(r, b, 0, 152)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_cs(r, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_cs(r, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_cs(r, b, pqc_strings_last_piece(152), none))
+        left: string <- pqc_strings_text_part_cs(r, b, start, middle);
+        right: string <- pqc_strings_text_part_cs(r, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_cs(r, b, start - 64, pqc_strings_with_piece_cs(r, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_cs(r, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64) -> string {
+fn pqc_strings_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_cs(r, b, pqc_strings_piece_end(start, 152), start, none))
+        text: string <- bytes_of(pqc_strings_gather_cs(r, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -2232,37 +2182,35 @@ fn pqc_strings_before_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), 
     end
 }
 
-// The wire_n bytes of b as a string, made 64 bytes at a time.
+// The wire_n bytes of b as a string, made from pieces of at most 16 bytes.
 fn pqc_strings_text_of_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n)) -> string {
+    pqc_strings_text_part_wire(r, wire_n, b, 0, wire_n)
+}
+
+// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn pqc_strings_text_part_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pqc_strings_joined_wire(r, wire_n, b, start, start + (stop - start) / 2, stop);
+        false -> pqc_strings_piece_wire(r, wire_n, b, start, stop)
+    }
+}
+
+fn pqc_strings_joined_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_pieces_wire(r, wire_n, b, pqc_strings_last_piece(wire_n), none))
+        left: string <- pqc_strings_text_part_wire(r, wire_n, b, start, middle);
+        right: string <- pqc_strings_text_part_wire(r, wire_n, b, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pqc_strings_pieces_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < 0 of {
-        true -> after;
-        false -> pqc_strings_pieces_wire(r, wire_n, b, start - 64, pqc_strings_with_piece_wire(r, wire_n, b, start, after))
-    }
-}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn pqc_strings_with_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_piece_wire(r, wire_n, b, start);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64) -> string {
+fn pqc_strings_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_wire(r, wire_n, b, pqc_strings_piece_end(start, wire_n), start, none))
+        text: string <- bytes_of(pqc_strings_gather_wire(r, wire_n, b, stop - 1, start, none))
     produces
         pure text
     end
@@ -2296,47 +2244,9 @@ fn pqc_strings_place_wire_from(r: region(LW, normal), wire_n: int64, b: buf(LW, 
     }
 }
 
-// The n bytes of b from byte `from` on as a string, made 64 bytes at a time.
+// The n bytes of b from byte `from` on as a string, made the same way as text_of_wire.
 fn pqc_strings_text_of_wire_part(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, n: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pqc_strings_part_pieces_wire(r, wire_n, b, from, from + pqc_strings_last_piece(n), from + n, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_part_pieces_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, start: int64, stop: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    case start < from of {
-        true -> after;
-        false -> pqc_strings_part_pieces_wire(r, wire_n, b, from, start - 64, stop, pqc_strings_with_part_piece_wire(r, wire_n, b, start, stop, after))
-    }
-}
-
-fn pqc_strings_with_part_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
-    sequence proc[mem(normal)]
-        piece: string <- pqc_strings_part_piece_wire(r, wire_n, b, start, stop);
-        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}
-
-fn pqc_strings_part_piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_wire(r, wire_n, b, pqc_strings_part_end(start, stop), start, none))
-    produces
-        pure text
-    end
-}
-
-// The index of the last byte of the piece that starts at `start`, in a part that ends before `stop`.
-fn pqc_strings_part_end(start: int64, stop: int64) -> int64 {
-    case start + 64 > stop of {
-        true -> stop - 1;
-        false -> start + 63
-    }
+    pqc_strings_text_part_wire(r, wire_n, b, from, from + n)
 }
 
 // ====================================================================================================

@@ -60,9 +60,10 @@ You name what your program uses. The tool adds whatever those modules need, in t
 | Option | Meaning |
 |---|---|
 | `--target hosted` | The actors and their functions merged into one module, with the functions private. The default. |
-| `--target nucleo` | Separate modules with public functions. |
+| `--target nucleo` | Separate modules with public functions, with the Nucleo pack's modules in place of the shared ones. |
+| `--target esp32` | Separate modules with public functions, the shared modules. |
 | `--actors a,b` | The actors to include, by short name. `all` is the default; `none` is allowed on the Nucleo. |
-| `--functions m,n` | Nucleo only: function modules the program calls directly. |
+| `--functions m,n` | Board targets only: function modules the program calls directly. |
 | `--out DIR` | Where to write. The default is `dist/hosted` or `dist/nucleo` in this repository. |
 
 ## The shape of a package
@@ -155,6 +156,8 @@ python3 tools/package.py --target nucleo --actors hasher --functions pqc_hkdf --
 ```
 
 This writes the hasher, the function modules those need, the group `PqcDigests.silica` and the root `PqcEncrypt.silica`.
+
+A board package's root supervisor is spawned with the release algorithm in the board pack's `package.conf` (`actor_release`, `:release_on_return` on the Nucleo and the ESP32-S3), so the extension's actors give their stack back after every request. Give the program's own actors the same; [boards.md](boards.md#things-to-keep-in-mind) says why.
 
 Either way the tool also writes `silica.config.lines`: the package's files in dependency order. Paste those lines into the program's `silica.config` ahead of the program's own modules, with the directory in front of each name. A package that has actors also needs `Supervisor.silica` listed before it, and the extension is started as for a hosted program.
 

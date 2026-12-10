@@ -11,15 +11,15 @@ def digest(op, message):
     return hashlib.new(op, message).hexdigest()
 
 
-def main():
+def main(long_length=1_000_000):
     # main says this before the runner starts: the root has a new identity after restart_child.
     print("the extension's root was restarted and its groups attached again: true")
     for n in LENGTHS:
         for op in OPS:
             print(f"pqc_{op} p{n} {digest(op, PATTERN[:n])}")
-    million = b"a" * 1_000_000
+    long_message = b"a" * long_length
     for op in OPS:
-        print(f"pqc_{op} a1000000 {digest(op, million)}")
+        print(f"pqc_{op} a{long_length} {digest(op, long_message)}")
     print("pqc_not_a_hash p7 pqc_unknown_operation")
     print("pqc_sha256 p7 pqc_unknown_operation")
 

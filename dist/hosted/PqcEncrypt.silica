@@ -33,6 +33,14 @@
 //     supervisor's init or be added with add_child. PqcEncrypt@wait_until_ready(child) then returns when every
 //     group is attached, `child` being the reference that add_child or get_child answered.
 //
+// Stack release. The extension's actors are spawned by its supervisors and take the release algorithm of the
+// supervisor above them. start() spawns the root with :keep_last_message, the setting for this package's target
+// (actor_release in boards/<target>/package.conf; :keep_last_message on hosts). On a board that is
+// :release_on_return: an ML-DSA-87 request needs about 49 KB of stack at its peak, and an actor that kept that
+// after each request would leave too little heap for the next. Started as a child of the program's own
+// supervisor, the extension takes that supervisor's algorithm, so a program on a board gives it
+// :release_on_return there too (docs/boards.md).
+//
 // How the groups get here. The groups hold actors of different types: the actors that keep keys have a key
 // table as their state, and the others do not. A supervisor's init returns one list, and a list has one row
 // type, so init cannot list the groups. Children added with add_child may have any type. So init starts a

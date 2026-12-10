@@ -149,7 +149,10 @@ fn main() -> int64 {
         reporter: actor_ref <- spawn(0, report_failure, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
         _: atom <- register_failure_reporter(reporter);
         _: supervisor_ref <- PqcEncrypt@start();
-        _: supervisor_ref <- spawn_registered_supervisor(PqcKatRoot, 0, :pqc_kat_root, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        // The test's actors release their stacks after every message (:release_on_return), as a program on a board
+        // must: on the Nucleo, a runner that kept its stack between messages left too little heap for the next ML-DSA
+        // request (docs/boards.md).
+        _: supervisor_ref <- spawn_registered_supervisor(PqcKatRoot, 0, :pqc_kat_root, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
         _: boolean <- cast_registered(:pqc_kat_runner, { op: :pqc_kat_start, id: 0, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {});
         exit_code: int64 <- wait_for_exit()
     produces
