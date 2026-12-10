@@ -39,7 +39,7 @@ A program's own actors keep whatever state type they like. Only the message reco
 | `:pqc_hasher` | SHA-384 and SHA-512, the hashes CNSA 2.0 names |
 | `:pqc_kem` | ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to `:pqc_key_deriver` |
 | `:pqc_key_deriver` | Keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to `:pqc_cipher` |
-| `:pqc_cipher` | AES-256-GCM encryption and decryption under keys it keeps by handle |
+| `:pqc_cipher` | AES-256-GCM encryption and decryption under keys it keeps by handle. It issues the nonce of each message it seals and answers with it: a requester cannot choose one, so none is used twice with a key |
 | `:pqc_signer` | ML-DSA-87 key generation, signing and verification; keeps private keys by handle |
 
 Requests and answers are one record:
@@ -101,7 +101,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 
 A module is written only once every Silica feature it needs is in a published compiler. Everything above was last built and tested on 2026-12-09 on two hosts: macOS on Apple Silicon, with `silica-999890-macos-applesilicon`, and Linux on AArch64 (a Raspberry Pi 5 running Debian 13), with `silica-999920-linux-aarch64`. Both run every known-answer test and `hosted_private_check`. It needs a compiler built from Silica `main` at or after merge `57135acaf6` (PR #116), for the byte-order buffer reads and writes, `con_time_buf_eq` and the bulk buffer builtins. It has not been built on Linux x86-64.
 
-Board results, 2026-12-10. On the NUCLEO-L476RG, run from flash with the Nucleo pack: `aes_gcm_kat`, `aes_block_kat`, `hash_kat`, `mac_kdf_kat`, `mlkem_kat`, `mldsa_kat`, `lms_kat`, `mlkem_timing` and `key_actor_kat` pass; `kem_actor_kat` and `signer_actor_kat` end with `:out_of_memory` in the extension's actors (docs/needed-silica-changes.md, item 13), and `actor_kat` sends a one-megabyte message, more than the board holds. On both ESP32-S3 boards, run from RAM: `aes_gcm_kat`, `aes_block_kat` and `mac_kdf_kat` pass; the rest do not fit in RAM, and the board runtime cannot yet run code from flash (item 21). ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.8 s to encapsulate and 2.8 s to decapsulate (`tests/mlkem_timing`). `make package_check` also compiles two Nucleo packages to assembly: `pqc_aes256_gcm` alone, and every actor with function modules beside it.
+Board results, 2026-12-10. On the NUCLEO-L476RG, run from flash with the Nucleo pack: `aes_gcm_kat`, `aes_block_kat`, `hash_kat`, `mac_kdf_kat`, `mlkem_kat`, `mldsa_kat`, `lms_kat`, `mlkem_timing` and `key_actor_kat` pass; `kem_actor_kat` and `signer_actor_kat` ended with `:out_of_memory` in the extension's actors (the cause was the extension's own conversion of buffers to strings, changed since and not yet run on the board again: docs/needed-silica-changes.md, item 13), and `actor_kat` sends a one-megabyte message, more than the board holds. On both ESP32-S3 boards, run from RAM: `aes_gcm_kat`, `aes_block_kat` and `mac_kdf_kat` pass; the rest do not fit in RAM, and the board runtime cannot yet run code from flash (item 21). ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.8 s to encapsulate and 2.8 s to decapsulate (`tests/mlkem_timing`). `make package_check` also compiles two Nucleo packages to assembly: `pqc_aes256_gcm` alone, and every actor with function modules beside it.
 
 ### The Nucleo pack
 

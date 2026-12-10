@@ -951,7 +951,7 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 //   loads   msg (LM, msg_n)  key (LK, key_n)  info (LM, info_n)  aad (LA, aad_n)
 //           key32, key48, key64 (LK)  nonce12 (LN)  tag16 (LT)  ek1568 (LE)  ct1568 (LX)  dk3168 (LK)
 //           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
-//   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)
+//   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)  key32 (LK)  nonce12 (LN)
 //           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
@@ -959,8 +959,14 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 //
 // Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
 // with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
-// constant stack. A byte list is
-// built from the last byte to the first, because a list grows at its front.
+// constant stack. A list is built from its last item to its first, because a list grows at its front.
+//
+// Memory. bytes_of takes a list with one cell for each byte, and a cell is 24 bytes on the Nucleo, so a list
+// for a whole 4896-byte key would take 117 KB, more than the board has. text_of_X therefore makes the string
+// 64 bytes at a time and joins the pieces with join_bytes. Each piece is bound to a name before it is used,
+// because that is when Silica releases the function that made it, and its byte list with it: a call in return
+// position would keep the list. The most held at once is one piece's list, the pieces and the final string:
+// about three times the bytes, where it was 24 times.
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn pqc_strings_load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -1262,20 +1268,62 @@ fn pqc_strings_set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627
     end
 }
 
-// The out_n bytes of b as a string.
+// The index of the first byte of the last piece of n bytes.
+fn pqc_strings_last_piece(n: int64) -> int64 {
+    case n <= 0 of {
+        true -> 0;
+        false -> ((n - 1) / 64) * 64
+    }
+}
+
+// The index of the last byte of the piece that starts at `start`, in n bytes.
+fn pqc_strings_piece_end(start: int64, n: int64) -> int64 {
+    case start + 64 > n of {
+        true -> n - 1;
+        false -> start + 63
+    }
+}
+
+// The out_n bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out(r, out_n, b, out_n - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_out(r, out_n, b, pqc_strings_last_piece(out_n), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_out(r, out_n, b, i - 1, pqc_strings_before_out(r, out_n, b, i, after))
+        false -> pqc_strings_pieces_out(r, out_n, b, start - 64, pqc_strings_with_piece_out(r, out_n, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_out(r, out_n, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_out(r, out_n, b, pqc_strings_piece_end(start, out_n), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_out(r, out_n, b, i - 1, start, pqc_strings_before_out(r, out_n, b, i, after))
     }
 }
 
@@ -1288,20 +1336,46 @@ fn pqc_strings_before_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal
     end
 }
 
-// The msg_n bytes of b as a string.
+// The msg_n bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_msg(r, msg_n, b, msg_n - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_msg(r, msg_n, b, pqc_strings_last_piece(msg_n), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_msg(r, msg_n, b, i - 1, pqc_strings_before_msg(r, msg_n, b, i, after))
+        false -> pqc_strings_pieces_msg(r, msg_n, b, start - 64, pqc_strings_with_piece_msg(r, msg_n, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_msg(r, msg_n, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_msg(r, msg_n, b, pqc_strings_piece_end(start, msg_n), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_msg(r, msg_n, b, i - 1, start, pqc_strings_before_msg(r, msg_n, b, i, after))
     }
 }
 
@@ -1314,20 +1388,46 @@ fn pqc_strings_before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal
     end
 }
 
-// The 32 bytes of b as a string.
+// The 32 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out32(r, b, 32 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_out32(r, b, pqc_strings_last_piece(32), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_out32(r, b, i - 1, pqc_strings_before_out32(r, b, i, after))
+        false -> pqc_strings_pieces_out32(r, b, start - 64, pqc_strings_with_piece_out32(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_out32(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_out32(r, b, pqc_strings_piece_end(start, 32), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_out32(r, b, i - 1, start, pqc_strings_before_out32(r, b, i, after))
     }
 }
 
@@ -1340,20 +1440,46 @@ fn pqc_strings_before_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)
     end
 }
 
-// The 48 bytes of b as a string.
+// The 48 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out48(r, b, 48 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_out48(r, b, pqc_strings_last_piece(48), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_out48(r, b, i - 1, pqc_strings_before_out48(r, b, i, after))
+        false -> pqc_strings_pieces_out48(r, b, start - 64, pqc_strings_with_piece_out48(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_out48(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_out48(r, b, pqc_strings_piece_end(start, 48), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_out48(r, b, i - 1, start, pqc_strings_before_out48(r, b, i, after))
     }
 }
 
@@ -1366,20 +1492,46 @@ fn pqc_strings_before_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)
     end
 }
 
-// The 64 bytes of b as a string.
+// The 64 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out64(r, b, 64 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_out64(r, b, pqc_strings_last_piece(64), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_out64(r, b, i - 1, pqc_strings_before_out64(r, b, i, after))
+        false -> pqc_strings_pieces_out64(r, b, start - 64, pqc_strings_with_piece_out64(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_out64(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_out64(r, b, pqc_strings_piece_end(start, 64), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_out64(r, b, i - 1, start, pqc_strings_before_out64(r, b, i, after))
     }
 }
 
@@ -1392,20 +1544,46 @@ fn pqc_strings_before_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)
     end
 }
 
-// The 16 bytes of b as a string.
+// The 16 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_tag16(r, b, 16 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_tag16(r, b, pqc_strings_last_piece(16), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_tag16(r, b, i - 1, pqc_strings_before_tag16(r, b, i, after))
+        false -> pqc_strings_pieces_tag16(r, b, start - 64, pqc_strings_with_piece_tag16(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_tag16(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_tag16(r, b, pqc_strings_piece_end(start, 16), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_tag16(r, b, i - 1, start, pqc_strings_before_tag16(r, b, i, after))
     }
 }
 
@@ -1418,20 +1596,150 @@ fn pqc_strings_before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)
     end
 }
 
-// The 1568 bytes of b as a string.
-fn pqc_strings_text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+// The 32 bytes of b as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ek1568(r, b, 1568 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_key32(r, b, pqc_strings_last_piece(32), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_ek1568(r, b, i - 1, pqc_strings_before_ek1568(r, b, i, after))
+        false -> pqc_strings_pieces_key32(r, b, start - 64, pqc_strings_with_piece_key32(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_key32(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_key32(r, b, pqc_strings_piece_end(start, 32), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_key32(r, b, i - 1, start, pqc_strings_before_key32(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 12 bytes of b as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_nonce12(r, b, pqc_strings_last_piece(12), none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_pieces_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pqc_strings_pieces_nonce12(r, b, start - 64, pqc_strings_with_piece_nonce12(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_nonce12(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_nonce12(r, b, pqc_strings_piece_end(start, 12), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_nonce12(r, b, i - 1, start, pqc_strings_before_nonce12(r, b, i, after))
+    }
+}
+
+fn pqc_strings_before_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// The 1568 bytes of b as a string, made 64 bytes at a time.
+fn pqc_strings_text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_ek1568(r, b, pqc_strings_last_piece(1568), none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_pieces_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
+        true -> after;
+        false -> pqc_strings_pieces_ek1568(r, b, start - 64, pqc_strings_with_piece_ek1568(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_ek1568(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_ek1568(r, b, pqc_strings_piece_end(start, 1568), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_ek1568(r, b, i - 1, start, pqc_strings_before_ek1568(r, b, i, after))
     }
 }
 
@@ -1444,20 +1752,46 @@ fn pqc_strings_before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 15
     end
 }
 
-// The 1568 bytes of b as a string.
+// The 1568 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ct1568(r, b, 1568 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_ct1568(r, b, pqc_strings_last_piece(1568), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_ct1568(r, b, i - 1, pqc_strings_before_ct1568(r, b, i, after))
+        false -> pqc_strings_pieces_ct1568(r, b, start - 64, pqc_strings_with_piece_ct1568(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_ct1568(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_ct1568(r, b, pqc_strings_piece_end(start, 1568), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_ct1568(r, b, i - 1, start, pqc_strings_before_ct1568(r, b, i, after))
     }
 }
 
@@ -1470,20 +1804,46 @@ fn pqc_strings_before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 15
     end
 }
 
-// The 3168 bytes of b as a string.
+// The 3168 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_dk3168(r, b, 3168 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_dk3168(r, b, pqc_strings_last_piece(3168), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_dk3168(r, b, i - 1, pqc_strings_before_dk3168(r, b, i, after))
+        false -> pqc_strings_pieces_dk3168(r, b, start - 64, pqc_strings_with_piece_dk3168(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_dk3168(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_dk3168(r, b, pqc_strings_piece_end(start, 3168), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_dk3168(r, b, i - 1, start, pqc_strings_before_dk3168(r, b, i, after))
     }
 }
 
@@ -1496,20 +1856,46 @@ fn pqc_strings_before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 31
     end
 }
 
-// The 32 bytes of b as a string.
+// The 32 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ss32(r, b, 32 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_ss32(r, b, pqc_strings_last_piece(32), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_ss32(r, b, i - 1, pqc_strings_before_ss32(r, b, i, after))
+        false -> pqc_strings_pieces_ss32(r, b, start - 64, pqc_strings_with_piece_ss32(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_ss32(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_ss32(r, b, pqc_strings_piece_end(start, 32), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_ss32(r, b, i - 1, start, pqc_strings_before_ss32(r, b, i, after))
     }
 }
 
@@ -1522,20 +1908,46 @@ fn pqc_strings_before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32),
     end
 }
 
-// The 2592 bytes of b as a string.
+// The 2592 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_pk2592(r, b, 2592 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_pk2592(r, b, pqc_strings_last_piece(2592), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_pk2592(r, b, i - 1, pqc_strings_before_pk2592(r, b, i, after))
+        false -> pqc_strings_pieces_pk2592(r, b, start - 64, pqc_strings_with_piece_pk2592(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_pk2592(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_pk2592(r, b, pqc_strings_piece_end(start, 2592), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_pk2592(r, b, i - 1, start, pqc_strings_before_pk2592(r, b, i, after))
     }
 }
 
@@ -1548,20 +1960,46 @@ fn pqc_strings_before_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 25
     end
 }
 
-// The 4896 bytes of b as a string.
+// The 4896 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_sk4896(r, b, 4896 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_sk4896(r, b, pqc_strings_last_piece(4896), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_sk4896(r, b, i - 1, pqc_strings_before_sk4896(r, b, i, after))
+        false -> pqc_strings_pieces_sk4896(r, b, start - 64, pqc_strings_with_piece_sk4896(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_sk4896(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_sk4896(r, b, pqc_strings_piece_end(start, 4896), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_sk4896(r, b, i - 1, start, pqc_strings_before_sk4896(r, b, i, after))
     }
 }
 
@@ -1574,20 +2012,46 @@ fn pqc_strings_before_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 48
     end
 }
 
-// The 4627 bytes of b as a string.
+// The 4627 bytes of b as a string, made 64 bytes at a time.
 fn pqc_strings_text_of_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627)) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_sig4627(r, b, 4627 - 1, none))
+        none: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        text: string <- join_bytes(pqc_strings_pieces_sig4627(r, b, pqc_strings_last_piece(4627), none))
     produces
         pure text
     end
 }
 
-fn pqc_strings_gather_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+fn pqc_strings_pieces_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case start < 0 of {
         true -> after;
-        false -> pqc_strings_gather_sig4627(r, b, i - 1, pqc_strings_before_sig4627(r, b, i, after))
+        false -> pqc_strings_pieces_sig4627(r, b, start - 64, pqc_strings_with_piece_sig4627(r, b, start, after))
+    }
+}
+
+// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
+fn pqc_strings_with_piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, after: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        piece: string <- pqc_strings_piece_sig4627(r, b, start);
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](piece, after)
+    produces
+        pure longer
+    end
+}
+
+fn pqc_strings_piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pqc_strings_gather_sig4627(r, b, pqc_strings_piece_end(start, 4627), start, none))
+    produces
+        pure text
+    end
+}
+
+fn pqc_strings_gather_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
+        true -> after;
+        false -> pqc_strings_gather_sig4627(r, b, i - 1, start, pqc_strings_before_sig4627(r, b, i, after))
     }
 }
 
@@ -1625,10 +2089,12 @@ fn pqc_strings_before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4
 //                            that handle is replaced). This is how :pqc_key_deriver hands a key over, and
 //                            how a program gives the cipher a key it holds itself. A program that does so
 //                            should use handles below 0: :pqc_key_deriver's count up from 1.
-//   :pqc_aes256_gcm_seal     key_id: the key; nonce: 12 bytes; info: additional data, authenticated but not
-//                            encrypted (may be empty); data: the plaintext.
-//                            Answer data: the ciphertext followed by the 16-byte tag.
-//   :pqc_aes256_gcm_open     key_id, nonce and info as for seal; data: ciphertext followed by tag.
+//   :pqc_aes256_gcm_seal     key_id: the key; info: additional data, authenticated but not encrypted (may
+//                            be empty); data: the plaintext; nonce: must be empty, because the actor issues it.
+//                            Answer data: the ciphertext followed by the 16-byte tag; nonce: the 12-byte nonce
+//                            the message was sealed with, which must go to the receiver with it.
+//   :pqc_aes256_gcm_open     key_id and info as for seal; nonce: the 12 bytes the sealer answered with;
+//                            data: ciphertext followed by tag.
 //                            Answer data: the plaintext, or :pqc_gcm_tag_mismatch and no data: nothing of a
 //                            message that fails the check is decrypted.
 //   :pqc_forget_key          key_id: a handle. Removes that key from this actor.
@@ -1636,7 +2102,9 @@ fn pqc_strings_before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4
 // Answers other than :pqc_done
 //   :pqc_unknown_key          this actor keeps nothing under key_id
 //   :pqc_bad_key_length       the key is not 32 bytes
-//   :pqc_bad_nonce_length     the nonce is not 12 bytes
+//   :pqc_bad_nonce_length     the nonce to open with is not 12 bytes
+//   :pqc_seal_takes_no_nonce  a request to seal gave a nonce: the actor issues the nonce itself
+//   :pqc_gcm_key_used_up      the key has sealed 4294967295 messages, all its nonces: use a new key
 //   :pqc_data_too_short       the data to open is shorter than a tag
 //   :pqc_gcm_message_too_long the message is longer than the 68719476704 bytes (2^39 - 256 bits) that
 //                             SP 800-38D allows under one nonce
@@ -1644,8 +2112,19 @@ fn pqc_strings_before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4
 //                             data differ from those it was sealed with
 //   :pqc_unknown_operation    op is none of the above
 //
-// A nonce must never be used twice with the same key: that breaks both the secrecy and the authentication of
-// GCM. The requester chooses the nonce and is responsible for this.
+// Nonces. A nonce must never be used twice with the same key: that breaks both the secrecy and the authentication
+// of GCM. So a requester does not choose it. With each key the actor keeps the nonce of that key's next message:
+// 8 bytes drawn from the system's random source when the key arrives, then a 4-byte count that starts at 0 and
+// goes up by one with each message sealed. This is the deterministic construction of SP 800-38D section 8.2.1,
+// with the random bytes as its fixed field. The count cannot repeat while the actor holds the key, and the actor
+// refuses to seal once the count is used up. The random bytes are there for what the count cannot see: the same
+// key bytes kept a second time (after the actor was started again, under another handle, or in another program
+// that holds the same key) get other random bytes, so two such copies give the same nonce only if their 8 random
+// bytes are equal. Still, give each direction of a conversation a key of its own (derive them with different
+// info) so that no key is ever used to seal in two places.
+//
+// The key and its nonce are one entry of the actor's state, so they are kept, replaced and lost together: an
+// actor that is started again has neither.
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn pqc_cipher_serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
@@ -1660,8 +2139,12 @@ fn pqc_cipher_serve(request: { op: atom, id: int64, reply_to: atom, answer: atom
 
 // Casts the answer to a request back to the actor it names.
 fn pqc_cipher_reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    pqc_cipher_reply_with_nonce(request, answer, data, key_id, "")
+}
+
+fn pqc_cipher_reply_with_nonce(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64, nonce: string) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_cipher, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_cipher, answer: answer, data: data, key: "", info: "", nonce: nonce, length: 0, key_id: key_id } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -1678,7 +2161,8 @@ fn pqc_cipher_refuse(request: { op: atom, id: int64, reply_to: atom, answer: ato
 
 // --- the key table ---------------------------------------------------------------------------------------------
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
-// kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+// kept here will get. In this actor `key` is an entry of 44 bytes: the 32 key bytes, then the 12-byte nonce of
+// the key's next message. A table holds a handful of session keys, so it is a list searched from the front.
 
 fn pqc_cipher_find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case keys of {
@@ -1722,10 +2206,36 @@ fn pqc_cipher_keep_key(request: { op: atom, id: int64, reply_to: atom, answer: a
             sequence
                 _: atom <- pqc_cipher_answer_unless_handoff(request)
             produces
-                pure (:no_reply, { next: state.next, keys: pqc_cipher_with_key(pqc_cipher_without(state.keys, request.key_id), request.key_id, request.key) })
+                pure (:no_reply, { next: state.next, keys: pqc_cipher_with_key(pqc_cipher_without(state.keys, request.key_id), request.key_id, pqc_cipher_new_entry(request.key)) })
             end
         }
     }
+}
+
+// The entry for a key that has just arrived: the key, then its first nonce, 8 random bytes and a count of 0.
+fn pqc_cipher_new_entry(key_text: string) -> string {
+    sequence proc[mem(normal), entropy, transport]
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- random_bytes(rn, nonce, 8);
+        parts: List[string, mem(normal)] <- [key_text, pqc_strings_text_of_nonce12(rn, nonce)];
+        entry: string <- join_bytes(parts)
+    produces
+        pure entry
+    end
+}
+
+// Whether the count of an entry's nonce, its last four bytes, has reached its last value.
+fn pqc_cipher_used_up(entry: string) -> boolean {
+    sequence proc[transport]
+        a: int64 <- byte_at(entry, 40);
+        b: int64 <- byte_at(entry, 41);
+        c: int64 <- byte_at(entry, 42);
+        d: int64 <- byte_at(entry, 43)
+    produces
+        pure a + b + c + d == 1020
+    end
 }
 
 fn pqc_cipher_answer_unless_handoff(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
@@ -1755,14 +2265,26 @@ fn pqc_cipher_answered(request: { op: atom, id: int64, reply_to: atom, answer: a
     end
 }
 
-fn pqc_cipher_sealed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    case length_bytes(request.nonce) == 12 of {
-        false -> pqc_cipher_refuse(request, state, :pqc_bad_nonce_length);
-        true -> case length_bytes(request.data) > 68719476704 of {
-            true -> pqc_cipher_refuse(request, state, :pqc_gcm_message_too_long);
-            false -> pqc_cipher_answered(request, state, { answer: :pqc_done, data: pqc_cipher_seal(key, request.nonce, request.info, request.data) })
+// Seals with the entry's key and nonce, answers with the nonce, and keeps the entry with the next nonce.
+fn pqc_cipher_sealed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(request.nonce) == 0 of {
+        false -> pqc_cipher_refuse(request, state, :pqc_seal_takes_no_nonce);
+        true -> case pqc_cipher_used_up(entry) of {
+            true -> pqc_cipher_refuse(request, state, :pqc_gcm_key_used_up);
+            false -> case length_bytes(request.data) > 68719476704 of {
+                true -> pqc_cipher_refuse(request, state, :pqc_gcm_message_too_long);
+                false -> pqc_cipher_sealed_and_kept(request, state, pqc_cipher_seal(entry, request.info, request.data))
+            }
         }
     }
+}
+
+fn pqc_cipher_sealed_and_kept(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { data: string, nonce: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_cipher_reply_with_nonce(request, :pqc_done, result.data, request.key_id, result.nonce)
+    produces
+        pure (:no_reply, { next: state.next, keys: pqc_cipher_with_key(pqc_cipher_without(state.keys, request.key_id), request.key_id, result.entry) })
+    end
 }
 
 fn pqc_cipher_opened(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
@@ -1780,8 +2302,9 @@ fn pqc_cipher_opened(request: { op: atom, id: int64, reply_to: atom, answer: ato
 
 // --- strings in, pqc_aes256_gcm underneath, a string out --------------------------------------------------------
 
-// The ciphertext of the plaintext, followed by the tag.
-fn pqc_cipher_seal(key_text: string, nonce_text: string, aad_text: string, plaintext: string) -> string {
+// Seals the plaintext with the key and the nonce of the entry. The answer is the ciphertext followed by the tag,
+// the nonce used, and the entry as it must be kept now: the same key with the count of its nonce one higher.
+fn pqc_cipher_seal(entry_text: string, aad_text: string, plaintext: string) -> { data: string, nonce: string, entry: string } {
     sequence proc[mem(normal), transport]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -1790,11 +2313,11 @@ fn pqc_cipher_seal(key_text: string, nonce_text: string, aad_text: string, plain
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- pqc_strings_load_key32(rk, key, key_text, 0);
+        _: atom <- pqc_strings_load_key32(rk, key, entry_text, 0);
         LN: lifetime <- fresh_lifetime();
         rn: region(LN, normal) <- alloc_region(normal);
         nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
-        _: atom <- pqc_strings_load_nonce12(rn, nonce, nonce_text, 0);
+        _: atom <- pqc_strings_load_nonce12(rn, nonce, entry_text, 32);
         LA: lifetime <- fresh_lifetime();
         ra: region(LA, normal) <- alloc_region(normal);
         aad_n: int64 <- length_bytes(aad_text);
@@ -1813,10 +2336,15 @@ fn pqc_cipher_seal(key_text: string, nonce_text: string, aad_text: string, plain
         _: atom <- pqc_aes256_gcm_seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
         parts: List[string, mem(normal)] <- [pqc_strings_text_of_msg(rm, msg_n, msg), pqc_strings_text_of_tag16(rt, tag)];
         sealed_text: string <- join_bytes(parts);
+        nonce_text: string <- pqc_strings_text_of_nonce12(rn, nonce);
+        count: uint32 <- read_buf_be32(nonce, 8);
+        _: atom <- write_buf_be32(nonce, 8, count + 1);
+        entry_parts: List[string, mem(normal)] <- [pqc_strings_text_of_key32(rk, key), pqc_strings_text_of_nonce12(rn, nonce)];
+        next_entry: string <- join_bytes(entry_parts);
         _: atom <- pqc_aes256_gcm_wipe(rc, cx, gx);
         _: atom <- zeroize(rk, key)
     produces
-        pure sealed_text
+        pure { data: sealed_text, nonce: nonce_text, entry: next_entry }
     end
 }
 

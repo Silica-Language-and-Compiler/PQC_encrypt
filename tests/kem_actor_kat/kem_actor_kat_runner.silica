@@ -72,8 +72,8 @@ fn next_request(answer: { op: atom, id: int64, reply_to: atom, answer: atom, dat
         6 -> ask(:pqc_key_deriver, request(7, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, ""));
         7 -> ask(:pqc_key_deriver, request(8, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, ""));
         8 -> ask(:pqc_key_deriver, request(9, :pqc_derive_cipher_key_sha384, 5, "", pattern(12, 13, 4), "", 0, ""));
-        9 -> ask(:pqc_cipher, request(10, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), pattern(20, 11, 2), pattern(12, 9, 7), 0, ""));
-        10 -> ask(:pqc_cipher, request(11, :pqc_aes256_gcm_open, 6, answer.data, pattern(20, 11, 2), pattern(12, 9, 7), 0, ""));
+        9 -> ask(:pqc_cipher, request(10, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
+        10 -> ask(:pqc_cipher, request(11, :pqc_aes256_gcm_open, 6, answer.data, pattern(20, 11, 2), answer.nonce, 0, ""));
         11 -> ask(:pqc_kem, request(12, :pqc_mlkem_decaps, 1, pattern(10, 7, 3), "", "", 0, ""));
         12 -> ask(:pqc_kem, request(13, :pqc_mlkem_encaps, 0, pattern(10, 7, 3), "", "", 0, ""));
         13 -> ask(:pqc_kem, request(14, :pqc_mlkem_encaps, 0, pattern(1568, 0, 255), "", "", 0, ""));
