@@ -40,6 +40,7 @@ Actors (--actors):
   hasher         :pqc_hasher        PqcDigests  SHA-384 and SHA-512, the hashes of CNSA 2.0
   kem            :pqc_kem           PqcKeys     ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver [brings key_deriver]
   key_deriver    :pqc_key_deriver   PqcKeys     keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher [brings cipher]
+  session        :pqc_session       PqcKeys     PQNoise handshakes pqKK and pqIK (ML-KEM-1024, AES-256-GCM, SHA-512) and the sessions they establish; keeps identities, handshakes and sessions by handle
   signer         :pqc_signer        PqcKeys     ML-DSA-87 key generation, signing and verification; keeps private keys by handle
 Function modules (--functions, nucleo only):
   pqc_aes256_gcm     needs nothing else
@@ -48,6 +49,7 @@ Function modules (--functions, nucleo only):
   pqc_keccak         needs nothing else
   pqc_mldsa87        needs pqc_keccak
   pqc_mlkem1024      needs pqc_keccak
+  pqc_pqnoise        needs pqc_sha512, pqc_hmac, pqc_hkdf, pqc_aes256_gcm, pqc_keccak, pqc_mlkem1024
   pqc_sha256         needs nothing else
   pqc_sha512         needs nothing else
   pqc_strings        needs nothing else
@@ -166,7 +168,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 
 | Check | What it shows |
 |---|---|
-| `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat` | A program starts the extension with `start()`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
+| `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension with `start()`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |

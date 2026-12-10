@@ -1,6 +1,6 @@
 # Boards as full, subservient partners
 
-Status: design, 2026-12-09. Nothing here is implemented yet.
+Status: design, 2026-12-09. Implemented since, on 2026-12-10: the handshake (pqKK, and pqIK beside it) and the session, as the module `lib/noise/pqc_pqnoise.silica` and the actor `:pqc_session` (see "The handshake as built"). Nothing else here is implemented yet: no link, no enrollment, no trust list, no controller.
 
 ## Goal
 
@@ -95,7 +95,7 @@ Noise_pqKK_MLKEM1024_AESGCM_SHA512
     <- ekem, skem
   ```
 
-  The two lines before `...` say that each side knows the other's long-term key in advance. In message 1 the initiator encapsulates to the responder's long-term key (`skem`) and sends a fresh ephemeral public key (`e`). In message 2 the responder encapsulates to that ephemeral key (`ekem`) and to the initiator's long-term key (`skem`). Each shared secret is mixed into the chaining key as soon as both sides have it. Public keys and ciphertexts sent after the first shared secret are encrypted, and everything sent is hashed into the handshake hash.
+  The two lines before `...` say that each side knows the other's long-term key in advance. In message 1 the initiator encapsulates to the responder's long-term key (`skem`) and sends a fresh ephemeral public key (`e`). In message 2 the responder encapsulates to that ephemeral key (`ekem`) and to the initiator's long-term key (`skem`). Each shared secret is mixed into the chaining key as soon as both sides have it, and everything sent is hashed into the handshake hash. Once there is a key, a long-term public key, a ciphertext for a long-term key and the payload are sent encrypted. An ephemeral public key and a ciphertext for it are never encrypted, in PQNoise as in Noise. (This sentence first said that all keys and ciphertexts after the first shared secret are encrypted. That was wrong: see "The handshake as built".)
 - **KEM:** ML-KEM-1024 for all three KEMs: the ephemeral one, the initiator's and the responder's.
 - **AEAD:** AESGCM as the Noise specification defines it: AES-256-GCM with a 96-bit nonce of 32 zero bits followed by the 64-bit big-endian counter.
 - **Hash:** SHA512 as the Noise specification defines it, with HMAC-SHA-512 for its HKDF.
@@ -109,7 +109,7 @@ Noise_pqKK_MLKEM1024_AESGCM_SHA512
 | KEM operations | 1 key generation, 1 encapsulation, 2 decapsulations | 1 decapsulation, 2 encapsulations |
 | Time on a Nucleo | about 9.0 s | about 6.4 s |
 
-There is one round trip. Message 1 is about 3.2 KB (a ciphertext and an encrypted public key) and message 2 about 3.2 KB (two ciphertexts).
+There is one round trip. With empty payloads, message 1 is 3,152 bytes (a ciphertext, the ephemeral public key in the clear, and the tag of the empty payload) and message 2 is 3,168 bytes (a ciphertext in the clear, an encrypted ciphertext with its tag, and the tag of the empty payload).
 
 ### Security properties
 
@@ -118,7 +118,7 @@ From Table 2 of the paper, for pqKK:
 - **The responder is authenticated to the initiator at stage 2**, when the initiator processes message 2.
 - **The initiator is authenticated to the responder only at stage 3**, the first transport message from the initiator. Until the responder has received and decrypted that message, it must not treat the initiator as authenticated. In particular, it must not act on a controller command, or release anything meant only for that peer, before then.
 - **Forward secrecy** comes from the ephemeral key: once the initiator erases its ephemeral private key, stealing both long-term keys later does not reveal the session.
-- **Bad randomness.** Part of pqKK's confidentiality, when an attacker can learn a device's random numbers, relies on SEEC (static-ephemeral entropy combination). SEEC mixes a long-term secret into the random coins of every key generation and encapsulation. The paper leaves the construction to the implementer. Its own example, PRP-SEEC (Appendix E), encrypts the fresh random bytes under a long-term AES-256 key. This design uses PRP-SEEC with AES-256. Every device makes a SEEC key at enrollment and keeps it in its key store. It is used for nothing else. The ML-KEM module already takes its randomness from the caller (`keygen_from_seed`, `encaps_from_seed`), so SEEC needs no change to it. It does need a raw AES-256 block function, which `pqc_aes256_gcm` does not yet export.
+- **Bad randomness.** Part of pqKK's confidentiality, when an attacker can learn a device's random numbers, relies on SEEC (static-ephemeral entropy combination). SEEC mixes a long-term secret into the random coins of every key generation and encapsulation. The paper leaves the construction to the implementer. Its own example, PRP-SEEC (Appendix E), encrypts the fresh random bytes under a long-term AES-256 key. This design uses PRP-SEEC with AES-256. Every device makes a SEEC key at enrollment and keeps it in its key store. It is used for nothing else. The ML-KEM module already takes its randomness from the caller (`keygen_from_seed`, `encaps_from_seed`), so SEEC needs no change to it. It needs a raw AES-256 block function, which `pqc_aes256_gcm` now exports. How PRP-SEEC was read is under "The handshake as built".
 
 ### What the protocol leaves to us
 
@@ -129,6 +129,8 @@ From Table 2 of the paper, for pqKK:
 ### Testing it
 
 The handshake must be tested against an independent implementation, not only against itself. Two exist: the authors' Go implementation, an extension of `nyquist`, and Clatter, a Rust crate that names ML-KEM-1024 among its KEMs and says it has not been audited. Whether either offers AES-GCM and SHA-512 with ML-KEM-1024 must be checked before choosing one. A test should run a full handshake between this extension and one of them, in both roles, and compare the handshake hash and the first transport messages.
+
+This was done on 2026-12-10 with Clatter: see "How it was tested" under "The handshake as built".
 
 ### Why not KEMTLS
 
@@ -147,6 +149,88 @@ pqXX:
 ```
 
 It takes two round trips instead of one, with the same number of KEM operations on each side. Each side checks the long-term key it receives against the fingerprint in its trust list before going on.
+
+## The handshake as built
+
+Built on 2026-12-10, in Silica only: nothing in it calls, links or wraps code in another language.
+
+| Part | Where | What |
+|---|---|---|
+| The protocol | `lib/noise/pqc_pqnoise.silica`, generated by `tools/gen_pqnoise.py` | pqKK and pqIK with ML-KEM-1024, AES-256-GCM and SHA-512; Noise's symmetric state; PRP-SEEC; the session's two keys and counters. Buffer functions, over `pqc_mlkem1024`, `pqc_aes256_gcm`, `pqc_sha512` and `pqc_hkdf` |
+| The actor | `lib/actors/pqc_session.silica`, registered as `:pqc_session`, in the group `PqcKeys` | Keeps identities, handshakes and sessions under handles, and offers every step by message. Its header lists the requests and answers |
+| Tests | `tests/pqnoise_kat/`, `tests/session_actor_kat/` | See "How it was tested" |
+
+### pqIK beside pqKK
+
+pqKK needs each side to know the other's long-term key before the first message. Where the responder cannot know every caller in advance, PQNoise's pqIK is the pattern (Figure 2 of the paper):
+
+```
+pqIK:
+  <- s
+  ...
+  -> skem, e, s
+  <- ekem, skem
+```
+
+It is pqKK with one difference: the initiator's long-term key is not known to the responder in advance and travels in message 1, encrypted under the key that the first `skem` gives. Its protocol name is `Noise_pqIK_MLKEM1024_AESGCM_SHA512`. The KEM operations, the single round trip and, by Table 2 of the paper, the stages at which each side is authenticated are those of pqKK. With an empty payload, message 1 is 4,736 bytes; message 2 is as in pqKK.
+
+The key a pqIK responder reads out of message 1 is only a claim until the initiator's first transport message opens. The paper says the I patterns are for an initiator that "does not require anonymity": the key is hidden from an eavesdropper, but someone who later steals the responder's long-term key can read it out of a recorded message 1.
+
+### The tokens, exactly
+
+The paper gives the rules for the tokens in words (section 2.1 and Algorithm 1): keys and secrets are mixed in as in Noise; ephemeral public keys and the ciphertexts for them are never encrypted; a ciphertext for a long-term key is encrypted once there is a key. It leaves the exact calls on Noise's symmetric state to implementations. What is built is:
+
+| Token | What the writer does |
+|---|---|
+| `e` | makes an ML-KEM-1024 key pair; sends the public key in the clear; `MixHash(public key)` |
+| `s` | `EncryptAndHash(its long-term public key)` |
+| `ekem` | encapsulates to the peer's ephemeral key; sends the ciphertext in the clear; `MixHash(ciphertext)`; `MixKey(shared secret)` |
+| `skem` | encapsulates to the peer's long-term key; `EncryptAndHash(ciphertext)`; `MixKeyAndHash(shared secret)` |
+| end of a message | `EncryptAndHash(payload)` |
+
+`EncryptAndHash` encrypts only once a key exists, so the first `skem` ciphertext of a handshake is sent in the clear. Before the first message come `MixHash(prologue)` and `MixHash` of each key known in advance, the initiator's first; after the last, Noise's `Split`. The handshake hash and the chaining key are 64 bytes, and a cipher key is the first 32 bytes of an HKDF output, as Noise says for a 64-byte hash.
+
+These calls are the ones of the PQNoise authors' own implementation (the Go package `nyquist`, branch `experimental/pqnoise` on gitlab.com/yawning/nyquist, file `handshakestate_kem.go`) and of Clatter (`src/handshakestate/pq.rs`, version 2.3.0), which were read side by side and agree in every token.
+
+### Decisions made while building, and what the design had wrong
+
+- **The paper's appendix is not this wire format.** Appendix G of the paper (Algorithms 13 and 19) writes the patterns in a more abstract form: the ephemeral public key is put into the same encrypted payload as the message, the pre-shared long-term keys are not hashed in, there is no prologue, and the last shared secret gives the two session keys directly instead of going through `MixKey` and `Split`. That form cannot be the Noise instantiation, and the paper's own text and its authors' code differ from it in each of these points. This design decided for "PQNoise with Noise's symmetric state", so what is built follows the text of section 2.1 and the authors' code. **For the owner to know:** the security proofs of the paper are written over its abstract description; no analysis of the exact byte format exists, here or in the other two implementations.
+- **The earlier description of encryption was wrong.** This document said that public keys and ciphertexts after the first shared secret are encrypted. The ephemeral public key (in message 1) and the ciphertext for it (in message 2) are sent in the clear. It is corrected above. The design's message sizes were right.
+- **The prologue is offered.** Noise's prologue is part of its symmetric state, so `begin` takes one (it may be empty). Two programs that use different prologues cannot complete a handshake, which keeps two uses of one key pair apart.
+- **PRP-SEEC, as read.** The paper defines `GenRand(sk, r) = PRP.enc(sk, r)` and leaves the permutation and its width open. Built here: `r` is 96 bytes from `random_bytes`, and the coins are AES-256 under the SEEC key applied to each of its six 16-byte blocks. That is a permutation of the whole string, so random bytes that are good stay uniformly random; and with a secret SEEC key the coins cannot be told from random as long as no 16-byte block of `r` repeats. It is not a pseudorandom permutation of the whole string. The authors' code uses the wide-block mode EME over AES for that; EME would be one more algorithm to write and test, and is no NIST mode. The difference shows only when the random source repeats 16-byte blocks. **For the owner to decide** whether that is enough. The first 32 coins go to the first encapsulation of a message; the next 64 to the ephemeral key pair (message 1) or the next 32 to the second encapsulation (message 2). The long-term key pair and the SEEC key themselves are made from plain `random_bytes`, as the paper says.
+- **Long-term secrets are generated in the extension, are held only there, and cannot be loaded or read by an application** (the owner's rule, 2026-12-10). A party's own key pair, with its SEEC key, is an *identity*: `:pqc_session_new_identity` makes both from `random_bytes`, keeps them, and answers with the public key and a handle. No request takes a long-term secret in or gives one out, as a seed, a key or in any wrapping. The peer's long-term key is public bytes in a request. The key pairs of `:pqc_kem` are not used: a long-term key should serve one purpose, and the handshake needs the key and the SEEC key together in one actor. **Until the key store exists, an actor that is started again has lost its identities, and the application must treat that as a new identity** with a new public key to give to its peers. The key store is to be a part of the extension, written separately. Where it would put a stored identity back is plain in the actor: an identity is one entry of its table (a byte that says "identity", the decapsulation key, the SEEC key), kept by `kept_new`, and it is used the same way however it came to be there, so the store needs one more request that keeps such an entry, or the same at the actor's start.
+- **When the responder may trust the initiator** is visible in every answer: `:pqc_session` answers a responder `:pqc_done_initiator_unauthenticated` in place of `:pqc_done` until the responder has opened a transport message. A replayed message 1 is read and answered like a fresh one, as Noise and PQNoise intend; whoever replayed it cannot produce a transport message.
+- **A transport message that fails does not end the session by itself.** "Sessions" below says a message that fails to decrypt ends the session. The actor follows the Noise specification instead: the message is refused, nothing is decrypted, and the counter stays, so the message that is due still opens. Ending the session is the program's choice (`:pqc_forget_key`), because on some links a damaged frame is not an attack.
+- **The limit of 2^32 messages is not enforced.** The actor refuses only at Noise's limit, the counter 2^64 - 1. The limit of 2^32 in "Sessions" is a rule for the layer that starts new handshakes, which is not written yet.
+- **One handle, then the session.** A handshake's handle names the session once the handshake is done. A handshake that fails is over and its handle is forgotten; a request that is merely wrong (out of turn, a bad length) changes nothing.
+- **Erasing.** The ephemeral decapsulation key, the copy of the long-term key and the SEEC key are cleared from the handshake state as soon as the last step that needs them is done, and the whole state is cleared by `Split` or by a failed step.
+
+### What protects each payload
+
+From Table 2 of the paper, where a message's number is its stage. It is the same for pqKK and pqIK.
+
+| | Secret from | Forward secrecy | The reader knows who wrote it | Can be replayed |
+|---|---|---|---|---|
+| Payload of message 1 | everyone but the holder of the responder's long-term key | No: whoever later gets the responder's long-term key reads it from a recording | No: anyone who has the responder's public key can write a message 1 | Yes: a recorded message 1 is read again, payload included |
+| Payload of message 2 | everyone but the holder of the initiator's long-term key who also holds the ephemeral key | Yes, once the initiator has erased the ephemeral key, which it does on reading message 2 | Yes: the initiator knows the responder wrote it | No: it answers one ephemeral key |
+| Transport messages | everyone but the two parties | Yes | Yes, in both directions, once the responder has opened its first | No: each opens once, in order |
+
+- An application that puts something in the payload of message 1 that must be used only once, such as a token, **must refuse repeats itself**. In pqIK the same weak protection is all that covers the initiator's long-term public key on its way.
+- The responder writes the payload of message 2 before it knows who the initiator is. Only the holder of the initiator's key can read it, but the responder should put nothing there that is meant for a peer it has authenticated.
+
+### What the handshake and the session do not include
+
+- **No link.** They take bytes and give bytes, and nothing in them knows of UART, TCP or frames. A message is at most 65,535 bytes, Noise's limit, so a transport plaintext is at most 65,519; a longer one is refused with `:pqc_noise_message_too_long`, and there is no smaller limit. Cutting larger data into messages is the application's work.
+- **No controller.** They are usable alone. There is no trust list, enrollment or registry in or behind them: the application decides whom to trust, and gives the peer's long-term public key (pqKK) or is given it by the handshake (pqIK).
+- **A peer's key can be checked on its own.** `:pqc_session_check_peer_key` is the check of FIPS 203 section 7.2 that encapsulation makes first (`pqc_mlkem1024@check_encapsulation_key`, which `encaps` now calls), so an application can refuse a bad key when it first receives it.
+- **Ending a session forgets everything.** `:pqc_forget_key` on a session's handle removes both directions' keys and counters and the handshake hash, which is all a session holds: the chaining key and the ephemeral key were erased when the handshake finished. The same request abandons a handshake that has begun, and a failed handshake is removed when it fails. Afterwards the handle names nothing, and a message sealed for that session cannot be opened.
+
+### How it was tested
+
+- **`tests/pqnoise_kat`** (483 lines, compared byte for byte): the module against a reference in Python written from the Noise specification and the paper (`pqnoise_ref.py`, an interpreter of token lists, so it shares no structure with the module). 67 scenarios with long-term keys from seeds and fixed random bytes: for each pattern a whole handshake with and without a prologue and payloads, every message, the coins after SEEC, the handshake hash on both sides, transport messages both ways, and the longest messages Noise allows; a byte changed at every kind of place in each message; the two sides disagreeing about a key, the prologue or the pattern; keys that fail ML-KEM's check; buffers of impossible lengths; then a session's refusals (out of order, altered, replayed, too long, the counter's last value and its end), every step asked for at the wrong time, and handshakes with random bytes from the system. Run on macOS (Apple Silicon) only.
+- **`tests/session_actor_kat`** (76 lines): two parties in one program, through the hosted package, by messages only: pqKK and pqIK, payloads and transport messages both ways, every refusal of the actor, a transport message of the longest length Noise allows and one a byte longer, a session and a handshake forgotten (after which what was sealed for the session cannot be opened), and a peer's key checked on its own. The handshakes there use random bytes, so the test checks answers, lengths, plaintexts and that both sides hold the same handshake hash, not the bytes of messages.
+- **Against Clatter.** The reference's four whole handshakes (pqKK and pqIK, each with and without a prologue and payloads) were run through Clatter 2.3.0 (with RustCrypto's `ml-kem` 0.2.3, `aes-gcm` 0.10.3 and `sha2` 0.10.9), given the same long-term keys and the same coins through a random source that hands out bytes from a file. Every message, the payloads as read, both handshake hashes and two transport messages each way are the same bytes: 44 values. The Silica module prints the same bytes as the reference, so a handshake between this extension and Clatter, in either role, exchanges exactly these messages. Clatter was built outside this repository and nothing here needs it: its output is kept as `tests/pqnoise_kat/clatter_transcript.txt`, and `python3 tests/pqnoise_kat/expected.py --self-check` compares the reference with it. Clatter has no SEEC; SEEC changes only where a side's coins come from, which the other side cannot see.
+- **Not tested:** two programs over a link (there is no link yet); Linux; any board. On the Nucleo the handshake state alone is 8,112 bytes and the actor holds it as a string as well, beside ML-KEM's working memory, so whether `:pqc_session` fits there is unknown, and `:pqc_kem` already did not (item 13 of [needed-silica-changes.md](needed-silica-changes.md)). The Nucleo package with every actor compiles (`make package_check`). The authors' Go code was read, not run: it offers Kyber, not ML-KEM, so its bytes would differ.
 
 ## Sessions
 
@@ -296,8 +380,8 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 
 ## Order of work
 
-1. ~~Choose the handshake.~~ Done: PQNoise pqKK (see "The handshake"). Check which independent implementation to test against, and export a raw AES-256 block function for SEEC.
-2. Write the message formats, the session actor and the controller role in `lib/`. Test them between two programs on pix and the Mac over TCP.
+1. ~~Choose the handshake.~~ Done: PQNoise pqKK (see "The handshake"), tested against Clatter, with the raw AES-256 block function that SEEC needs.
+2. ~~The handshake and the session actor.~~ Done: `pqc_pqnoise` and `:pqc_session` (see "The handshake as built"). Still to write in `lib/`: the frame formats, enrollment and the key store, trust lists and the controller role. Test them between two programs on pix and the Mac over TCP.
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
 5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.
