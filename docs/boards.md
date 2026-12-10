@@ -28,11 +28,11 @@ ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.7 s to encapsulate a
 
 ## How boards communicate
 
-Each device that uses the extension is a **partner**: a Nucleo, an ESP32-S3, a Linux machine or a BEES node.
+Each device that uses the extension is a **partner**: a Nucleo, an ESP32-S3, or a Linux or macOS machine.
 
 - **Partners talk to each other directly.** Two partners agree on fresh keys with ML-KEM-1024 and then encrypt with AES-256-GCM. Only those two devices ever have the keys. A device in between cannot read the messages, even one that carries them.
 - **Partners are subservient to one controller.** A partner talks only to the devices its controller has approved. It takes commands only from its controller.
-- **Any device can be the controller**, including a BEES node, as long as its board pack says it can hold the role. The controller is in charge of trust: it is not in the path of the messages.
+- **Any device can be the controller**, as long as its board pack says it can hold the role. The controller is in charge of trust: it is not in the path of the messages.
 - **A bridge carries messages between links.** The Nucleo has only a UART. To reach a device on Wi-Fi or Bluetooth, it connects by UART to a device that has those links, such as an ESP32-S3 or a Linux machine. That device forwards the Nucleo's encrypted messages without being able to read them. The Nucleo remains a full partner.
 
 So a Nucleo on a UART, an ESP32-S3 on Wi-Fi and a Linux machine on Ethernet can all talk to each other end to end. Each uses the same protocol code. Only the parts below it differ.
@@ -123,7 +123,7 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 
 ### Set up a group of devices **(planned)**
 
-1. **Choose a controller.** Any device whose pack lists the `controller` role can be one, including a BEES node.
+1. **Choose a controller.** Any device whose pack lists the `controller` role can be one.
 2. **Enroll each device**, once, over a cable, before it is deployed. The device makes its own keys. It stores the controller's public key. The controller records the device and what it may do.
 3. **Approve who talks to whom.** The controller sends each device the list of peers it may talk to.
 4. **Deploy.** Devices then start sessions with their peers on their own. A Nucleo reaches devices beyond its UART through a bridge.

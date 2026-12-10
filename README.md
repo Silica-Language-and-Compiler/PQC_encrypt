@@ -11,7 +11,7 @@ The CNSA 2.0 cryptographic algorithms, written in pure [Silica](https://github.c
 | Symmetric encryption | AES-256 |
 | Hashing | SHA-384, SHA-512 |
 
-The algorithms are Silica extensions (reusable packages written in Silica), plus applications where one is useful. [Project BEES](https://github.com/Silica-Language-and-Compiler/project-bees) is the first user, but nothing here is specific to BEES: any Silica application can use them. They are written to be small enough to run efficiently on the ST NUCLEO-L476RG board, and they build with the newest compilers in the Silica repository's `binaries/` directory for macOS (Apple Silicon) and Linux.
+The algorithms are Silica extensions (reusable packages written in Silica), plus applications where one is useful. Nothing here is specific to one application: any Silica application can use them. They are written to be small enough to run efficiently on the ST NUCLEO-L476RG board, and they build with the newest compilers in the Silica repository's `binaries/` directory for macOS (Apple Silicon) and Linux.
 
 The algorithm list comes from [PQC-Gap-Analysis](https://github.com/Silica-Language-and-Compiler/PQC-Gap-Analysis).
 

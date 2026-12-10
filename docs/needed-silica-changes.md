@@ -4,7 +4,7 @@
 
 Status updated 2026-12-09 against Silica main e48205992c.
 
-PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for project-bees and for any other Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
+PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for any Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
 
 This document lists the changes to Silica that would make that work fast and safe. Cryptography itself stays out of the language, as `tls_quantum_safe_future.md` records. Every item below is a general-purpose language or runtime feature that crypto code happens to need heavily.
 
@@ -381,7 +381,7 @@ Until it exists, PQC's `tools/board_test.sh` copies `lib/` and the test into `bu
 
 **Status:** Fixed — merged (PR #107).
 
-With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undefined symbols … "_main"`, because the emitted entry symbol is `main` without the underscore. It links once `LDFLAGS_STACK` includes `-Wl,-e,main`, as project-bees sets in `native/macos/platform.mk`.
+With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undefined symbols … "_main"`, because the emitted entry symbol is `main` without the underscore. It links once `LDFLAGS_STACK` includes `-Wl,-e,main`, as this repository's `tools/build_app.sh` does.
 
 **Asked for:** Put `-Wl,-e,main` in the default macOS link flags of `project_makefiles/Makefile`.
 

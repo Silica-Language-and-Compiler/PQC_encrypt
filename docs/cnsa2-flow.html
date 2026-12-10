@@ -132,20 +132,20 @@ td i{font-style:normal;display:inline-block;width:10px;height:10px;border-radius
 </div></section>
 
 <section class="band"><div class="wrap">
-<h2>Each algorithm's job, what it replaces, and where BEES stands</h2>
+<h2>Each algorithm's job and what it replaces</h2>
 <div class="scroll">
 <table class="stack">
-<thead><tr><th>Algorithm</th><th>Job</th><th>Replaces</th><th>Where it appears above</th><th>BEES today (gap analysis)</th></tr></thead>
+<thead><tr><th>Algorithm</th><th>Job</th><th>Replaces</th><th>Where it appears above</th></tr></thead>
 <tbody>
-<tr><td><i style="--c:var(--kem)"></i>ML-KEM-1024</td><td>Agree a shared secret</td><td>ECDH, X25519, RSA key transport, finite-field DH</td><td>TLS key share, key encapsulation for stored data</td><td>X25519MLKEM768: post-quantum, but ML-KEM-768</td></tr>
-<tr><td><i style="--c:var(--dsa)"></i>ML-DSA-87</td><td>Sign and authenticate</td><td>RSA, ECDSA, EdDSA</td><td>Certificates, CertificateVerify, releases, attestations</td><td>Ed25519 and ECDSA P-256; no ML-DSA</td></tr>
-<tr><td><i style="--c:var(--dsa)"></i>LMS / XMSS</td><td>Sign code only</td><td>RSA or ECDSA code signing</td><td>Software and firmware signing, with an HSM</td><td>Releases unsigned</td></tr>
-<tr><td><i style="--c:var(--aes)"></i>AES-256</td><td>Encrypt the data</td><td>AES-128, ChaCha20-Poly1305</td><td>TLS records, data at rest, key wrap</td><td>AES-256-GCM, plus ChaCha20 still offered</td></tr>
-<tr><td><i style="--c:var(--sha)"></i>SHA-384 / 512</td><td>Digest, derive keys</td><td>SHA-256</td><td>Transcript hash, HKDF, release digests</td><td>SHA-512 pins; SHA-256 release digest</td></tr>
+<tr><td><i style="--c:var(--kem)"></i>ML-KEM-1024</td><td>Agree a shared secret</td><td>ECDH, X25519, RSA key transport, finite-field DH</td><td>TLS key share, key encapsulation for stored data</td></tr>
+<tr><td><i style="--c:var(--dsa)"></i>ML-DSA-87</td><td>Sign and authenticate</td><td>RSA, ECDSA, EdDSA</td><td>Certificates, CertificateVerify, releases, attestations</td></tr>
+<tr><td><i style="--c:var(--dsa)"></i>LMS / XMSS</td><td>Sign code only</td><td>RSA or ECDSA code signing</td><td>Software and firmware signing, with an HSM</td></tr>
+<tr><td><i style="--c:var(--aes)"></i>AES-256</td><td>Encrypt the data</td><td>AES-128, ChaCha20-Poly1305</td><td>TLS records, data at rest, key wrap</td></tr>
+<tr><td><i style="--c:var(--sha)"></i>SHA-384 / 512</td><td>Digest, derive keys</td><td>SHA-256</td><td>Transcript hash, HKDF, release digests</td></tr>
 </tbody>
 </table>
 </div>
-<p class="src">Sources: the CNSA 2.0 algorithm list in the README of PQC-Gap-Analysis (from the Appendix of NSA advisory PP-26-4956), and the profiles and BEES state in Project-BEES-PQC-GAP.md and pqc_plan.md. TLS details follow the CNSA 2.0 TLS profile the advisory cites (draft-becker-cnsa2-tls-profile).</p>
+<p class="src">Sources: the CNSA 2.0 algorithm list in the README of PQC-Gap-Analysis (from the Appendix of NSA advisory PP-26-4956). TLS details follow the CNSA 2.0 TLS profile the advisory cites (draft-becker-cnsa2-tls-profile).</p>
 </div></section>
 </body>
 </html>

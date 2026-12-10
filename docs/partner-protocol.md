@@ -4,7 +4,7 @@ Status: design, 2026-12-09. Nothing here is implemented yet.
 
 ## Goal
 
-Every device that uses this extension, whether a NUCLEO-L476RG, an ESP32-S3, a Linux machine or a BEES node, can communicate with any other device using the CNSA 2.0 algorithms. Each one is:
+Every device that uses this extension, whether a NUCLEO-L476RG, an ESP32-S3, or a Linux or macOS machine, can communicate with any other device using the CNSA 2.0 algorithms. Each one is:
 
 - **A full partner.** It holds its own long-term keys, runs its own key exchange with a peer, and encrypts end to end. Session keys exist only on the two devices of a session. No device in between can read the traffic.
 - **A subservient partner.** All trust comes from one **controller**. A device talks only to the peers its controller has approved, obeys commands only from its controller. It never vouches for another device.
@@ -158,7 +158,7 @@ After the handshake, Noise's `Split` gives one AES-256-GCM key for each directio
 
 ## The controller
 
-The controller role is shared code in `lib/`, so any device whose manifest lists `controller` can hold it, including a BEES node. It uses only what every partner already has (ML-KEM, HKDF, SHA-384, AES-GCM) plus storage for its registry. It does not need ML-DSA.
+The controller role is shared code in `lib/`, so any device whose manifest lists `controller` can hold it. It uses only what every partner already has (ML-KEM, HKDF, SHA-384, AES-GCM) plus storage for its registry. It does not need ML-DSA.
 
 The controller sends its commands over its own authenticated session with each device. Each command carries an epoch number that only increases, and a device ignores any epoch it has already seen.
 
