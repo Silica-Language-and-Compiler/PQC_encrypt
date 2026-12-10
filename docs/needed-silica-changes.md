@@ -34,6 +34,7 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
 | 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
+| 24 | A storage carrier on the boards (`:flash_region`) | Board | Not started (asked 2026-12-10) |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -69,6 +70,7 @@ As of 2026-12-09.
 | 21 | — | — | — | — | — | — | — | — | — | — |
 | 22 | — | — | — | — | — | — | — | — | — | — |
 | 23 | — | — | — | — | — | — | — | — | — | — |
+| 24 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -341,6 +343,14 @@ So splitting work into more, smaller functions makes a module larger. For ML-KEM
 **Asked for:** On the ESP32-S3, `random_bytes` gives bytes from the hardware entropy source without the program doing anything: the runtime enables the SAR ADC entropy source (or the RF subsystem) before the first read and reads at a rate the source supports. If neither can be enabled, `random_bytes` ends the actor with `:entropy_unavailable`, as on the other targets, and never returns pseudo-random bytes. Nothing in the language changes.
 
 **Until then:** this extension must not be used to make keys on an ESP32-S3. `docs/boards.md` says so.
+
+### 24. A storage carrier on the boards (`:flash_region`)
+
+**Status:** Not started (asked 2026-12-10).
+
+**Why:** No secret may exist outside this extension, so a program cannot keep a device's long-term keys and load them again. The extension must keep them itself, across a restart: the ML-KEM identity key and the SEEC key of `:pqc_session`, and later a signing key. Silica's way to keep a value past a restart is a storage carrier (specification §16.4.11). On macOS and Linux the `(:backing, path, capacity, retention)` link exists, and a key store can be built on it. For the boards the specification names `(:flash_region, n, retention)` and `(:sd_blocks, n, retention)` and says that no target provides them yet (E2412). Until one does, a Nucleo or an ESP32-S3 loses its identity at every restart and comes back as a new device, which every peer must then be told about.
+
+**Asked for:** The `(:flash_region, n, retention)` store link on `STM32-L476RG_raw` and `ESP32-S3_raw`, as the specification already describes it, with a region from the board pack's table. One small region is enough: an identity is under 5 KB.
 
 ## Defects found while testing
 
