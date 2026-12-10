@@ -1,0 +1,130 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The actor that times pqc_mlkem1024. Three round trips from the system's random source: a key pair, an
+// encapsulation to it and the decapsulation. Each operation is timed with monotonic_time, and its time printed on
+// a line that starts "time:". The other lines say whether both sides got the same secret; tests/mlkem_timing/
+// expected.py prints those. tools/board_test.sh shows the time lines and leaves them out of the comparison.
+
+use pqc_mlkem1024;
+
+export run/2;
+
+fn byte_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> uint8 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(o, i)
+    produces
+        pure v
+    end
+}
+
+fn put_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(o, i, v)
+    produces
+        pure 1
+    end
+}
+
+fn copy_32(rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), ra: region(LA, normal), a: buf(LA, normal, uint8, 32), i: int64) -> atom {
+    case i >= 32 of {
+        true -> :pqc_done;
+        false -> copy_32(rs, ss, ra, a, i + put_32(ra, a, i, byte_32(rs, ss, i)))
+    }
+}
+
+fn same_32(ra: region(LA, normal), a: buf(LA, normal, uint8, 32), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), i: int64, differing: int64) -> boolean {
+    case i >= 32 of {
+        true -> differing == 0;
+        false -> same_32(ra, a, rs, ss, i + 1, differing + differs(byte_32(ra, a, i), byte_32(rs, ss, i)))
+    }
+}
+
+fn differs(x: uint8, y: uint8) -> int64 {
+    case x == y of {
+        true -> 0;
+        false -> 1
+    }
+}
+
+// Prints "time: <what> <us> us" for an interval of the monotonic clock, given in nanoseconds.
+fn print_time(what: string, from: int64, to: int64) -> atom {
+    sequence proc[device_io]
+        print("time: ");
+        print(what);
+        print(" ");
+        _: atom <- print_int64((to - from) / 1000);
+        println(" us")
+    produces
+        pure :pqc_done
+    end
+}
+
+fn round_trip(n: int64) -> atom {
+    sequence proc[concurrency, device_io, mem(normal)]
+        LE: lifetime <- fresh_lifetime();
+        re: region(LE, normal) <- alloc_region(normal);
+        ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        theirs: buf(LA, normal, uint8, 32) <- alloc_buf(ra, 32);
+        t0: int64 <- monotonic_time();
+        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
+        t1: int64 <- monotonic_time();
+        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps(re, ek, rx, ct, rs, ss);
+        t2: int64 <- monotonic_time();
+        _: atom <- copy_32(rs, ss, ra, theirs, 0);
+        t3: int64 <- monotonic_time();
+        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        t4: int64 <- monotonic_time();
+        _: atom <- print_time("keygen", t0, t1);
+        _: atom <- print_time("encaps", t1, t2);
+        _: atom <- print_time("decaps", t3, t4);
+        print("round trip ");
+        _: atom <- print_int64(n);
+        print(": encaps ");
+        print(atom_name(sealed));
+        print(", decaps ");
+        print(atom_name(opened));
+        print(", same secret: ");
+        _: atom <- print_boolean(same_32(ra, theirs, rs, ss, 0, 0));
+        println("")
+    produces
+        pure :pqc_done
+    end
+}
+
+// The actor's behavior: one message starts the whole test, and the program is told to end when it is done.
+fn run(start: int64, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency]
+        _: atom <- round_trip(1);
+        _: atom <- round_trip(2);
+        _: atom <- round_trip(3);
+        _: boolean <- cast_exit(start)
+    produces
+        pure (:no_reply, state)
+    end
+}

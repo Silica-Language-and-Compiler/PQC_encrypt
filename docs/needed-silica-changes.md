@@ -10,7 +10,7 @@ This document lists the changes to Silica that would make that work fast and saf
 
 "Tested" means the behaviour was checked on the compiler named above. Every other item comes from the specification or from what the algorithms need.
 
-Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS, both boards and Linux x86-64 contain them. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113, with the Linux x86-64 compiler in PR #115). Items 11 and 18 are merged in Silica main (PR #116, merge 57135acaf6), with spec §22.3.7; the published Mac, ESP32-S3, STM32 and Linux x86-64 compilers contain them. The published Linux AArch64 compiler (`silica-999921-linux-aarch64`) predates every item in this document, although the source on main has them all; it must be built and published on that platform. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. The bulk built-ins take whole buffers only, so item 10 (buffer views) is next, and until views exist, code that works on part of a buffer keeps its own loop. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
+Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compilers for macOS, both boards and Linux x86-64 contain them. Items 2 and 3 are merged in Silica main (PR #109) and item 4 is merged (PR #110). Items 9 and 19 are merged in Silica main (PR #113, with the Linux x86-64 compiler in PR #115). Items 11 and 18 are merged in Silica main (PR #116, merge 57135acaf6), with spec §22.3.7; the published Mac, ESP32-S3, STM32 and Linux x86-64 compilers contain them. The published Linux AArch64 compiler (`silica-999921-linux-aarch64`) predates every item in this document, although the source on main has them all; it must be built and published on that platform. Hash and packing code can replace `read_buf`-plus-shift word loads with the item 9 calls. The bulk built-ins take whole buffers only, so item 10 (buffer views) is next, and until views exist, code that works on part of a buffer keeps its own recursion. `pqc_bits` can now use `bxor`, `rotl` / `rotr` and `sar` directly. Now that items 2 to 4 are merged, its helpers can become `inline_fn` / `con_time_fn` and use `random_bytes` and `con_time_select`. Adopting a native operator changes one file.
 
 ## Summary
 
@@ -102,7 +102,7 @@ Without these the code is very slow or cannot be made safe.
 
 **Asked for:** Automatic inlining of small leaf functions, or an explicit `inline` marker on a `fn`.
 
-**Silica (2026-12-08):** The keyword `inline_fn` is used in place of `fn`. An `inline_fn` is inlined at every call site, across modules, because the bodies travel in the `.iface`. It is also emitted out of line, so it can still be passed as a value. The marker is a checked promise, like effects. E4027: not pure. E4028: recursive. E4029: larger than 200 SIR nodes. E4035: calls a function that is not an `inline_fn`. E4050: uses a form that cannot be copied. Strings, tuples, records, list patterns, sum-typed parameters, and generic or overloaded functions are not supported yet. E4051: missing interface body. E1082: no name. An `inline_fn` may call only operators, integer conversions and other `inline_fn`s. Lambdas cannot be inline.
+**Silica (2026-12-08):** The keyword `inline_fn` is used in place of `fn`. An `inline_fn` is inlined at every call site, across modules, because the bodies travel in the `.iface`. It is also emitted out of line, so it can still be passed as a value. The marker is a checked promise, like effects. E4027: not pure. E4028: recursive. E4029: larger than 200 SIR nodes. E4035: calls a function that is not an `inline_fn`. E4050: uses a form that cannot be copied. Strings are accepted as parameters, results, in `==` and `!=`, and as body literals, but `concat` and the other string built-ins, string-literal case patterns and string literals with a line break are E4050; tuples, records, list patterns, sum-typed parameters, and generic or overloaded functions are not supported yet. E4051: missing interface body. E1082: no name. An `inline_fn` may call only operators, integer conversions and other `inline_fn`s. Lambdas cannot be inline.
 
 ### 3. A CSPRNG built-in
 
@@ -290,11 +290,19 @@ The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is
 
 ### 20. Code size of AES-256-GCM on the Cortex-M4
 
-**Status:** Not investigated.
+**Status:** Measured 2026-12-09 (below); not fixed.
 
 **Why:** The Nucleo pack's word-wise AES (`boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica`) is about 101 KB of Cortex-M4 code, and the shared byte-wise module is 143 KB. That is more than SRAM1 can hold beside a program, so a Nucleo program runs from flash (PQC README). AES-256-GCM is usually a few KB of code. The cause has not been measured. A likely place to look is how `con_time_fn` and `inline_fn` bodies are expanded at call sites, since the S-box circuit is called for every byte of every round.
 
-**Asked for:** Find what makes it large and reduce it, so a Nucleo program can run from RAM.
+**Measured (2026-12-09, `silica-999960-STM32_L476RG_raw`).** The cause is general, not AES's. It affects every module:
+
+- The Cortex-M4 output keeps AArch64-style 64-bit virtual registers (`SVR_X19`, `SVR_X20`, ...) in memory. Every value is stored and reloaded as two 32-bit halves (`XS32` / `XL32`) around each operation, and saved around every call. A function whose body is one call costs about 870 bytes.
+- Every buffer access computes its index in 64-bit arithmetic, checks bounds, and checks the aux stack (`silica_rt_aux_grow`). One `read_buf` / `write_buf` pair is about 300 to 600 bytes.
+- A tail-recursive function's body is emitted twice: once as the function and once as its `L_tcob_` copy.
+
+So splitting work into more, smaller functions makes a module larger. For ML-KEM, a bit-stream ByteEncode in place of written-out groups made the module larger. Writing K-PKE's repeated steps once each, as tail recursion, cut it from 389 KB to 288 KB.
+
+**Asked for:** Real register allocation for the 32-bit target, 32-bit index arithmetic on it, and hoisted bounds checks (item 12). Without them every module is several times larger than it needs to be, and a Nucleo program cannot run from RAM.
 
 ---
 

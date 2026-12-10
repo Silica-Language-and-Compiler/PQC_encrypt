@@ -140,13 +140,98 @@ Cortex-M4 code size of each module, measured on 2026-12-09 with `silica-999960-S
 | `pqc_hkdf`, `pqc_hmac` | Session keys | 58 KB, 75 KB |
 | `pqc_sha512` (SHA-384) | Transcript hash, HKDF | 120 KB |
 | `pqc_keccak` | ML-KEM | 105 KB |
-| `pqc_mlkem1024` | Handshake, identity | 389 KB |
+| `pqc_mlkem1024` (Nucleo pack) | Handshake, identity | 288 KB (shared module: 389 KB) |
 | `pqc_sha256` + LMS verification | Firmware | 97 KB + not written |
 | `pqc_mldsa87` | Signing own data (optional) | 478 KB |
 
-- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): a partner needs about 945 KB before the protocol, the links and the runtime. That does not fit yet. The pack needs smaller versions of ML-KEM, Keccak and SHA-512, as it already has for AES-GCM. ML-DSA (`"sign": false`) will not fit on this board.
+- **NUCLEO-L476RG** (1 MB flash, 128 KB SRAM, programs run from flash): the partner modules come to about 747 KB without firmware checking, and about 845 KB with SHA-256 for LMS, before the LMS module itself, the protocol, the links and the runtime. That is tight. Smaller pack versions of Keccak and SHA-512 would make room. ML-DSA (`"sign": false`) will not fit beside the partner modules. It would fit alone on a second board (see "Clusters").
+
+Why the code is large on this board: for Cortex-M4 the compiler keeps AArch64-style 64-bit virtual registers in memory and saves them around every function, so even a one-line function costs about 870 bytes, and it emits the body of a tail-recursive function twice. Splitting work into more, smaller functions makes a module larger, not smaller. See item 20 of [needed-silica-changes.md](needed-silica-changes.md).
 - **ESP32-S3** (several MB of external flash, 512 KB SRAM): everything fits, ML-DSA included, once program code runs from flash (`BOARD_FLASH_FILES`).
 - **Hosted** (pix, Mac): no limits that matter.
+
+## Speed on the Nucleo
+
+ML-KEM-1024 on the NUCLEO-L476RG, measured on 2026-12-09 with `tests/mlkem_timing` (the pack module, run from flash, `silica-999960-STM32_L476RG_raw`). The same test on an Apple Silicon Mac is shown for comparison.
+
+| Operation | NUCLEO-L476RG | Mac |
+|---|---|---|
+| Key generation | 1.50 s | 0.65 ms |
+| Encapsulation | 1.73 s | 0.73 ms |
+| Decapsulation | 2.81 s | 0.90 ms |
+
+The three runs of each operation differed by less than 0.1%. That is what constant-time code should show, but it does not prove it.
+
+For the handshake above, the initiator generates a key pair, encapsulates once and decapsulates twice: about 8.9 s on a Nucleo. The responder decapsulates once and encapsulates twice: about 6.3 s. A handshake between two Nucleos therefore takes about 15 s plus the transfer of about 6.4 KB. A Nucleo and a Linux machine take about 9 s or 6 s, depending on which side starts. AES-256-GCM on an established session is not affected.
+
+This means:
+
+- Sessions should last long. A Nucleo cannot afford a fresh handshake for each exchange.
+- A handshake request ties a Nucleo up for seconds. That makes it easy to keep one busy (see "Security considerations").
+
+## Clusters (a possible design, not a recommendation)
+
+This section describes a design that is **possible**. It is not recommended, and nothing here is planned yet. Its security issues are listed in full under "Security considerations".
+
+A cluster is a set of boards, such as several Nucleos, that acts as **one device**. Peers and the controller see one identity. Inside, each board does one part of the work. The aim is to let small boards together do what none can do alone: for example, sign their own data, or hold the controller role for many devices.
+
+```
+               a peer: Linux, macOS, an ESP32-S3, ...
+                        |  USB serial or UART
+              +---------+---------+
+              |   Front board     |  the cluster's identity ML-KEM key, handshakes, HKDF, AES-GCM sessions
+              +--+-------------+--+
+         UART    |             |    UART
+      +----------+---+   +-----+------------+
+      | Signer board |   | Controller board |  the registry and trust lists, when the cluster is a controller
+      | ML-DSA-87    |   |                  |
+      +--------------+   +------------------+
+```
+
+- **Split along keys, never along steps.** Each private key lives on exactly one board and is used only there. The front board holds the identity key and the session keys. The signer board holds the ML-DSA signing key. The controller board holds the registry. A split that sends a secret over an internal link, such as ML-KEM on one board and AES-GCM on another, so that the session key crosses the wire, is not allowed.
+- **Internal links.** The STM32L476 has six serial ports (USART1 to 3, UART4 and 5, LPUART1), so a board can be wired to several neighbours. They are link actors in the Nucleo pack.
+- **Every internal message is authenticated and encrypted.** Each pair of boards that talk has its own AES-256-GCM key and runs sessions as in "Sessions", with counters and replay protection. The keys come from the cluster's own enrollment, done in a trusted setting before the cluster is enrolled with its controller. Pairs could instead run the ML-KEM handshake between themselves. That gives forward secrecy at about 15 s per pair at each start.
+- **Members are variants.** Each member is a variant of its board's pack, such as `boards/STM32-L476RG_raw/variants/signer/`. A cluster description lists the members, their links and roles, and the one external identity.
+- **Sizes.** The front board's modules come to about 747 KB. The signer board's (ML-DSA-87 and Keccak) come to about 583 KB, and ML-DSA's 21 KB of working memory fits once code runs from flash.
+- **A controller cluster.** The controller board's flash left after its code, about 250 KB, holds about 150 registry entries with full ML-KEM public keys, or about 60 with ML-DSA keys as well. With fingerprints (below) it holds thousands.
+
+### Fingerprints in place of keys (proposed)
+
+Trust lists and the registry could hold the 48-byte SHA-384 hash of each public key instead of the key itself (1,568 bytes for ML-KEM, 2,592 for ML-DSA). Each side would send its long-term public key during the handshake, and the other side would check it against the fingerprint before using it. This shrinks every small device's trust list as well as a controller's registry.
+
+It changes the handshake: the long-term keys travel in it instead of being known in advance. The published protocol to adopt (see "The handshake") must then be one in which they do, such as PQ-Noise's XX or IK pattern, or KEMTLS. Sending its key also reveals which device is starting a handshake to anyone listening. In the current design that is already revealed by the identity in msg1.
+
+## Security considerations
+
+These apply to every design here. Those marked **(clusters)** apply to the cluster design, and grow with the number of boards.
+
+### Every device
+
+- **The handshake is not yet checked.** A homemade protocol is the most likely place for a serious flaw. It must be adopted from a published, analysed protocol exactly, or reviewed by someone who does protocol analysis, before it is built.
+- **The debug port reads everything.** Every Nucleo has an ST-LINK on the board, and its SWD port can read all of flash and RAM, keys included. A deployed Nucleo must have its readout protection set. RDP level 2 is permanent and turns debugging off for good. RDP level 1 can be undone, and published attacks have bypassed it on STM32 parts by fault injection. The ESP32-S3 needs flash encryption and its JTAG turned off in eFuse for the same reason.
+- **Keys are stored in plain flash on the Nucleo.** The STM32L476 has no secure element and no tamper detection. Anyone who has the board and gets past readout protection has its keys. A variant with a secure element can keep them there.
+- **Slow handshakes make denial of service easy.** A handshake costs a Nucleo 6 to 9 seconds, so a stream of requests keeps it from doing anything else. A Nucleo must refuse a handshake from a device that is not in its trust list before doing any ML-KEM work. It must limit how often it accepts handshakes, and it should keep sessions for a long time rather than renew them often.
+- **Randomness.** Every key comes from `random_bytes`. On the ESP32-S3 the source is truly random only while the radio or the ADC entropy source is on, and its failure cannot be detected. A device must not make long-term keys until its entropy source is running.
+- **Nonces.** A nonce must never repeat under one key. The session design ensures this by starting a new session, with new keys, at every restart. Code that calls `pqc_aes256_gcm` directly must ensure it itself.
+- **Constant time is checked only where the compiler checks it.** `con_time_fn` bodies are checked for branches. Everything else relies on review: on branches being only on public values.
+- **The controller is the highest-value target.** Whoever holds the controller's keys can enroll a rogue device, change trust lists, revoke devices, move the controller role and wipe devices. A lost or stolen controller means every device it controls must be enrolled again.
+- **Offline devices miss revocations.** A device that is offline when a peer is revoked keeps trusting that peer until it next hears from its controller.
+- **Firmware authority keys.** LMS signing is stateful. Reusing a one-time key breaks it, so the firmware authority must keep its state reliably, for example in a hardware security module.
+
+### Clusters
+
+- **(clusters) Internal wires are exposed.** Anyone who can reach them can listen, inject, replay, or put a device of their own between two boards. Every internal message must be encrypted and authenticated, with replay protection. That protects the traffic, but not the boards themselves.
+- **(clusters) More boards means more to attack.** Each member has its own debug port, flash and firmware. The cluster is only as strong as its weakest member, and every member needs readout protection.
+- **(clusters) One member's keys open its links.** A member that is broken into gives up its pairwise internal keys, as well as any key it holds itself. That exposes every link it is part of.
+- **(clusters) The signer board will sign whatever it is asked to.** It cannot tell a real request from the front board from one sent by an attacker who has taken over the front board. Without stealing the signing key, that attacker can still get signatures on anything. The signer should enforce what it may sign (message formats, a domain-separation prefix), limit its rate, and count what it signs.
+- **(clusters) A controller board beside the front board.** In a controller cluster, the domain's most valuable keys sit in the same box as the board that talks to the outside world, one internal link away.
+- **(clusters) Mixing up commands.** The front board must tell commands from its own controller board apart from commands arriving from outside, and accept internal ones only on the pinned internal link.
+- **(clusters) Resets and replaced members.** A member that restarts, or is replaced, must not accept old internal messages. Internal sessions must restart with new keys, as external ones do. A replaced member must be enrolled into the cluster again.
+- **(clusters) Wipe and revocation must reach every member.** A member that misses a wipe keeps its keys. The cluster must confirm the wipe on every member before reporting it done.
+- **(clusters) Traffic analysis.** Even encrypted, internal traffic shows when the cluster signs, handshakes or changes its trust list. Power and electromagnetic emissions from several boards add to what an attacker can measure.
+- **(clusters) Firmware for every member.** Each member runs its own image, and each must be checked by LMS. One member left on old, vulnerable firmware weakens the whole cluster.
+- **(clusters) Failures.** If the signer fails, the cluster cannot sign. If the controller board fails, enrollment and trust-list changes stop. The cluster must report a failed member to its controller rather than carry on silently.
+- **(clusters) One identity hides which board acted.** Peers and logs see the cluster, not the member. A cluster should keep its own record of which member did what.
 
 ## Order of work
 
@@ -154,7 +239,7 @@ Cortex-M4 code size of each module, measured on 2026-12-09 with `silica-999960-S
 2. Write the message formats, the session actor and the controller role in `lib/`. Test them between two programs on pix and the Mac over TCP.
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
-5. Make the Nucleo pack's ML-KEM, Keccak and SHA-512 smaller until a partner image fits. Then write the UART link. Test Nucleo to ESP32-S3 bridge to pix.
+5. Make the Nucleo pack's Keccak and SHA-512 smaller until a partner image fits with room for the protocol (ML-KEM is done: 288 KB, tested on the board). Then write the UART link. Test Nucleo to ESP32-S3 bridge to pix.
 6. Write LMS verification and the firmware command.
 7. Add ML-DSA signing to the ESP32-S3 pack.
 8. Have `tools/package.py` read `pack.json`, and lay variants over packs.
@@ -162,6 +247,7 @@ Cortex-M4 code size of each module, measured on 2026-12-09 with `silica-999960-S
 ## Open questions
 
 - Which published protocol to adopt for the handshake, or who reviews it.
-- How large a registry a small controller must hold. This decides whether a Nucleo can be a controller in practice.
+- How large a registry a small controller must hold. This decides whether a Nucleo can be a controller in practice, and whether fingerprints are needed.
+- Whether clusters are worth their security costs for any use (see "Clusters").
 - How a revocation reaches a device that is offline when it is issued.
 - Where each board's key store lives. On the Nucleo it would be a flash page that the program does not use. On the ESP32-S3 it could be flash encryption or eFuse, and on some variants a secure element.

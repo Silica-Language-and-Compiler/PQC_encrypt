@@ -31,3 +31,4 @@ tests/signer_actor_kat/signer_actor_kat
 
 # Packages built by tools/check_packages.sh
 build/
+tests/mlkem_timing/mlkem_timing

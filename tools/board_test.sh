@@ -99,7 +99,11 @@ fi
 
 # run.sout is the program's output, then its exit status on a line of its own.
 status=$(tail -n 1 run.sout)
-sed '$d' run.sout > got.txt
+# Lines that start "time:" are measurements: they are shown, and left out of the comparison.
+sed '$d' run.sout > all.txt
+grep '^time:' all.txt > times.txt || true
+grep -v '^time:' all.txt > got.txt || true
+[ -s times.txt ] && sed 's/^/  /' times.txt
 timing="compile $((compiled - start)) s, run $((ran - compiled)) s"
 if [ "$status" != "0" ]; then
     echo "FAIL $test on $target: the program ended with status $status ($timing)"; tail -10 got.txt; exit 1
