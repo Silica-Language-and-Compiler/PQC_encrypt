@@ -1,0 +1,108 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// Known-answer test for AES-256 one block at a time: the program. main only starts the supervision tree, sends the runner its
+// one message and waits; the work is in aes_block_kat_runner.silica, in a supervised actor.
+//
+// The runner ends the program with status 0 when every line is printed. If anything fails, the failure
+// reporter prints the report and ends the program with status 70, so a failed run never looks like a pass.
+
+use Supervisor;
+use aes_block_kat_runner;
+
+impl PqcKatSupervisor for Supervisor;
+
+fn init(initial_state: int64) -> (
+    {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    },
+    List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: int64,
+            behavior: fn(msg: int64, state: int64) -> (:no_reply, int64),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ]
+) {
+    sequence proc[mem(normal)]
+        flags: {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    } <- { strategy: :one_for_one, allowed_restart_count: 0, restarts_time_frame: 1 };
+        children: List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: int64,
+            behavior: fn(msg: int64, state: int64) -> (:no_reply, int64),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ] <- [
+            {
+                id: :pqc_kat_runner,
+                agent_type: :worker,
+                initial_state: initial_state,
+                behavior: aes_block_kat_runner@run,
+                restart: :temporary,
+                shutdown: 0,
+                flavor: :plain,
+                state_policy: state_policy(:keep_state_area)
+            }
+        ]
+    produces
+        pure (flags, children)
+    end
+}
+
+// register_failure_reporter asks for this: 0 turns region dumps off in failure reports.
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn report_failure(report: string, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, device_io]
+        _: atom <- println_stderr(report);
+        _: boolean <- cast_exit(70)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        reporter: actor_ref <- spawn(0, report_failure, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(reporter);
+        _: supervisor_ref <- spawn_registered_supervisor(PqcKatSupervisor, 0, :pqc_kat_supervisor, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast_registered(:pqc_kat_runner, 0 impl ActorMessage {});
+        exit_code: int64 <- wait_for_exit()
+    produces
+        pure exit_code
+    end
+}

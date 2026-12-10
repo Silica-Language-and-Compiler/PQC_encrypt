@@ -11,8 +11,11 @@
 # The test and lib/, with the board pack's modules from boards/<target>/lib laid over it, are copied to build/board/<target>/<port>/ first, because a library module writes its
 # build output beside its source (docs/needed-silica-changes.md, item 16) and the board output must not
 # replace the host's. By default the image is loaded into RAM and nothing is written to the board's flash.
-# BOARD_EXEC=flash (STM32-L476RG_raw only) builds a flash image and programs it into the board's flash, for a
-# program too large for SRAM1. Every such run writes the flash once.
+# BOARD_EXEC=flash (STM32-L476RG_raw only) builds a flash image and writes it into the board's flash, for a program
+# too large for SRAM1. Every such run writes the flash once. The ESP32-S3 cannot yet run program code from flash.
+#
+# A test built against the hosted package (its silica.config names dist/hosted/) is built against a package for the
+# board instead, with only the actors it uses: tools/package.py --target nucleo (with the Nucleo pack) or esp32.
 #
 # The compiler, image builder and runner come from the Silica repository beside this one (SILICA_ROOT,
 # default ../silica). SILICA_BOARD_COMPILER overrides the compiler. BOARD_TIMEOUT is the run's limit in
@@ -49,10 +52,27 @@ mkdir -p "$work/tests"
 cp -R "$ROOT/lib" "$work/lib"
 # A board's pack (boards/<target>/lib) holds its own versions of some modules; they replace the shared ones.
 [ -d "$ROOT/boards/$target/lib" ] && cp -R "$ROOT/boards/$target/lib/" "$work/lib/"
-cp -R "$ROOT/tests/support" "$work/tests/support"
-cp -R "$ROOT/tests/$test" "$work/tests/$test"
+# All of tests/: a test's expected.py may use another test's reference (aes_block_kat uses aes_gcm_kat's).
+cp -R "$ROOT/tests/." "$work/tests/"
 app="$work/tests/$test"
-find "$work" \( -name '*.sams' -o -name '*.o' -o -name '*.iface' -o -name 'build.log' \) -delete
+
+# The actor tests: a board package with the test's actors, in place of dist/hosted/.
+if grep -q 'dist/hosted/' "$app/silica.config"; then
+    case "$test" in
+        actor_kat) actors=hasher ;;
+        key_actor_kat) actors=key_deriver ;;
+        kem_actor_kat) actors=kem ;;
+        signer_actor_kat) actors=signer ;;
+        *) echo "board_test: no actor list for $test" >&2; exit 2 ;;
+    esac
+    case "$target" in STM32-L476RG_raw) pkg_target=nucleo ;; *) pkg_target=esp32 ;; esac
+    python3 "$ROOT/tools/package.py" --target "$pkg_target" --actors "$actors" --out "$work/pkg" > /dev/null
+    awk -v pkg="$work/pkg/silica.config.lines" '
+        /dist\/hosted\// { if (!done) { while ((getline m < pkg) > 0) print "../../pkg/" m; done = 1 } next }
+        { print }' "$app/silica.config" > "$app/silica.config.board"
+    mv "$app/silica.config.board" "$app/silica.config"
+fi
+find "$work" \( -name '*.sams' -o -name '*.o' -o -name '*.iface' -o -name 'build.log' -o -name '__pycache__' -prune \) -exec rm -rf {} +
 
 cd "$app"
 start=$(date +%s)
@@ -79,10 +99,14 @@ if ! sh "$BOARD_TOOLS/build_image.sh" -o "$app/$test" "${sams[@]}" > image.log 2
 fi
 
 python3 expected.py > want.txt
+[ -s want.txt ] || { echo "FAIL $test on $target: expected.py printed nothing"; exit 1; }
 exec_args=()
 if [ "${BOARD_EXEC:-ram}" = flash ]; then
-    [ "$target" = STM32-L476RG_raw ] || { echo "board_test: BOARD_EXEC=flash is for STM32-L476RG_raw" >&2; exit 2; }
-    exec_args=(--exec flash --yes-wear-flash)
+    case "$target" in
+        STM32-L476RG_raw) exec_args=(--exec flash --yes-wear-flash) ;;
+        ESP32-S3_raw) echo "board_test: running program code from flash on the ESP32-S3 is not supported by Silica's board runtime yet (docs/needed-silica-changes.md, item 21); run it from RAM" >&2; exit 2 ;;
+        *) echo "board_test: BOARD_EXEC=flash is for STM32-L476RG_raw and ESP32-S3_raw" >&2; exit 2 ;;
+    esac
 fi
 # One program on a board at a time, from this tool.
 lock="$ROOT/build/board/.$(basename "$port").lock"

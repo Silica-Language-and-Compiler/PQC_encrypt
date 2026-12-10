@@ -236,6 +236,13 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 //   open(rc, cx, gx, rm, msg_n, msg, rt, tag16)     checks the tag, and only if it is right decrypts msg in place
 //   wipe(rc, cx, gx)                                clears the working buffers, which hold the expanded key
 //
+// AES-256 alone, one block at a time (FIPS 197), for uses that need the block cipher itself, such as PRP-SEEC in
+// the PQNoise handshake:
+//   block_key(rc, cx, rk, key32)                    expands the key into cx
+//   block_encrypt(rc, cx, rb, block16)              encrypts the 16 bytes of block in place; any number of times
+//   block_wipe(rc, cx)                              clears cx, which holds the expanded key
+// Between block_key and block_wipe, cx holds the key schedule: do not use it for GCM at the same time.
+//
 // open answers :pqc_done, or :pqc_gcm_tag_mismatch, in which case msg is left as it was: nothing of a message
 // that fails the check is decrypted. The tag is compared in constant time.
 //
@@ -244,7 +251,7 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 //
 // cx is a buf(LC, normal, uint8, 288) and gx a buf(LC, normal, uint64, 10), both in one region that the caller
 // allocates. Sizes are matched by name (aad_n, msg_n). Across modules, lifetimes are matched by name too: LC
-// the working buffers, LK the key, LN the nonce, LA the additional data, LM the message, LT the tag.
+// the working buffers, LK the key, LN the nonce, LA the additional data, LM the message, LT the tag, LB a block.
 //
 // Constant time. The S-box, xtime, MixColumns and the GF(2^128) multiplication are con_time_fn functions:
 // the compiler checks that they hold no branch. Every other branch in this module is on a position or a
@@ -264,7 +271,7 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 // with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
 // into a jump, so the recursion runs in constant stack however long the message is.
 
-export start/7, aad/6, seal/8, open/8, wipe/3;
+export start/7, aad/6, seal/8, open/8, wipe/3, block_key/4, block_encrypt/4, block_wipe/2;
 
 """
 
@@ -676,6 +683,43 @@ fn wipe({BOTH}) -> atom {{
 """
 
 
+BLOCK = f"""// --- AES-256 alone, one block at a time -----------------------------------------------------------------------
+
+// Expands the 32-byte key into cx[0 .. 239] for block_encrypt.
+fn block_key({CX}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {{
+    sequence
+        _: atom <- load_key(rc, cx, rk, key);
+        _: atom <- expand_key(rc, cx, 8)
+    produces
+        pure :pqc_done
+    end
+}}
+
+// Encrypts the 16 bytes of block in place under the key block_key expanded, then clears the copy of the block in cx.
+fn block_encrypt({CX}, rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {{
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_be64(cx, 256, read_buf_be64(block, 0));
+        _: atom <- write_buf_be64(cx, 264, read_buf_be64(block, 8));
+        _: atom <- encrypt_at(rc, cx, 256);
+        _: atom <- write_buf_be64(block, 0, read_buf_be64(cx, 256));
+        _: atom <- write_buf_be64(block, 8, read_buf_be64(cx, 264));
+        _: atom <- zero_cx(rc, cx, 256, 16)
+    produces
+        pure :pqc_done
+    end
+}}
+
+// Clears cx, which holds the expanded key.
+fn block_wipe({CX}) -> atom {{
+    sequence proc[mem(normal)]
+        _: atom <- zeroize(rc, cx)
+    produces
+        pure :pqc_done
+    end
+}}
+"""
+
+
 def main():
     parts = [
         HEADER,
@@ -689,6 +733,7 @@ def main():
         absorb_fns("aad", "the additional data"),
         absorb_fns("msg", "the encrypted message"),
         MODE,
+        BLOCK,
     ]
     out = Path(__file__).resolve().parent.parent / "lib" / "cipher" / "pqc_aes256_gcm.silica"
     out.parent.mkdir(parents=True, exist_ok=True)

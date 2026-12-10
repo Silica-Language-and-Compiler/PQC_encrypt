@@ -202,8 +202,18 @@ fn expanded(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: 
         false -> refuse(request, state, :pqc_bad_key_length);
         true -> case length < 0 of {
             true -> refuse(request, state, :pqc_length_out_of_range);
-            false -> expanded_to(request, state, expand(hash, prk, request.info, length))
+            false -> within_limit(request, state, hash, prk, length)
         }
+    }
+}
+
+// RFC 5869 allows at most 255 blocks of output. A longer request is refused here, before anything is allocated
+// for it: the length comes from the request, so allocating first would let any sender make this actor allocate
+// as much as it asked for (on a board, more than it has).
+fn within_limit(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length > 255 * digest_bytes(hash) of {
+        true -> refuse(request, state, :pqc_hkdf_output_too_long);
+        false -> expanded_to(request, state, expand(hash, prk, request.info, length))
     }
 }
 
