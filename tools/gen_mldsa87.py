@@ -159,9 +159,9 @@ HEADER = LICENSE + """// pqc_mldsa87: ML-DSA-87, the module-lattice digital sign
 //   256 .. 319 the commitment hash c~    320 .. 383 a second hash    384 .. 447 staging    448, 449 kappa
 //   512 .. 1535 the encoding of w1
 //
-// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
-// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
-// constant stack. The one exception is the retry of a rejected signing attempt, which is an ordinary call:
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack. The one exception is the retry of a rejected signing attempt, which is an ordinary call:
 // FIPS 204 expects about four attempts.
 
 use pqc_keccak;

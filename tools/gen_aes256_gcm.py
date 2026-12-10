@@ -260,9 +260,9 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 //         8      bytes of additional data          9      bytes of message
 //   A 128-bit value is two big-endian uint64 words, the high word first.
 //
-// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
-// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
-// constant stack however long the message is.
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack however long the message is.
 
 export start/7, aad/6, seal/8, open/8, wipe/3;
 

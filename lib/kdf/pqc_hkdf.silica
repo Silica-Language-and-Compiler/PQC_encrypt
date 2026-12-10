@@ -32,10 +32,10 @@
 // in LK, the info in LM and writes to LO. A caller that passes one PRK buffer to both calls does so through
 // wrappers in its own module, where lifetimes are matched by position.
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 use pqc_hmac;

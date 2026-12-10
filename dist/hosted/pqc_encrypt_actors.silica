@@ -70,9 +70,9 @@ export pqc_cipher_serve/2, pqc_hasher_serve/2, pqc_kem_serve/2, pqc_key_deriver_
 //         8      bytes of additional data          9      bytes of message
 //   A 128-bit value is two big-endian uint64 words, the high word first.
 //
-// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
-// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
-// constant stack however long the message is.
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack however long the message is.
 
 // --- AES-256 -------------------------------------------------------------------------------------------------
 
@@ -897,8 +897,9 @@ fn pqc_aes256_gcm_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), 
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
 //
-// Loops. Every loop here is a function whose last act is to call itself, with a leaf function doing each
-// step, so the compiler turns the self call into a jump and the loop runs in constant stack. A byte list is
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
+// constant stack. A byte list is
 // built from the last byte to the first, because a list grows at its front.
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
@@ -1825,10 +1826,10 @@ fn pqc_cipher_plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch, rm: region
 //   32      bytes in the current block (0..127)
 //   33      total message bytes so far
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 // Starts a SHA-512 computation in cx.
@@ -2422,10 +2423,10 @@ fn pqc_hasher_sha512_of(message: string) -> { answer: atom, data: string } {
 //   26      byte position within the rate, while absorbing and while squeezing
 //   27..31  unused
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 fn pqc_keccak_init(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rate: uint64) -> atom {
@@ -3110,9 +3111,9 @@ fn pqc_keccak_shake256(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal
 //   0 .. 31 rho    32 .. 63 the seed of the noise (sigma or r)    64 .. 127 the output of G
 //   128 .. 159 the message    160 .. 191 a hash    192 .. 255 the input of G
 //
-// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
-// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
-// constant stack.
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack.
 
 // --- arithmetic mod q = 3329 ---------------------------------------------------------------------------------------
 
@@ -5088,10 +5089,10 @@ fn pqc_kem_decapsulated(dk_text: string, ct_text: string) -> { answer: atom, dat
 // verify_* compares the computed tag with the given one over every byte, with no early exit, so the time
 // taken does not depend on where they first differ.
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 // The digest length of each hash, in bytes.
@@ -5517,10 +5518,10 @@ fn pqc_hmac_verify_sha384(rk: region(LK, normal), key_n: int64, key: buf(LK, nor
 // in LK, the info in LM and writes to LO. A caller that passes one PRK buffer to both calls does so through
 // wrappers in its own module, where lifetimes are matched by position.
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 // HKDF-Extract with SHA-384: PRK = HMAC-SHA-384(salt, IKM).
@@ -6308,9 +6309,9 @@ fn pqc_key_deriver_hmac512(key_text: string, message: string) -> string {
 //   256 .. 319 the commitment hash c~    320 .. 383 a second hash    384 .. 447 staging    448, 449 kappa
 //   512 .. 1535 the encoding of w1
 //
-// Loops. Every loop here is a function whose last act is to call itself, with the index advanced by the result
-// of a leaf function that does one step. The compiler turns that self call into a jump, so a loop runs in
-// constant stack. The one exception is the retry of a rejected signing attempt, which is an ordinary call:
+// Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
+// with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
+// into a jump, so the recursion runs in constant stack. The one exception is the retry of a rejected signing attempt, which is an ordinary call:
 // FIPS 204 expects about four attempts.
 
 // --- arithmetic mod q = 8380417 ------------------------------------------------------------------------------------

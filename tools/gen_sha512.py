@@ -165,10 +165,10 @@ HEADER = LICENSE + """// pqc_sha512: SHA-512 and SHA-384, as FIPS 180-4 defines 
 //   32      bytes in the current block (0..127)
 //   33      total message bytes so far
 //
-// Loops. Silica has no loop statement. Every loop over a buffer here is a function whose last act is to call
-// itself, with the index advanced by the result of a leaf function that does one step and returns how far it
-// went (`loop(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the loop runs
-// in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
+// Recursion. Silica has no loops. Repeated work over a buffer here is tail recursion: a function whose last act
+// is to call itself, with the index advanced by the result of a leaf function that does one step and returns how
+// far it went (`walk(..., i + step(..., i), stop)`). The compiler turns that self call into a jump, so the
+// recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
 export init512/2, init384/2, update/7, final512/4, final384/4, sha512/7, sha384/7;
