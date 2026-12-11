@@ -14,7 +14,7 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | SHA-384/512, SHA-256, SHA-3 and SHAKE | Tested 2026-12-10 (from flash, Nucleo pack) | Too large for RAM (`:memory_fault`); needs code in flash | Tested on macOS and Linux AArch64 |
 | HMAC, HKDF | Tested 2026-12-10 (from flash) | Tested 2026-12-10 (from RAM, both boards) | Tested on macOS and Linux AArch64 |
 | ML-DSA-87 | Tested 2026-12-10 (from flash; signing and verification) | Does not fit in RAM; needs code in flash | Tested on macOS and Linux AArch64 |
-| The actors | Tested 2026-12-10 (from flash): `:pqc_kem` with `:pqc_key_deriver` and `:pqc_cipher` (`kem_actor_kat`), `:pqc_signer`, and `:pqc_hasher` with a long message of 10,000 bytes (`actor_board_kat`). The images of `key_actor_kat` and `session_actor_kat` (`:pqc_session`) are too large for the flash, by 271,824 and 19,456 bytes | `:pqc_hasher` tested 2026-12-10 (from RAM, both boards); the others do not fit in RAM and need code in flash | Tested on macOS and Linux AArch64 |
+| The actors | Tested 2026-12-10 (from flash): `:pqc_kem` with `:pqc_key_deriver` and `:pqc_cipher` (`kem_actor_kat`), `:pqc_signer`, and `:pqc_hasher` with a long message of 10,000 bytes (`actor_board_kat`). The images of `key_actor_kat` and `session_actor_kat` (`:pqc_session`) are too large for the flash, by 19,456 and about 268,000 bytes | `:pqc_hasher` tested 2026-12-10 (from RAM, both boards); the others do not fit in RAM and need code in flash | Tested on macOS and Linux AArch64 |
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |

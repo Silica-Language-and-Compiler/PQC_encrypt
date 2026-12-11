@@ -1,0 +1,40 @@
+# silica.bom: the bill of materials of PQC_encrypt, a Silica extension.
+#
+# One file says what the extension is, which compilers and targets it supports, which modules it
+# ships and what it depends on. tools/package.sh reads it to build a release, and `silica install`
+# reads the copy in the release zip. The format is the one of Silica's extension template
+# (extension-example), a small subset of TOML that can be read without a TOML library:
+#   - [section] headers, then `key = value` lines, one per line
+#   - values are "strings", or ["arrays", "of", "strings"] written on one line
+#   - # starts a comment, on a line of its own or after a value
+#   - no nested tables, no multi-line values, no numbers or booleans (quote them)
+#
+# The cryptography this extension implements and uses is listed in contract/cbom.cdx.json
+# (CycloneDX 1.6) and, for people, in contract/cryptography.md.
+
+[package]
+name = "PQC_encrypt"               # the repository and release zip name: letters, digits, - _ .
+version = "0.1.0"                  # the lowest version the next release may take
+description = "The CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, LMS verification, AES-256, SHA-384/512, HMAC, HKDF) and PQNoise sessions, as a supervised tree of Silica actors."
+license = "Apache-2.0"
+repository = "Silica-Language-and-Compiler/PQC_encrypt"   # GitHub owner/name
+authors = ["Lee Scott Barney"]
+spec = "README.md"                 # what AI agents and people read first; each actor's module header lists its requests
+
+[silica]
+compiler = "999920"                # the oldest compiler release number this was tested with (999920 on Linux AArch64,
+                                   # 999889 on macOS); it needs Silica main at or after merge 57135acaf6 (PR #116)
+targets = ["macos-applesilicon", "linux-aarch64", "STM32-L476RG_raw", "ESP32-S3_raw"]   # boards: see docs/boards.md
+effects = ["concurrency", "entropy", "mem(normal)", "transport"]   # the effects the extension's functions declare
+
+[modules]
+source = "dist/hosted"             # the hosted package (tools/package.py), which a program on macOS or Linux compiles
+exports = ["PqcEncrypt"]           # the module programs `use`; it starts the actors, which take requests by message
+
+[dependencies]
+# None. The extension uses only the Silica standard library's Supervisor module.
+
+[release]
+# A release is source code: the files git tracks under these paths, without compiled files
+# (*.pyc and the like), plus silica.bom and the CBOM with the release version stamped in.
+include = ["README.md", "LICENSE", "NOTICE", "Makefile", "lib", "boards", "dist", "tools", "tests", "docs"]

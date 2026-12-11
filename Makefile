@@ -14,6 +14,7 @@
 #                   - acvp_aes, acvp_hash, acvp_mlkem, acvp_mldsa, acvp_lms: NIST's published test vectors (make acvp runs only these)
 #                   - hosted_private_check: a direct call into the hosted package must be refused
 #                   - package_check: packages built for the Nucleo compile with its cross compiler
+#                   - bom_check: the CBOM agrees with the source (tools/check_cbom.py), and a release packages (tools/package.sh)
 #   make clean      remove build output
 #
 # SILICA_COMPILER overrides the compiler (default: ../silica/binaries/silica-compiler).
@@ -25,9 +26,9 @@ ACVP_TESTS := acvp_aes acvp_hash acvp_mlkem acvp_mldsa acvp_lms
 
 TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat pqnoise_kat actor_kat actor_board_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat $(ACVP_TESTS)
 
-.PHONY: test generate package clean hosted_private_check package_check acvp acvp_runners $(TESTS)
+.PHONY: test generate package clean hosted_private_check package_check bom_check acvp acvp_runners $(TESTS)
 
-test: $(TESTS) hosted_private_check package_check
+test: $(TESTS) hosted_private_check package_check bom_check
 
 actor_kat actor_board_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat hosted_private_check: package
 
@@ -54,6 +55,11 @@ package:
 
 package_check:
 	@tools/check_packages.sh
+
+# The bill of materials and the CBOM: the CBOM agrees with the source, and a release can be packaged.
+bom_check:
+	@python3 -I tools/check_cbom.py
+	@tools/package.sh --out build/release-check > /dev/null
 
 # The hosted package exports only the supervisor's entry point. This program calls a buffer function
 # directly, so the compiler must refuse it, with the error for a call outside a module's exports (E1011).
