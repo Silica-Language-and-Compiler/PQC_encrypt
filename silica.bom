@@ -28,13 +28,16 @@ targets = ["macos-applesilicon", "linux-aarch64", "STM32-L476RG_raw", "ESP32-S3_
 effects = ["concurrency", "entropy", "mem(normal)", "transport"]   # the effects the extension's functions declare
 
 [modules]
-source = "dist/hosted"             # the hosted package (tools/package.py), which a program on macOS or Linux compiles
-exports = ["PqcEncrypt"]           # the module programs `use`; it starts the actors, which take requests by message
+source = "dist/hosted"             # the hosted package (tools/package.py) for macOS, where the root is dangerous_PqcEncrypt;
+                                   # on Linux, `python3 tools/package.py` writes the plain one (docs/packaging.md)
+exports = ["dangerous_PqcEncrypt", "PqcReady"]   # the modules programs `use`: the root, which starts the actors, and its wait
 
 [dependencies]
-# None. The extension uses only the Silica standard library's Supervisor module.
+# None. The extension uses only the Silica standard library: Supervisor, and the storage carriers the key store
+# uses (Carrier, storelog, and dangerous_store and dangerous_store_backing_carrier on macOS, store_memory_carrier
+# elsewhere).
 
 [release]
 # A release is source code: the files git tracks under these paths, without compiled files
 # (*.pyc and the like), plus silica.bom and the CBOM with the release version stamped in.
-include = ["README.md", "LICENSE", "NOTICE", "Makefile", "lib", "boards", "dist", "tools", "tests", "docs"]
+include = ["README.md", "LICENSE", "NOTICE", "Makefile", "lib", "boards", "platforms", "dist", "tools", "tests", "docs"]

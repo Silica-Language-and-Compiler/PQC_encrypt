@@ -216,6 +216,10 @@
           {
             "location": "lib/noise/pqc_pqnoise.silica",
             "symbol": "pqc_aes256_gcm@"
+          },
+          {
+            "location": "lib/store/pqc_key_wrap.silica",
+            "symbol": "pqc_aes256_gcm@seal("
           }
         ]
       },
@@ -226,7 +230,7 @@
         },
         {
           "name": "silica:used-in",
-          "value": "Encryption (:pqc_cipher); the Noise cipher AESGCM of the handshakes and sessions (:pqc_session)"
+          "value": "Encryption (:pqc_cipher); the Noise cipher AESGCM of the handshakes and sessions (:pqc_session); the key store's wrapping of long-term secrets under a key-encryption key (pqc_key_wrap, docs/key-store.md)"
         },
         {
           "name": "silica:note",
@@ -798,13 +802,17 @@
           {
             "location": "lib/groups/PqcKeys.silica.in",
             "symbol": "random_bytes("
+          },
+          {
+            "location": "platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c",
+            "symbol": "SecRandomCopyBytes"
           }
         ]
       },
       "properties": [
         {
           "name": "silica:used-in",
-          "value": "Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce"
+          "value": "Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce; on macOS the key store's key-encryption keys come from SecRandomCopyBytes, in the platform pack's Keychain wrapper"
         },
         {
           "name": "silica:note",
@@ -841,7 +849,7 @@
       "properties": [
         {
           "name": "silica:standard",
-          "value": "Post Quantum Noise (Angel, Dowling, Hülsing, Schwabe, Weber; ACM CCS 2022), Appendix E"
+          "value": "Post Quantum Noise (Angel, Dowling, H\u00fclsing, Schwabe, Weber; ACM CCS 2022), Appendix E"
         },
         {
           "name": "silica:used-in",
@@ -932,7 +940,7 @@
         },
         {
           "name": "silica:data-lifetime",
-          "value": "until forgotten or the actor is restarted (no key store yet)"
+          "value": "until forgotten or the actor is restarted (:pqc_kem's keys are not kept in the key store)"
         },
         {
           "name": "silica:hndl",
@@ -1165,7 +1173,7 @@
         },
         {
           "name": "silica:data-lifetime",
-          "value": "until forgotten or the actor is restarted (no key store yet)"
+          "value": "until forgotten or the actor is restarted (the key store does not keep ML-DSA-87 keys yet: docs/key-store.md)"
         },
         {
           "name": "silica:hndl",
@@ -1243,7 +1251,7 @@
         },
         {
           "name": "silica:data-lifetime",
-          "value": "until forgotten or the actor is restarted (no key store yet)"
+          "value": "kept by :pqc_session and by the key store (:pqc_key_store): on macOS as its seed wrapped under a key-encryption key, until forgotten, across restarts of the program; on Linux and the boards as its seed in the store's memory, until forgotten or the program ends (docs/key-store.md)"
         },
         {
           "name": "silica:hndl",
@@ -1405,6 +1413,91 @@
           "value": "not applicable; no signature"
         }
       ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/key-store-kek",
+      "name": "Key store key-encryption key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "secret-key",
+          "algorithmRef": "algo/aes-256-gcm",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c",
+            "symbol": "silica_pqc_kek_create"
+          },
+          {
+            "location": "lib/actors/dangerous_pqc_key_store.silica",
+            "symbol": "fn kek_words("
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Wraps the long-term secrets the key store (:pqc_key_store) writes to its medium; one per generation, destroyed when a forget moves the store to the next (crypto-erasure)"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal; on macOS held by the Keychain (kSecAttrAccessibleWhenUnlockedThisDeviceOnly), given to Silica as four 64-bit words into a buffer that is zeroised after use"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until the next forget, which destroys it; macOS only (on Linux and the boards the store is memory, and its secrets are not wrapped)"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/key-store-record",
+      "name": "Key store wrapped record",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "ciphertext",
+          "algorithmRef": "algo/aes-256-gcm"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/store/pqc_key_wrap.silica",
+            "symbol": "fn seal_record("
+          },
+          {
+            "location": "lib/actors/pqc_session.silica",
+            "symbol": "fn new_identity("
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "An identity of :pqc_session as stored: the ML-KEM-1024 seed d | z and the SEEC key, sealed with AES-256-GCM under the key-encryption key, the header (version, kind, generation, handle) and a label as additional data"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "at rest on macOS: the file pqc_keys.sildat (mode 0600, locked while open); on Linux and the boards the store keeps the seeds in its state, in memory, unwrapped"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten; unreadable once its generation's key-encryption key is destroyed"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
     }
   ],
   "dependencies": [
@@ -1442,7 +1535,9 @@
         "material/seec-key",
         "material/transport-keys",
         "material/handover-token",
-        "material/release-checksum"
+        "material/release-checksum",
+        "material/key-store-kek",
+        "material/key-store-record"
       ]
     }
   ]

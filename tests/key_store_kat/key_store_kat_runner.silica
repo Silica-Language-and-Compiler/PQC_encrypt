@@ -1,0 +1,171 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The actor that runs the test of the key store (docs/key-store.md) through :pqc_session. The program is run twice
+// on the same store (pqc_keys.sildat in the working directory, its KEKs in the Keychain); what the first run keeps
+// and forgets, the second must find kept and forgotten.
+//
+// A line is
+//   <request id> <operation> from <the actor that answered>: <answer> handle=<handle> data=<n> bytes
+//
+// Whether an identity is there is asked without changing anything: :pqc_handshake_start_kk with the identity's
+// handle and an empty peer key answers :pqc_unknown_key when the handle names nothing, and :pqc_bad_key_length
+// when it names an identity.
+//
+// Request 1 asks whether identity 2 is there. In the first run it is not (the store is new):
+//   2 to 4     three identities, handles 1, 2 and 3: each answered only when its record is durable
+//   5          identity 1 forgotten: every other record is wrapped again under a new KEK, and the old KEK destroyed
+//   6, 7       1 is gone, 2 is there
+//   8          pqKK begun from identity 2 to identity 3's key: the identity kept is one that works
+// In the second run it is (the store was read back, every record opened under its KEK):
+//   102, 103   1 is still gone, 3 is still there
+//   104        a new identity gets handle 4, after the ones the store gave back
+//   105 to 107 2, 3 and 4 forgotten
+//   108        2 is gone
+// The program then ends; a third run would be a first one again, on the store the second left empty.
+
+export run/2;
+
+fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
+    case message.op == :pqc_kat_start of {
+        true -> (:no_reply, asked(state, 0, message));
+        false -> case message.answer == :pqc_key_store_not_ready of {
+            true -> (:no_reply, asked(state, message.id - 1, message));
+            false -> (:no_reply, shown_then_asked(kept_from(state, message), message))
+        }
+    }
+}
+
+fn kept_from(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+    case answer.id == 4 of {
+        true -> { last: state.last, kept: with_kept(state.kept, 3, answer.data) };
+        false -> state
+    }
+}
+
+fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+    sequence
+        _: atom <- show(answer)
+    produces
+        pure asked(state, following(answer), answer)
+    end
+}
+
+// The request after an answer: after request 1, the first run's script or the second's.
+fn following(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+    case answer.id == 1 of {
+        true -> case answer.answer == :pqc_bad_key_length of {
+            true -> 101;
+            false -> 1
+        };
+        false -> answer.id
+    }
+}
+
+fn asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, after: int64, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+    sequence
+        _: atom <- next_request(state, after)
+    produces
+        pure { last: answer.id, kept: state.kept }
+    end
+}
+
+fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, after: int64) -> atom {
+    case after of {
+        0 -> probe(1, 2);
+        1 -> ask(2, :pqc_session_new_identity, 0, "");
+        2 -> ask(3, :pqc_session_new_identity, 0, "");
+        3 -> ask(4, :pqc_session_new_identity, 0, "");
+        4 -> ask(5, :pqc_forget_key, 1, "");
+        5 -> probe(6, 1);
+        6 -> probe(7, 2);
+        7 -> start_kk(8, 2, find(state.kept, 3));
+        101 -> probe(102, 1);
+        102 -> probe(103, 3);
+        103 -> ask(104, :pqc_session_new_identity, 0, "");
+        104 -> ask(105, :pqc_forget_key, 2, "");
+        105 -> ask(106, :pqc_forget_key, 3, "");
+        106 -> ask(107, :pqc_forget_key, 4, "");
+        107 -> probe(108, 2);
+        _: int64 -> ended()
+    }
+}
+
+fn probe(id: int64, handle: int64) -> atom {
+    start_kk(id, handle, "")
+}
+
+fn start_kk(id: int64, handle: int64, peer: string) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_session, { op: :pqc_handshake_start_kk, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "", key: peer, info: "", nonce: "", length: 0, key_id: handle } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+fn ask(id: int64, op: atom, key_id: int64, data: string) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_session, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+fn ended() -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_exit(0)
+    produces
+        pure :pqc_done
+    end
+}
+
+fn find(kept: List[{ id: int64, key: string }, mem(normal)], id: int64) -> string {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> "";
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> k.key;
+            false -> find(rest, id)
+        }
+    }
+}
+
+fn with_kept(kept: List[{ id: int64, key: string }, mem(normal)], id: int64, value: string) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: value }, kept)
+    produces
+        pure longer
+    end
+}
+
+fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(answer.id);
+        print(" ");
+        print(atom_name(answer.op));
+        print(" from ");
+        print(atom_name(answer.reply_to));
+        print(": ");
+        print(atom_name(answer.answer));
+        print(" handle=");
+        _: atom <- print_int64(answer.key_id);
+        print(" data=");
+        _: atom <- print_int64(length_bytes(answer.data));
+        o: atom <- println(" bytes")
+    produces
+        pure o
+    end
+}

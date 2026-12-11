@@ -9,6 +9,7 @@
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat, pqnoise_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat, session_actor_kat: the actors, by message, built against the hosted package
+#                   - key_store_kat: the key store across a restart, one program run twice on one store (macOS only)
 #                   - actor_board_kat: actor_kat with a long message of 10,000 bytes, not 1,000,000, so that it fits on a board
 #                     (written by tests/actor_board_kat/make.py)
 #                   - acvp_aes, acvp_hash, acvp_mlkem, acvp_mldsa, acvp_lms: NIST's published test vectors (make acvp runs only these)
@@ -26,9 +27,9 @@ ACVP_TESTS := acvp_aes acvp_hash acvp_mlkem acvp_mldsa acvp_lms
 
 TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat pqnoise_kat actor_kat actor_board_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat $(ACVP_TESTS)
 
-.PHONY: test generate package clean hosted_private_check package_check bom_check acvp acvp_runners $(TESTS)
+.PHONY: test generate package clean hosted_private_check package_check bom_check key_store_kat acvp acvp_runners $(TESTS)
 
-test: $(TESTS) hosted_private_check package_check bom_check
+test: $(TESTS) key_store_kat hosted_private_check package_check bom_check
 
 actor_kat actor_board_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat hosted_private_check: package
 
@@ -49,6 +50,7 @@ generate:
 	python3 tools/gen_strings.py
 	python3 tools/gen_mlkem1024.py
 	python3 tools/gen_mldsa87.py
+	python3 tools/gen_key_store.py
 
 package:
 	@python3 tools/package.py > /dev/null
@@ -71,14 +73,29 @@ hosted_private_check:
 		echo "FAIL $@: the compiler did not refuse a direct call into the hosted package"; tail -5 tests/$@/build.log; exit 1; \
 	fi
 
+# An actor test opens the key store in its directory (pqc_keys.sildat, and on macOS its KEKs in the Keychain):
+# each run begins from none and leaves none (tools/forget_test_store.py).
 $(TESTS):
 	@tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }
-	@cd tests/$@ && python3 expected.py > want.txt && ./$@ < /dev/null > got.txt 2> err.txt || { echo "FAIL $@: the program exited with status $$?"; cat err.txt; exit 1; }
+	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat
+	@cd tests/$@ && python3 expected.py > want.txt && ./$@ < /dev/null > got.txt 2> err.txt || { echo "FAIL $@: the program exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }
+	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat
 	@if diff -q tests/$@/want.txt tests/$@/got.txt > /dev/null; then \
 		echo "PASS $@ ($$(wc -l < tests/$@/got.txt | tr -d ' ') lines)"; \
 	else \
 		echo "FAIL $@"; diff tests/$@/want.txt tests/$@/got.txt | head -20; exit 1; \
 	fi
+
+# The key store across a restart: the same program run twice on one store. Only where the store outlives the
+# program, which needs a platform key: macOS (the Keychain). On Linux and the boards the store is in memory.
+key_store_kat: package
+	@if [ "$$(uname -s)" != Darwin ]; then echo "SKIP $@ (a key store that outlives the program needs a platform key: macOS for now)"; exit 0; fi; \
+	tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
+	python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat; \
+	cd tests/$@ && python3 expected.py > want.txt && : > got.txt && \
+	for run in 1 2; do ./$@ < /dev/null >> got.txt 2> err.txt || { echo "FAIL $@: run $$run exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }; done; \
+	python3 ../../tools/forget_test_store.py pqc_keys.sildat; \
+	if diff -q want.txt got.txt > /dev/null; then echo "PASS $@ ($$(wc -l < got.txt | tr -d ' ') lines, two runs)"; else echo "FAIL $@"; diff want.txt got.txt | head -20; exit 1; fi
 
 clean:
 	find lib tests \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete
@@ -86,5 +103,6 @@ clean:
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done
 	rm -f tests/acvp_*/*.silica tests/acvp_*/silica.config
-	rm -rf build
+	rm -rf build dist/hosted/dangerous_exposure_source
+	for t in $(TESTS) key_store_kat; do python3 tools/forget_test_store.py tests/$$t/pqc_keys.sildat; done
 	find dist \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete

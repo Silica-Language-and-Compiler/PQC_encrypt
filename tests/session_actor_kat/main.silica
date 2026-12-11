@@ -20,18 +20,19 @@
 // here goes through messages.
 //
 // Two trees
-//   PqcEncrypt    the extension, started with PqcEncrypt@start() as a tree of its own
+//   PqcEncrypt    the extension, a tree of its own, waited for with PqcReady@root_ready
 //   PqcKatRoot    this file: :pqc_kat_runners (PqcKatRunners) with the test's actor, :pqc_kat_runner
 // The test's actor has a state type of its own; nothing of the extension's types reaches it but the message
 // record.
 //
 // main only registers the failure reporter, starts the two trees, sends the runner its start message and waits.
-// start returns when the extension's groups are attached, so the runner's first request finds its actor. The
+// PqcReady@root_ready returns when the extension's groups are attached, so the runner's first request finds its actor. The
 // runner ends the program with status 0. If any actor fails, the reporter prints the report and ends the
 // program with status 70.
 
 use Supervisor;
 use PqcEncrypt;
+use PqcReady;
 use PqcKatRunners;
 
 impl PqcKatRoot for Supervisor;
@@ -147,7 +148,9 @@ fn main() -> int64 {
     sequence proc[concurrency, device_io]
         reporter: actor_ref <- spawn(0, report_failure, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
         _: atom <- register_failure_reporter(reporter);
-        _: supervisor_ref <- PqcEncrypt@start();
+        // The extension's root, and a wait until its groups are attached (PqcReady; docs/packaging.md).
+        pqc: supervisor_ref <- spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        _: atom <- PqcReady@root_ready(pqc);
         // The test's actors release their stacks after every message (:release_on_return), as a program on a board
         // must: on the Nucleo, a runner that kept its stack between messages left too little heap for the next ML-DSA
         // request (docs/boards.md).

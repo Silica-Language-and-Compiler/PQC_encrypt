@@ -68,8 +68,14 @@ if grep -q 'dist/hosted/' "$app/silica.config"; then
     esac
     case "$target" in STM32-L476RG_raw) pkg_target=nucleo ;; *) pkg_target=esp32 ;; esac
     python3 "$ROOT/tools/package.py" --target "$pkg_target" --actors "$actors" --out "$work/pkg" > /dev/null
-    awk -v pkg="$work/pkg/silica.config.lines" '
-        /dist\/hosted\// { if (!done) { while ((getline m < pkg) > 0) print "../../pkg/" m; done = 1 } next }
+    # The modules of Silica's standard library that the package needs (the key store's (:memory) carrier), copied
+    # from Silica, then the package, in place of the dist/hosted/ lines.
+    while IFS= read -r unit; do
+        [ -n "$unit" ] || continue
+        cp "$SILICA_ROOT/compiler/stdlib/$unit" "$work/pkg/$unit"
+    done < "$work/pkg/stdlib.lines"
+    awk -v stdlib="$work/pkg/stdlib.lines" -v pkg="$work/pkg/silica.config.lines" '
+        /dist\/hosted\// { if (!done) { while ((getline m < stdlib) > 0) print "../../pkg/" m; while ((getline m < pkg) > 0) print "../../pkg/" m; done = 1 } next }
         { print }' "$app/silica.config" > "$app/silica.config.board"
     mv "$app/silica.config.board" "$app/silica.config"
 fi

@@ -24,16 +24,19 @@
 // Groups
 //@GROUPS_DOC@
 //
-// A program starts the extension in one of two ways:
-//   - PqcEncrypt@start(), from main after the failure reporter is registered. The extension is then a tree
-//     of its own. start returns when every group is attached, so requests can be sent at once.
-//   - as a child of one of the program's supervisors, with a child row whose behavior is
+// A program starts the extension in one of two ways, then waits for it with PqcReady (written beside this
+// module): a program cannot call into this module on a host, where it is dangerous_PqcEncrypt (its key store
+// reaches the platform through foreign functions, and Silica lets only an FFI worker call a dangerous_ module).
+//   - From main, after the failure reporter is registered: spawn_registered_supervisor(PqcEncrypt, 0,
+//     :pqc_encrypt, stack_policy(0, @ACTOR_RELEASE@), state_policy(:keep_state_area)), then PqcReady@root_ready
+//     with the reference it answers. The extension is then a tree of its own.
+//   - As a child of one of the program's supervisors, with a child row whose behavior is
 //     PqcEncrypt@PqcEncrypt_child_start and whose agent_type is :supervisor. That row may be in the
-//     supervisor's init or be added with add_child. PqcEncrypt@wait_until_ready(child) then returns when every
-//     group is attached, `child` being the reference that add_child or get_child answered.
+//     supervisor's init or be added with add_child. PqcReady@child_ready(child) then returns when every group is
+//     attached, `child` being the reference that add_child or get_child answered.
 //
 // Stack release. The extension's actors are spawned by its supervisors and take the release algorithm of the
-// supervisor above them. start() spawns the root with @ACTOR_RELEASE@, the setting for this package's target
+// supervisor above them. A program spawns the root with @ACTOR_RELEASE@, the setting for this package's target
 // (actor_release in boards/<target>/package.conf; :keep_last_message on hosts). On a board that is
 // :release_on_return: an ML-DSA-87 request needs about 49 KB of stack at its peak, and an actor that kept that
 // after each request would leave too little heap for the next. Started as a child of the program's own
@@ -49,8 +52,8 @@
 //
 // Two things follow from that:
 //   - For a moment after a start or restart the groups are not attached yet. A request cast to one of the
-//     extension's actors in that moment fails the actor that cast it (actor_not_found). start and
-//     wait_until_ready exist so that a program does not send its first request too early.
+//     extension's actors in that moment fails the actor that cast it (actor_not_found). PqcReady exists so that
+//     a program does not send its first request too early.
 //   - The helper is not supervised. If it cannot attach a group it fails with (:explicit,
 //     :pqc_group_not_attached), which the program's failure reporter is told. One helper stays behind, idle, for
 //     each time this supervisor was started; an idle actor holds no stack.
@@ -61,7 +64,7 @@
 use Supervisor;
 //@USES@
 
-export start/0, wait_until_ready/1, PqcEncrypt_child_start/1;
+export PqcEncrypt_child_start/1;
 
 impl PqcEncrypt for Supervisor;
 
@@ -145,48 +148,5 @@ fn attach_groups(supervisor: actor_ref, state: int64) -> (:no_reply, int64) {
 //@ATTACH@
     produces
         pure (:no_reply, state)
-    end
-}
-
-// Starts the extension as a tree of its own and returns when every group is attached.
-fn start() -> supervisor_ref {
-    sequence proc[concurrency]
-        root: supervisor_ref <- spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, @ACTOR_RELEASE@), state_policy(:keep_state_area));
-        _: atom <- root_ready(root)
-    produces
-        pure root
-    end
-}
-
-fn root_ready(root: supervisor_ref) -> atom {
-    case groups_of_root(root) >= //@GROUP_COUNT@ of {
-        true -> :pqc_done;
-        false -> root_ready(root)
-    }
-}
-
-fn groups_of_root(root: supervisor_ref) -> int64 {
-    sequence
-        reply: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(root, { op: :count_children } impl SupervisorMessage {})
-    produces
-        pure reply.count
-    end
-}
-
-// Returns when every group is attached to the extension's supervisor, for a program that made it a child of
-// one of its own supervisors. Each look is a call that the supervisor answers in turn, so this waits, it does
-// not spin.
-fn wait_until_ready(extension: actor_ref) -> atom {
-    case groups_of(extension) >= //@GROUP_COUNT@ of {
-        true -> :pqc_done;
-        false -> wait_until_ready(extension)
-    }
-}
-
-fn groups_of(extension: actor_ref) -> int64 {
-    sequence
-        reply: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(extension, { op: :count_children } impl SupervisorMessage {})
-    produces
-        pure reply.count
     end
 }

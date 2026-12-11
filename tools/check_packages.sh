@@ -35,7 +35,10 @@ compile_package "$WORK/cipher_only" || { echo "FAIL package_check: the functions
 
 python3 "$ROOT/tools/package.py" --target nucleo --actors all --functions pqc_hkdf,pqc_aes256_gcm --out "$WORK/everything" > /dev/null
 cp "$ROOT/tests/support/Supervisor.silica" "$WORK/everything/"
-{ echo "Supervisor.silica"; cat "$WORK/everything/silica.config.lines"; } > "$WORK/everything/silica.config"
+# The key store's (:memory) carrier and its log, from Silica's standard library.
+STDLIB="${SILICA_STDLIB:-$ROOT/../silica/compiler/stdlib}"
+while IFS= read -r unit; do [ -n "$unit" ] && cp "$STDLIB/$unit" "$WORK/everything/"; done < "$WORK/everything/stdlib.lines"
+{ echo "Supervisor.silica"; cat "$WORK/everything/stdlib.lines" "$WORK/everything/silica.config.lines"; } > "$WORK/everything/silica.config"
 compile_package "$WORK/everything" || { echo "FAIL package_check: the package with every actor does not compile for the Nucleo"; exit 1; }
 
 echo "PASS package_check (2 Nucleo packages compile: $(wc -l < "$WORK/cipher_only/silica.config" | tr -d ' ') and $(wc -l < "$WORK/everything/silica.config" | tr -d ' ') modules)"

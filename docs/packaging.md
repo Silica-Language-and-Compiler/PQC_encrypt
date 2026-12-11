@@ -86,31 +86,87 @@ A package has only the groups that have a chosen actor.
 python3 tools/package.py --target hosted --actors hasher,cipher --out ../my_app/pqc
 ```
 
-This writes `pqc_encrypt_actors.silica` (the actors and their functions, merged), one file per group, `PqcEncrypt.silica`, and `silica.config.lines`. To use them:
+A hosted package is built for one platform, the one the tool runs on unless `--platform` says otherwise
+(`macos-applesilicon` or `linux-aarch64`). A platform's pack, `platforms/<platform>/`, holds what differs between
+hosts, as a board's pack does:
+- `lib/`: modules that replace the shared ones;
+- `dangerous_exposure_source/`: the C behind a foreign function.
 
-1. **List the files in the program's `silica.config`**, after `Supervisor.silica` and before the program's own modules. `silica.config.lines` has them in order; put the directory in front of each:
+Today the only difference is the key store (docs/key-store.md):
+- **macOS:** the store keeps identities in a file, under key-encryption keys held in the Keychain. It reaches the
+  Keychain through foreign functions, so it is a `dangerous_` module.
+- **Linux:** the store keeps them in memory, unwrapped, until Linux has a TPM 2.0 wrapper; no standard library
+  module is needed for it.
+
+### What the package holds
+
+The tool writes:
+- `pqc_encrypt_actors.silica`: the actors and their functions, merged.
+- One file per group, and the root.
+- `PqcReady.silica`.
+- `silica.config.lines` and `stdlib.lines`.
+
+A package with `:pqc_session` also has the key store. On macOS that means the store
+(`dangerous_pqc_key_store.silica`, merged with the functions it needs) and its foreign bindings
+(`dangerous_pqc_platform_key.silica`).
+
+**Why the root is `dangerous_` on macOS.** Silica's rule E4021 makes every module that uses a `dangerous_` module
+`dangerous_` too. On macOS, a package with the store therefore has `dangerous_PqcKeys` and `dangerous_PqcEncrypt`
+where other platforms have `PqcKeys` and `PqcEncrypt`. The program's own module that uses the root must be
+`dangerous_` as well: name its file `dangerous_main.silica`, and write `dangerous_PqcEncrypt` where this page writes
+`PqcEncrypt`. `tools/build_app.sh` does that for this repository's tests, from their `main.silica`.
+
+### Using it
+
+1. **List the files in the program's `silica.config`**, in this order:
+   - `Supervisor.silica`;
+   - the Silica standard library modules that `stdlib.lines` names (the key store's storage carrier), copied from
+     Silica's `compiler/stdlib/`;
+   - the lines of `silica.config.lines`, with the directory in front of each;
+   - the program's own modules.
+
+   On Linux, for example, where `stdlib.lines` is empty:
 
    ```
    Supervisor.silica
    pqc/pqc_encrypt_actors.silica
+   pqc/pqc_key_store.silica
    pqc/PqcDigests.silica
    pqc/PqcKeys.silica
    pqc/PqcEncrypt.silica
+   pqc/PqcReady.silica
    my_actor.silica
    main.silica
    ```
 
-   `Supervisor.silica` is the supervisor trait from Silica's standard library (`compiler/stdlib/Supervisor.silica`). A program keeps its own copy, as the Silica guide says.
+   `Supervisor.silica` is the supervisor trait from Silica's standard library (`compiler/stdlib/Supervisor.silica`).
+   A program keeps its own copy, as the Silica guide says.
 
-2. **Start the extension.** Either way, the failure reporter is registered first.
+   **Linking on macOS.** A macOS program with the store links two archives:
+   - Silica's store wrapper, `libsilica_store.a`, built from Silica's `compiler/stdlib/net/silica_store.c`, with its
+     sidecar `silica_store_wrapper.meta` under `dangerous_exposure_source/sockets/`;
+   - the platform pack's wrapper, `libsilica_pqc_platform_key.a`, built from
+     `platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, with its
+     sidecar under `dangerous_exposure_source/platform_key/`.
+
+   Link with `-framework Security -framework CoreFoundation`. `tools/build_app.sh` builds and links all of it. The
+   program must be signed with a stable identity for a new build of it to open the store an older build wrote
+   (docs/key-store.md).
+
+2. **Start the extension, then wait for it.** Register the failure reporter first, whichever way you start it.
+
+   **Why not `PqcEncrypt@start()`.** Silica lets no program call into a `dangerous_` module except from an FFI
+   worker (rule E4042). So a program spawns the root itself, and waits with `PqcReady`, which is a plain module.
+   It is the same on every platform and board.
 
    As a tree of its own, from `main`:
 
    ```silica
-   _: supervisor_ref <- PqcEncrypt@start();
+   pqc: supervisor_ref <- spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+   _: atom <- PqcReady@root_ready(pqc);
    ```
 
-   `start` returns when every group is attached. `tests/key_actor_kat/main.silica` does this.
+   `root_ready` returns when every group is attached. `tests/key_actor_kat/main.silica` does this.
 
    Or as a child of one of the program's supervisors, added with `add_child`:
 
@@ -125,17 +181,26 @@ This writes `pqc_encrypt_actors.silica` (the actors and their functions, merged)
        flavor: :plain,
        state_policy: state_policy(:keep_state_area)
    } } impl SupervisorMessage {});
-   _: atom <- PqcEncrypt@wait_until_ready(added.child);
+   _: atom <- PqcReady@child_ready(added.child);
    ```
 
    `tests/actor_kat/main.silica` does this, and then restarts the extension's root to show that it recovers.
 
-3. **Send requests** to the actors by their registered names. The README describes the message record, and each actor's module header lists its operations and answers. An actor that asks the extension for work has that record as its message type, because the answers are cast back to it. Its state type is its own.
+3. **Send requests** to the actors by their registered names. The README describes the message record, and each
+   actor's module header lists its operations and answers. An actor that asks the extension for work has that
+   record as its message type, because the answers are cast back to it. Its state type is its own.
+   - **Retry on not-ready.** `:pqc_session` answers `:pqc_key_store_not_ready` until the key store has given back
+     its identities, usually before the first request. Send such a request again.
 
 ### Two things to know about starting and restarting
 
-- **Wait before the first request.** For a moment after the root starts, or is restarted, its groups are not attached yet. A request cast to one of the extension's actors in that moment fails the actor that cast it, with `actor_not_found`; a cast to a name nobody holds does not answer `false`. `start` and `wait_until_ready` exist so a program does not send its first request too early. After a restart of the root, a program that holds the root's reference can call `wait_until_ready` again.
-- **The helper is not supervised.** If it cannot attach a group, it fails with `(:explicit, :pqc_group_not_attached)`, and the program's failure reporter is told. One idle helper stays behind for each time the root was started.
+- **Wait before the first request.** For a moment after the root starts, or is restarted, its groups are not
+  attached yet. A request cast to one of the extension's actors in that moment fails the actor that cast it, with
+  `actor_not_found`; a cast to a name nobody holds does not answer `false`. `PqcReady` exists so a program does not
+  send its first request too early. After a restart of the root, a program that holds the root's reference can
+  wait again.
+- **The helper is not supervised.** If it can't attach a group, it fails with `(:explicit, :pqc_group_not_attached)`,
+  and the program's failure reporter is told. One idle helper stays behind for each time the root was started.
 
 ## A Nucleo program
 
@@ -155,7 +220,7 @@ This writes `pqc_aes256_gcm.silica` and nothing else. There is no supervisor, be
 python3 tools/package.py --target nucleo --actors hasher --functions pqc_hkdf --out ../my_board_app/pqc
 ```
 
-This writes the hasher, the function modules those need, the group `PqcDigests.silica` and the root `PqcEncrypt.silica`.
+This writes the hasher, the function modules those need, the group `PqcDigests.silica`, the root `PqcEncrypt.silica` and `PqcReady.silica`. A board package with `:pqc_session` also has the key store, `pqc_key_store.silica`, in its memory form, which needs no module of Silica's standard library (`stdlib.lines` is empty).
 
 A board package's root supervisor is spawned with the release algorithm in the board pack's `package.conf` (`actor_release`, `:release_on_return` on the Nucleo and the ESP32-S3), so the extension's actors give their stack back after every request. Give the program's own actors the same; [boards.md](boards.md#things-to-keep-in-mind) says why.
 
@@ -171,8 +236,9 @@ The buffer functions are called as `module@function`. Two rules of the current c
 
 | Check | What it shows |
 |---|---|
-| `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension with `start()`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
+| `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension's root and waits with `PqcReady`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
+| `key_store_kat` | macOS: identities kept in the key store survive the program, and a forgotten one stays forgotten (one program run twice on one store). |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |
 
