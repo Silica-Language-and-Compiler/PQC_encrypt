@@ -70,8 +70,22 @@ export run/2;
 fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, asked(state, message));
-        false -> (:no_reply, shown_then_asked(remembered(state, message), message))
+        false -> case message.answer == :pqc_key_store_not_ready of {
+            true -> (:no_reply, asked_again(state, message));
+            false -> (:no_reply, shown_then_asked(remembered(state, message), message))
+        }
     }
+}
+
+// :pqc_session answers :pqc_key_store_not_ready until the identities kept in the key store are back, which is
+// usually done before the first request, as the group wakes it when it starts; the same request is sent again,
+// and the answer is not shown.
+fn asked_again(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+    sequence
+        _: atom <- next_request(state, { op: answer.op, id: answer.id - 1, reply_to: answer.reply_to, answer: answer.answer, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 })
+    produces
+        pure state
+    end
 }
 
 fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {

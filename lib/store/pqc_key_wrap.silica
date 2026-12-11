@@ -1,0 +1,165 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_key_wrap: how the key store wraps a long-term secret before it is written to a medium, and opens it again.
+//
+// A secret is never stored as it is. It is sealed with AES-256-GCM (FIPS 197, SP 800-38D) under the store's
+// key-encryption key (KEK), which the platform holds (docs/key-store.md). A wrapped record is
+//     header (18 bytes) | nonce (12 bytes) | ciphertext (as long as the secret) | tag (16 bytes)
+// and the header is
+//     version (1 byte, 1) | kind (1 byte) | generation (8 bytes, big-endian) | handle (8 bytes, big-endian)
+// The additional data is the header followed by the label "PQC_encrypt key store v1", so a record cannot be
+// moved to another handle, kind or generation, or read by another use of the same key, without its tag
+// failing. The nonce is 12 bytes from the system's random source. One KEK wraps only the records of its own
+// generation, a few hundred at most, far below the 2^32 random nonces that SP 800-38D section 8.3 allows
+// under one key.
+//
+// The KEK arrives in a buffer of the caller's, which the caller clears. Every buffer made here that held a
+// secret is cleared before it is released.
+
+use pqc_aes256_gcm, pqc_strings;
+
+export seal_record/4, open_record/3, header_of/4, header_length/0;
+
+fn header_length() -> int64 {
+    18
+}
+
+// The header of a record: version 1, its kind, its generation and its handle.
+fn header_of(kind: int64, generation: int64, handle: int64, unused: int64) -> string {
+    sequence proc[mem(normal), transport]
+        head: List[int64, mem(normal)] <- [1, kind];
+        parts: List[string, mem(normal)] <- [bytes_of(head), be64(generation), be64(handle)];
+        header: string <- join_bytes(parts)
+    produces
+        pure header
+    end
+}
+
+// v as 8 bytes, big-endian. Generations and handles are never negative.
+fn be64(v: int64) -> string {
+    sequence proc[mem(normal), transport]
+        octets: List[int64, mem(normal)] <- [(v sar 56) % 256, (v sar 48) % 256, (v sar 40) % 256, (v sar 32) % 256, (v sar 24) % 256, (v sar 16) % 256, (v sar 8) % 256, v % 256];
+        text: string <- bytes_of(octets)
+    produces
+        pure text
+    end
+}
+
+fn label() -> string {
+    "PQC_encrypt key store v1"
+}
+
+fn aad_of(header: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [header, label()];
+        aad: string <- join_bytes(parts)
+    produces
+        pure aad
+    end
+}
+
+// Wraps `secret` under the KEK: the record, header first.
+fn seal_record(rk: region(LK, normal), kek: buf(LK, normal, uint8, 32), header: string, secret: string) -> string {
+    sequence proc[mem(normal), entropy, transport]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- random_bytes(rn, nonce, 12);
+        aad_text: string <- aad_of(header);
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        aad_n: int64 <- length_bytes(aad_text);
+        aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
+        _: atom <- pqc_strings@load_aad(ra, aad_n, aad, aad_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(secret);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, secret, 0);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, kek, rn, nonce);
+        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
+        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        parts: List[string, mem(normal)] <- [header, pqc_strings@text_of_nonce12(rn, nonce), pqc_strings@text_of_msg(rm, msg_n, msg), pqc_strings@text_of_tag16(rt, tag)];
+        record: string <- join_bytes(parts);
+        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure record
+    end
+}
+
+// Opens a record under the KEK: :pqc_done and the secret, or :pqc_gcm_tag_mismatch and nothing when the record
+// was not made under this KEK, or was changed in any byte; :pqc_key_store_damaged when it is too short to be a
+// record.
+fn open_record(rk: region(LK, normal), kek: buf(LK, normal, uint8, 32), record: string) -> { answer: atom, data: string } {
+    case length_bytes(record) < header_length() + 12 + 16 of {
+        true -> { answer: :pqc_key_store_damaged, data: "" };
+        false -> opened(rk, kek, record)
+    }
+}
+
+fn opened(rk: region(LK, normal), kek: buf(LK, normal, uint8, 32), record: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal), transport]
+        LC: lifetime <- fresh_lifetime();
+        rc: region(LC, normal) <- alloc_region(normal);
+        cx: buf(LC, normal, uint8, 288) <- alloc_buf(rc, 288);
+        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);
+        LN: lifetime <- fresh_lifetime();
+        rn: region(LN, normal) <- alloc_region(normal);
+        nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
+        _: atom <- pqc_strings@load_nonce12(rn, nonce, record, header_length());
+        aad_text: string <- aad_of(byte_slice(record, 0, header_length()));
+        LA: lifetime <- fresh_lifetime();
+        ra: region(LA, normal) <- alloc_region(normal);
+        aad_n: int64 <- length_bytes(aad_text);
+        aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
+        _: atom <- pqc_strings@load_aad(ra, aad_n, aad, aad_text, 0);
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(record) - header_length() - 12 - 16;
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, record, header_length() + 12);
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
+        _: atom <- pqc_strings@load_tag16(rt, tag, record, header_length() + 12 + msg_n);
+        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, kek, rn, nonce);
+        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        secret: string <- secret_if(answer, rm, msg_n, msg);
+        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- zeroize(rm, msg)
+    produces
+        pure { answer: answer, data: secret }
+    end
+}
+
+fn secret_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+    case answer of {
+        :pqc_done -> pqc_strings@text_of_msg(rm, msg_n, msg);
+        :pqc_gcm_tag_mismatch -> "";
+        :pqc_gcm_message_too_long -> ""
+    }
+}

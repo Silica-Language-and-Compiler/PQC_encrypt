@@ -15,8 +15,12 @@ the CBOM gives them as evidence beside the shared ones.
 
 ## 1. Libraries
 
-None. The extension uses no cryptographic library; it uses only the Silica standard library's `Supervisor` module
-and the compiler's builtins, among them `random_bytes`.
+None. The extension uses no cryptographic library; it uses the Silica standard library's `Supervisor` module and
+storage carriers, and the compiler's builtins, among them `random_bytes`. On macOS the key store reaches the
+platform's Keychain (the Security framework: `SecItemAdd`, `SecItemCopyMatching`, `SecItemDelete` and
+`SecRandomCopyBytes`) through a foreign-function wrapper in the platform pack,
+`platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, to keep its
+key-encryption keys; it does no cryptography there.
 
 ## 2. Protocols
 
@@ -51,7 +55,10 @@ and the compiler's builtins, among them `random_bytes`.
 
 Every secret is made inside the extension and kept there. No request brings a secret in or gives one out: a
 program holds only handles, public keys and answers. Silica clears a message's memory when it is released, and a
-secret's when it leaves an actor's state. There is no key store yet, so a restarted actor has lost what it kept.
+secret's when it leaves an actor's state. The key store (`:pqc_key_store`, docs/key-store.md) keeps
+`:pqc_session`'s identities as their seeds: on macOS wrapped with AES-256-GCM under a key-encryption key the
+platform holds, in a file; on Linux and the boards in the store's memory, unwrapped. The other actors' keys are
+lost when the actor is restarted.
 
 | Item | Type and size | Kept by | Source |
 |---|---|---|---|
@@ -63,10 +70,12 @@ secret's when it leaves an actor's state. There is no key store yet, so a restar
 | AES-256-GCM nonce | 12 bytes: 8 random bytes chosen with the key, then a 4-byte count; issued by the actor, never by a requester | Sent with each sealed message | `lib/actors/pqc_cipher.silica` |
 | ML-DSA-87 private key | Private key, 4,896 bytes | `:pqc_signer`, under a handle | `lib/actors/pqc_signer.silica` |
 | ML-DSA-87 public key | Public key, 2,592 bytes | Answered to the program | `lib/actors/pqc_signer.silica` |
-| Session identity | A long-term ML-KEM-1024 key pair | `:pqc_session`, under a handle; the public key goes to peers | `lib/actors/pqc_session.silica` |
+| Session identity | A long-term ML-KEM-1024 key pair, made from a 64-byte seed (FIPS 203 `d ‖ z`) | `:pqc_session`, under a handle, and the key store, as its seed; the public key goes to peers | `lib/actors/pqc_session.silica` |
 | SEEC key | Secret key, 32 bytes, made with each identity and used for nothing else | `:pqc_session` | `lib/actors/pqc_session.silica` |
 | Session transport keys | Two 32-byte keys from the handshake's Split, each with a 64-bit counter; a session stops at 2^32 messages | `:pqc_session`, under the session's handle | `lib/noise/pqc_pqnoise.silica` |
-| Hand-over token | 32 random bytes, drawn when the PqcKeys supervisor starts; given only to the actors that pass secrets to one another | `:pqc_kem`, `:pqc_key_deriver`, `:pqc_cipher` | `lib/groups/PqcKeys.silica.in` |
+| Hand-over token | 32 random bytes, drawn when the PqcKeys supervisor starts; given only to the actors that pass secrets to one another | `:pqc_kem`, `:pqc_key_deriver`, `:pqc_cipher`, `:pqc_session`, `:pqc_key_store` | `lib/groups/PqcKeys.silica.in` |
+| Key store key-encryption key | Secret key, 32 bytes (AES-256); one per generation, destroyed when a forget moves the store to the next; macOS only | The Keychain, usable on this device only | `platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, `tools/gen_key_store.py` |
+| Key store wrapped record | An identity's seed and SEEC key, sealed with AES-256-GCM under the key-encryption key; header, nonce, ciphertext, tag; macOS only (Linux and the boards keep the seeds in the store's memory, unwrapped) | `pqc_keys.sildat` (mode 0600) | `lib/store/pqc_key_wrap.silica` |
 
 ## 5. Certificates
 
@@ -95,4 +104,5 @@ None.
 | ML-DSA-87 signatures | Public | Authenticity of signed data | As long as signatures are checked | Post-quantum: ML-DSA-87 |
 | HSS/LMS verification | Public | Authenticity of firmware signed elsewhere | As long as the firmware is used | Post-quantum: hash-based |
 | PQNoise sessions | Handshake and transport messages cross to peers | Mutual authentication, confidentiality and integrity between two parties | The length of a session | Post-quantum: ML-KEM-1024; PRP-SEEC guards against a readable random source |
+| Key store | At rest on macOS: the file `pqc_keys.sildat` (mode 0600) and Keychain items; in memory elsewhere | Long-term identities across restarts | Until forgotten; a forget destroys the key-encryption key (crypto-erasure) | Not applicable; never sent |
 | Release checksum | Public | Integrity of a download | Each release, indefinitely | Not applicable; no signature |

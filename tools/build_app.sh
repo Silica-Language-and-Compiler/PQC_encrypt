@@ -5,28 +5,98 @@
 #
 # The app directory holds main.silica and a silica.config that lists the library modules it uses (as paths
 # relative to the app directory, dependencies first) and then main.silica.
+#
+# An app that uses the hosted package (its silica.config names ../../dist/hosted/) is built in a copy under
+# build/apps/<app>/, from the package as it is for this host (docs/packaging.md):
+#   - the package's modules take the place of the dist/hosted/ lines, after the modules of Silica's standard
+#     library that it needs (dist/hosted/stdlib.lines), which are copied from Silica;
+#   - when the package's root is dangerous_PqcEncrypt (macOS: its key store reaches the Keychain through foreign
+#     functions), main.silica becomes dangerous_main.silica, naming dangerous_PqcEncrypt, because a module that
+#     uses a dangerous_ module must be dangerous_ itself (Silica's rule E4021);
+#   - the foreign functions' C is built into dangerous_exposure_source/lib/ beside it: Silica's own store
+#     wrapper (from Silica's standard library) and the platform pack's (platforms/<platform>/), and linked with
+#     the archives the compiler lists in silica.link and the frameworks they need.
+# PQC_PACKAGE builds it against another hosted package (tools/package.py --out) in place of dist/hosted/.
 # SILICA_COMPILER overrides the compiler; the default is ../silica/binaries/silica-compiler beside this repository.
+# SILICA_STDLIB overrides Silica's standard library sources; the default is the compiler's own tree
+# (<compiler>/../../compiler/stdlib).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$(cd "$1" && pwd)"
-EXE="${2:-$APP/$(basename "$APP")}"
+NAME="$(basename "$APP")"
+EXE="${2:-$APP/$NAME}"
 SILICA_COMPILER="${SILICA_COMPILER:-$ROOT/../silica/binaries/silica-compiler}"
+SILICA_STDLIB="${SILICA_STDLIB:-$(cd "$(dirname "$SILICA_COMPILER")/.." && pwd)/compiler/stdlib}"
+case "$EXE" in /*) ;; *) EXE="$(pwd)/$EXE" ;; esac
 
 case "$(uname -s)" in
     Darwin)
         CLANG="$(test -x /opt/homebrew/opt/llvm/bin/clang && echo /opt/homebrew/opt/llvm/bin/clang || echo clang)"
+        CC=clang
         LDFLAGS=(-Wl,-e,main -Wl,-stack_size,0x10000000)
+        PLATFORM=macos-applesilicon
+        PLATFORM_LIBS=(-framework Security -framework CoreFoundation)
         ;;
     Linux)
         CLANG=clang
+        CC=cc
         LDFLAGS=(-no-pie -rdynamic -lpthread)
+        PLATFORM=linux-aarch64
+        PLATFORM_LIBS=()
         ;;
     *)
         echo "unsupported host: $(uname -s)" >&2
         exit 1
         ;;
 esac
+
+PKG="${PQC_PACKAGE:-$ROOT/dist/hosted}"
+if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
+    work="$ROOT/build/apps/$NAME"
+    rm -rf "$work"
+    mkdir -p "$work"
+    cp "$APP"/*.silica "$work/"
+    main=main.silica
+    if [ -f "$PKG/dangerous_PqcEncrypt.silica" ]; then
+        main=dangerous_main.silica
+        perl -pe 's/(?<![A-Za-z0-9_])PqcEncrypt(?![A-Za-z0-9])/dangerous_PqcEncrypt/g' "$APP/main.silica" > "$work/$main"
+        rm -f "$work/main.silica"
+    fi
+    # silica.config: the stdlib modules and the package in place of the dist/hosted/ lines; tests/support from here.
+    while IFS= read -r unit; do
+        [ -n "$unit" ] || continue
+        cp "$SILICA_STDLIB/$unit" "$work/$unit"
+    done < "$PKG/stdlib.lines"
+    pkgdir="$PKG"
+    [ "$PKG" = "$ROOT/dist/hosted" ] && pkgdir="../../../dist/hosted"
+    awk -v stdlib="$PKG/stdlib.lines" -v pkg="$PKG/silica.config.lines" -v main="$main" -v pkgdir="$pkgdir" '
+        /^\.\.\/\.\.\/dist\/hosted\// { if (!done) { while ((getline m < stdlib) > 0) print m; while ((getline m < pkg) > 0) print pkgdir "/" m; done = 1 } next }
+        /^\.\.\/support\// { sub(/^\.\.\/support\//, "../../../tests/support/"); print; next }
+        /^main\.silica$/ { print main; next }
+        { print }' "$APP/silica.config" > "$work/silica.config"
+    # The foreign functions' C, as the archives and sidecars the compiler looks for.
+    des="$work/dangerous_exposure_source"
+    if grep -q '^dangerous_store\.silica$' "$PKG/stdlib.lines"; then
+        mkdir -p "$des/lib" "$des/sockets"
+        cp "$SILICA_STDLIB/net/silica_store_wrapper.meta" "$des/sockets/"
+        "$CC" -O2 -c "$SILICA_STDLIB/net/silica_store.c" -o "$des/lib/silica_store.o"
+        ar rcs "$des/lib/libsilica_store.a" "$des/lib/silica_store.o"
+    fi
+    if [ -f "$PKG/dangerous_pqc_platform_key.silica" ]; then
+        src="$ROOT/platforms/$PLATFORM/dangerous_exposure_source/platform_key"
+        [ -d "$src" ] || { echo "FAIL: the package has dangerous_pqc_platform_key, and platforms/$PLATFORM has no wrapper for it" >&2; exit 1; }
+        mkdir -p "$des/lib" "$des/platform_key"
+        cp "$src"/*.meta "$des/platform_key/"
+        "$CC" -O2 -Wall -c "$src"/silica_pqc_platform_key.c -o "$des/lib/silica_pqc_platform_key.o"
+        ar rcs "$des/lib/libsilica_pqc_platform_key.a" "$des/lib/silica_pqc_platform_key.o"
+    fi
+    # The package's modules write their build output beside their sources (docs/needed-silica-changes.md, item
+    # 16), and dist/hosted/ may hold a dangerous_exposure_source of its own for the compiler to resolve the
+    # sidecars from: the same one.
+    [ -d "$des" ] && { rm -rf "$PKG/dangerous_exposure_source"; cp -R "$des" "$PKG/dangerous_exposure_source"; }
+    APP="$work"
+fi
 
 cd "$APP"
 # The compiler compiles one unit per process and exits 75 to be started again for the next one.
@@ -51,5 +121,11 @@ if [ -f __silica_runtime.sams ]; then
     "$CLANG" -x assembler -c __silica_runtime.sams -o __silica_runtime.o
     objs+=(__silica_runtime.o)
 fi
-"$CLANG" "${objs[@]}" "${LDFLAGS[@]}" -o "$EXE"
+archives=()
+platform_libs=()
+if [ -f silica.link ]; then
+    while IFS= read -r a; do archives+=("$a"); done < <(awk -F'"' '/^archive:/ { print $2 }' silica.link)
+    if grep -q 'silica_pqc_platform_key' silica.link; then platform_libs=(${PLATFORM_LIBS[@]+"${PLATFORM_LIBS[@]}"}); fi
+fi
+"$CLANG" "${objs[@]}" ${archives[@]+"${archives[@]}"} ${platform_libs[@]+"${platform_libs[@]}"} "${LDFLAGS[@]}" -o "$EXE"
 echo "built $EXE"

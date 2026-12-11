@@ -34,6 +34,7 @@
 
 use Supervisor;
 use PqcEncrypt;
+use PqcReady;
 use PqcKatRunners;
 
 impl PqcKatRoot for Supervisor;
@@ -159,10 +160,10 @@ fn failed(report: string, state: int64) -> (:no_reply, int64) {
 fn extension_restarted(root: supervisor_ref) -> atom {
     sequence
         added: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(root, { op: :add_child, child: { id: :pqc_encrypt, agent_type: :supervisor, initial_state: 0, behavior: PqcEncrypt@PqcEncrypt_child_start, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});
-        _: atom <- PqcEncrypt@wait_until_ready(added.child);
+        _: atom <- PqcReady@child_ready(added.child);
         _: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(root, { op: :restart_child, id: :pqc_encrypt } impl SupervisorMessage {});
         again: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(root, { op: :get_child, id: :pqc_encrypt } impl SupervisorMessage {});
-        _: atom <- PqcEncrypt@wait_until_ready(again.child);
+        _: atom <- PqcReady@child_ready(again.child);
         _: atom <- say_restarted(added.child != again.child)
     produces
         pure :pqc_done

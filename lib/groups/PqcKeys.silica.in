@@ -75,7 +75,7 @@ fn init(initial_state: int64) -> (
         mem(normal)
     ]
 ) {
-    sequence proc[mem(normal)]
+    sequence proc[//@INIT_EFFECTS@]
 //@KEY_TABLES@
         flags: {
         strategy: :one_for_one | :one_for_all | :rest_for_one,
@@ -112,6 +112,8 @@ fn init(initial_state: int64) -> (
         pure (flags, children)
     end
 }
+
+//@STORE_HELPER@
 
 // 32 bytes from the system's random source, as a string.
 fn handover_token() -> string {

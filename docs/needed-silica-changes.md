@@ -37,6 +37,10 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 24 | A storage carrier on the boards (`:flash_region`) | Board | Not started (asked 2026-12-10) |
 | 25 | Buffer to string and string to buffer | Should have | Planned (not started) |
 | 26 | A buffer parameter that takes a buffer of any length | Should have | Not started (asked 2026-12-10) |
+| 27 | The compiler links a storage medium's foreign wrappers itself | Should have | Not started (asked 2026-12-11) |
+| 28 | A store carrier whose owner has ended gives its medium back | Should have | Not started (asked 2026-12-11) |
+| 29 | A trim that overwrites what it releases | Should have | Not started (asked 2026-12-11) |
+| 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | Found 2026-12-11; worked around in PQC |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -75,6 +79,10 @@ As of 2026-12-09.
 | 24 | — | — | — | — | — | — | — | — | — | — |
 | 25 | — | — | — | — | — | — | — | — | — | — |
 | 26 | — | — | — | — | — | — | — | — | — | — |
+| 27 | — | — | — | — | — | — | — | — | — | — |
+| 28 | — | — | — | — | — | — | — | — | — | — |
+| 29 | — | — | — | — | — | — | — | — | — | — |
+| 30 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -270,6 +278,30 @@ Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made 
 **Why:** A function whose buffer parameter has a named length, `msg: buf(LM, normal, uint8, msg_n)`, cannot be given a buffer whose length is a literal, `buf(LE, normal, uint8, 1568)`, because lengths are matched by name. So a module that handles keys, ciphertexts and signatures of several fixed lengths carries a copy of each function for each length: readers and loaders in `pqc_strings`, absorbs in `pqc_keccak`, copies in `pqc_mlkem1024` and `pqc_pqnoise`. On the Cortex-M4 every copy costs 1.5 to 2.5 KB (item 20). `copy_buf` already accepts such a pair and checks once, at run time, that the lengths are equal (§22.3.7). PQC now uses that to copy a fixed-length buffer into one whose length is a name and pass the copy on, which saved 66 KB in a Nucleo image (item 10), at the price of a copy and its zeroization on every call.
 
 **Asked for:** Let a call bind a parameter's named length to the argument's length, literal or named, as `copy_buf` does for its two buffers: `update(rc, cx, re, 1568, ek, 0, 1568)` with `ek: buf(LE, normal, uint8, 1568)` given for `msg: buf(LM, normal, uint8, msg_n)`. The length is checked at compile time where both are literals and once at run time otherwise. Then one function serves every length, and neither the copies nor the per-length functions are needed.
+
+### 27. The compiler links a storage medium's foreign wrappers itself
+
+**Status:** Not started (asked 2026-12-11).
+
+**Why:** The key store (docs/key-store.md) keeps its records on a host in a `(:backing)` store. A program that declares one compiles only if it lists `dangerous_store_backing_carrier`, `dangerous_store`, `storelog` and `Carrier` in its `silica.config`. It must also place `silica_store_wrapper.meta` under `dangerous_exposure_source/sockets/` and build `libsilica_store.a` from Silica's own `compiler/stdlib/net/silica_store.c`, which it then links itself. The owner's rule for PQC_encrypt is that it brings no C library of its own for a storage medium. `tools/build_app.sh` now builds Silica's archive from Silica's source and links it, which is Silica's work done in this repository.
+
+**Asked for:** For a `carried_on` declaration with a link that Silica provides (`(:backing)` and later `(:flash_region)`), the compiler brings in the carrier's modules, sidecar and archive itself, as it does for the runtime. A program then declares the store and nothing else.
+
+### 28. A store carrier whose owner has ended gives its medium back
+
+**Status:** Not started (asked 2026-12-11).
+
+**Why:** A storage carrier ends only on its owner's `:close` (§16.4.11). If the owner fails, the carrier lives on: it keeps the backing's exclusive lock, and its messages go to an ended actor. When the supervisor starts the owner again, the new owner's carrier on the same backing is refused with `(:link_down, :in_use)` until the process ends. `:pqc_key_store` is that owner: after a failure of its own it cannot open the store again, and it answers `:pqc_key_store_unavailable` until the program restarts. It is written so as not to fail.
+
+**Asked for:** A storage carrier watches its owner (a monitor, §15.4.8.6) and, when the owner ends, drains, closes its medium and ends, as on `:close`. Or `spawn_dangerous_carrier` links the carrier to the actor that spawns it.
+
+### 29. A trim that overwrites what it releases
+
+**Status:** Not started (asked 2026-12-11).
+
+**Why:** The owner's rule for the key store is that forgetting a key overwrites it. A storage carrier has no update or delete, and `(:trim, upto)` only marks the released blocks' headers, so their bytes stay on the medium until written over. The key store meets the rule by crypto-erasure instead: on a forget, every other record is wrapped again under a new key-encryption key, and the old one is destroyed on the platform. That needs a platform key. A medium with no platform key behind it (a board's flash under `:flash_region`, before flash encryption) would keep the old records readable.
+
+**Asked for:** A trim mode, or a carrier setting, that writes zeros over every block it releases before it answers `:log`, and a `:sync` after it. On flash that costs an erase per block.
 ---
 
 ## Board support
@@ -446,6 +478,22 @@ With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undef
 **Why:** With `run_on_board.py --exec flash --yes-wear-flash`, the board twice restarted part-way through a test, right after a seven-minute run of another test: the captured output showed `\x02SILICA:START\x03` a second time, and one run ended with status 5, which no program here returns. Both tests (`mac_kdf_kat`, `mlkem_timing`) passed when run again. The cause looks like the load-and-reset sequence of the flash run, not the program.
 
 **Asked for:** Find why the board starts the program twice, and make the runner report a restart as such rather than as a status.
+
+---
+
+### 30. Adding a `:dangerous` child to a supervisor that has `init` children damages its table
+
+**Status:** Found 2026-12-11 (macOS, compiler 999920); worked around in PQC.
+
+**Why:** The key store is a `:dangerous` child (an FFI worker) of the group `PqcKeys`, added with `add_child` from a helper that the group's `init` starts. When that supervisor also has children listed in `init`, the `add_child` answers `:child_started`. But about two times in three the supervisor's table is damaged from then on:
+- `:get_child` for an `init` child answers a `child_info` whose `id` is an atom no child has (`efficiency`), and the reference is another child's.
+- A `cast_registered` to an `init` child's name is not delivered.
+
+Waiting 200 ms before the next call to the supervisor changes nothing. With the child's flavor `:plain`, or with every child added with `add_child` (the `:dangerous` one last), 8 runs of 8 are right. The reproduction is a supervisor with two `init` rows and a helper that adds a `:dangerous` child of a `dangerous_` module and then asks `:get_child` for the second row: it failed 6 runs of 8.
+
+**Worked around:** A group with the key store lists no children in `init`. Its helper adds the actors and then the store with `add_child`, and `PqcReady` waits until every group has all its children (tools/package.py).
+
+**Asked for:** Find why the start of a `:dangerous` child, on its own thread, damages the table of a supervisor that has `init` children, and fix it, so that `init` can list the plain children again.
 
 ---
 
