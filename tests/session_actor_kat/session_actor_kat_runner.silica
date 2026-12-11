@@ -153,85 +153,156 @@ fn prologue() -> string {
     pattern(8, 3, 2)
 }
 
+// The script is a table: row i is request i, in fixed columns of decimal digits,
+//
+//   op key_id  data: kind n m a  key: kind n m a  info
+//
+// where op numbers an operation (op_of), info 1 is the prologue and 0 nothing, and a value of kind
+//   0 is nothing, 1 the data of the answer just given, 2 pattern (n, m, a), 3 what is kept under n,
+//   4 what is kept under n with the lowest bit of byte m changed.
+// One small reader turns any row into its request. Written as 76 requests each made by its own code, the
+// script was 106 KB of a Nucleo image; as a table it is a few KB.
+fn row(id: int64) -> string {
+    case id of {
+        1 -> "00 00 0 00000 0000 000 0 00000 0000 000 0";
+        2 -> "00 00 0 00000 0000 000 0 00000 0000 000 0";
+        3 -> "00 00 0 00000 0000 000 0 00000 0000 000 0";
+        4 -> "01 01 2 00020 0007 003 3 00002 0000 000 1";
+        5 -> "02 02 1 00000 0000 000 3 00001 0000 000 1";
+        6 -> "03 05 2 00009 0005 006 0 00000 0000 000 0";
+        7 -> "04 04 1 00000 0000 000 0 00000 0000 000 0";
+        8 -> "05 05 2 00012 0009 001 0 00000 0000 000 0";
+        9 -> "06 04 1 00000 0000 000 0 00000 0000 000 0";
+        10 -> "05 04 2 00030 0003 001 0 00000 0000 000 0";
+        11 -> "05 04 2 00030 0003 002 0 00000 0000 000 0";
+        12 -> "06 05 3 00008 0000 000 0 00000 0000 000 0";
+        13 -> "06 05 4 00007 0005 000 0 00000 0000 000 0";
+        14 -> "06 05 3 00007 0000 000 0 00000 0000 000 0";
+        15 -> "06 05 3 00007 0000 000 0 00000 0000 000 0";
+        16 -> "06 05 3 00008 0000 000 0 00000 0000 000 0";
+        17 -> "05 05 2 00012 0009 002 0 00000 0000 000 0";
+        18 -> "06 04 1 00000 0000 000 0 00000 0000 000 0";
+        19 -> "06 05 2 00005 0001 000 0 00000 0000 000 0";
+        20 -> "05 04 2 65520 0001 000 0 00000 0000 000 0";
+        21 -> "05 01 2 00005 0001 000 0 00000 0000 000 0";
+        22 -> "04 04 3 00005 0000 000 0 00000 0000 000 0";
+        23 -> "03 99 0 00000 0000 000 0 00000 0000 000 0";
+        24 -> "01 01 0 00000 0000 000 2 00010 0001 000 1";
+        25 -> "01 01 0 00000 0000 000 2 01568 0000 255 1";
+        26 -> "02 02 2 00010 0001 000 3 00001 0000 000 1";
+        27 -> "02 02 4 00004 3160 000 3 00001 0000 000 1";
+        28 -> "02 02 3 00004 0000 000 3 00003 0000 000 1";
+        29 -> "02 02 3 00004 0000 000 3 00001 0000 000 0";
+        30 -> "02 02 3 00004 0000 000 3 00001 0000 000 1";
+        31 -> "03 06 0 00000 0000 000 0 00000 0000 000 0";
+        32 -> "06 06 3 00007 0000 000 0 00000 0000 000 0";
+        33 -> "01 01 0 00000 0000 000 3 00002 0000 000 1";
+        34 -> "04 07 3 00005 0000 000 0 00000 0000 000 0";
+        35 -> "04 07 3 00005 0000 000 0 00000 0000 000 0";
+        36 -> "01 01 0 00000 0000 000 3 00002 0000 000 1";
+        37 -> "03 08 0 00000 0000 000 0 00000 0000 000 0";
+        38 -> "05 08 2 00005 0001 000 0 00000 0000 000 0";
+        39 -> "02 02 3 00006 0000 000 3 00001 0000 000 1";
+        40 -> "04 09 3 00005 0000 000 0 00000 0000 000 0";
+        41 -> "03 09 0 00000 0000 000 0 00000 0000 000 0";
+        42 -> "04 08 1 00000 0000 000 0 00000 0000 000 0";
+        43 -> "07 01 2 00020 0007 003 3 00002 0000 000 1";
+        44 -> "08 02 1 00000 0000 000 0 00000 0000 000 1";
+        45 -> "03 11 2 00009 0005 006 0 00000 0000 000 0";
+        46 -> "04 10 1 00000 0000 000 0 00000 0000 000 0";
+        47 -> "05 10 2 00030 0003 001 0 00000 0000 000 0";
+        48 -> "06 11 4 00007 0000 000 0 00000 0000 000 0";
+        49 -> "06 11 3 00007 0000 000 0 00000 0000 000 0";
+        50 -> "06 11 3 00007 0000 000 0 00000 0000 000 0";
+        51 -> "05 11 2 00012 0009 002 0 00000 0000 000 0";
+        52 -> "06 10 1 00000 0000 000 0 00000 0000 000 0";
+        53 -> "08 02 4 00004 3200 000 0 00000 0000 000 1";
+        54 -> "02 02 3 00004 0000 000 3 00001 0000 000 1";
+        55 -> "07 03 0 00000 0000 000 3 00002 0000 000 1";
+        56 -> "08 02 1 00000 0000 000 0 00000 0000 000 1";
+        57 -> "07 01 0 00000 0000 000 3 00003 0000 000 1";
+        58 -> "08 02 1 00000 0000 000 0 00000 0000 000 1";
+        59 -> "09 10 0 00000 0000 000 0 00000 0000 000 0";
+        60 -> "05 10 2 00005 0001 000 0 00000 0000 000 0";
+        61 -> "09 01 0 00000 0000 000 0 00000 0000 000 0";
+        62 -> "01 01 0 00000 0000 000 3 00002 0000 000 1";
+        63 -> "09 99 0 00000 0000 000 0 00000 0000 000 0";
+        64 -> "10 00 0 00000 0000 000 0 00000 0000 000 0";
+        65 -> "05 04 2 65519 0001 000 0 00000 0000 000 0";
+        66 -> "06 05 1 00000 0000 000 0 00000 0000 000 0";
+        67 -> "05 05 2 00012 0009 003 0 00000 0000 000 0";
+        68 -> "09 04 0 00000 0000 000 0 00000 0000 000 0";
+        69 -> "06 04 3 00010 0000 000 0 00000 0000 000 0";
+        70 -> "09 05 0 00000 0000 000 0 00000 0000 000 0";
+        71 -> "05 05 2 00005 0001 000 0 00000 0000 000 0";
+        72 -> "09 14 0 00000 0000 000 0 00000 0000 000 0";
+        73 -> "04 14 3 00005 0000 000 0 00000 0000 000 0";
+        74 -> "11 00 0 00000 0000 000 3 00002 0000 000 0";
+        75 -> "11 00 0 00000 0000 000 2 01568 0000 255 0";
+        76 -> "11 00 0 00000 0000 000 2 01567 0001 000 0";
+        _: int64 -> ""
+    }
+}
+
 fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
-    case answer.id of {
-        0 -> ask(1, :pqc_session_new_identity, 0, { data: "", key: "", info: "" });
-        1 -> ask(2, :pqc_session_new_identity, 0, { data: "", key: "", info: "" });
-        2 -> ask(3, :pqc_session_new_identity, 0, { data: "", key: "", info: "" });
-        3 -> ask(4, :pqc_handshake_start_kk, 1, { data: pattern(20, 7, 3), key: find(state.kept, 2), info: prologue() });
-        4 -> ask(5, :pqc_handshake_accept_kk, 2, { data: answer.data, key: find(state.kept, 1), info: prologue() });
-        5 -> ask(6, :pqc_handshake_answer, 5, { data: pattern(9, 5, 6), key: "", info: "" });
-        6 -> ask(7, :pqc_handshake_finish, 4, { data: answer.data, key: "", info: "" });
-        7 -> ask(8, :pqc_session_seal, 5, { data: pattern(12, 9, 1), key: "", info: "" });
-        8 -> ask(9, :pqc_session_open, 4, { data: answer.data, key: "", info: "" });
-        9 -> ask(10, :pqc_session_seal, 4, { data: pattern(30, 3, 1), key: "", info: "" });
-        10 -> ask(11, :pqc_session_seal, 4, { data: pattern(30, 3, 2), key: "", info: "" });
-        11 -> ask(12, :pqc_session_open, 5, { data: find(state.kept, 8), key: "", info: "" });
-        12 -> ask(13, :pqc_session_open, 5, { data: flip(find(state.kept, 7), 5), key: "", info: "" });
-        13 -> ask(14, :pqc_session_open, 5, { data: find(state.kept, 7), key: "", info: "" });
-        14 -> ask(15, :pqc_session_open, 5, { data: find(state.kept, 7), key: "", info: "" });
-        15 -> ask(16, :pqc_session_open, 5, { data: find(state.kept, 8), key: "", info: "" });
-        16 -> ask(17, :pqc_session_seal, 5, { data: pattern(12, 9, 2), key: "", info: "" });
-        17 -> ask(18, :pqc_session_open, 4, { data: answer.data, key: "", info: "" });
-        18 -> ask(19, :pqc_session_open, 5, { data: pattern(5, 1, 0), key: "", info: "" });
-        19 -> ask(20, :pqc_session_seal, 4, { data: pattern(65520, 1, 0), key: "", info: "" });
-        20 -> ask(21, :pqc_session_seal, 1, { data: pattern(5, 1, 0), key: "", info: "" });
-        21 -> ask(22, :pqc_handshake_finish, 4, { data: find(state.kept, 5), key: "", info: "" });
-        22 -> ask(23, :pqc_handshake_answer, 99, { data: "", key: "", info: "" });
-        23 -> ask(24, :pqc_handshake_start_kk, 1, { data: "", key: pattern(10, 1, 0), info: prologue() });
-        24 -> ask(25, :pqc_handshake_start_kk, 1, { data: "", key: pattern(1568, 0, 255), info: prologue() });
-        25 -> ask(26, :pqc_handshake_accept_kk, 2, { data: pattern(10, 1, 0), key: find(state.kept, 1), info: prologue() });
-        26 -> ask(27, :pqc_handshake_accept_kk, 2, { data: flip(find(state.kept, 4), 3160), key: find(state.kept, 1), info: prologue() });
-        27 -> ask(28, :pqc_handshake_accept_kk, 2, { data: find(state.kept, 4), key: find(state.kept, 3), info: prologue() });
-        28 -> ask(29, :pqc_handshake_accept_kk, 2, { data: find(state.kept, 4), key: find(state.kept, 1), info: "" });
-        29 -> ask(30, :pqc_handshake_accept_kk, 2, { data: find(state.kept, 4), key: find(state.kept, 1), info: prologue() });
-        30 -> ask(31, :pqc_handshake_answer, 6, { data: "", key: "", info: "" });
-        31 -> ask(32, :pqc_session_open, 6, { data: find(state.kept, 7), key: "", info: "" });
-        32 -> ask(33, :pqc_handshake_start_kk, 1, { data: "", key: find(state.kept, 2), info: prologue() });
-        33 -> ask(34, :pqc_handshake_finish, 7, { data: find(state.kept, 5), key: "", info: "" });
-        34 -> ask(35, :pqc_handshake_finish, 7, { data: find(state.kept, 5), key: "", info: "" });
-        35 -> ask(36, :pqc_handshake_start_kk, 1, { data: "", key: find(state.kept, 2), info: prologue() });
-        36 -> ask(37, :pqc_handshake_answer, 8, { data: "", key: "", info: "" });
-        37 -> ask(38, :pqc_session_seal, 8, { data: pattern(5, 1, 0), key: "", info: "" });
-        38 -> ask(39, :pqc_handshake_accept_kk, 2, { data: find(state.kept, 6), key: find(state.kept, 1), info: prologue() });
-        39 -> ask(40, :pqc_handshake_finish, 9, { data: find(state.kept, 5), key: "", info: "" });
-        40 -> ask(41, :pqc_handshake_answer, 9, { data: "", key: "", info: "" });
-        41 -> ask(42, :pqc_handshake_finish, 8, { data: answer.data, key: "", info: "" });
-        42 -> ask(43, :pqc_handshake_start_ik, 1, { data: pattern(20, 7, 3), key: find(state.kept, 2), info: prologue() });
-        43 -> ask(44, :pqc_handshake_accept_ik, 2, { data: answer.data, key: "", info: prologue() });
-        44 -> ask(45, :pqc_handshake_answer, 11, { data: pattern(9, 5, 6), key: "", info: "" });
-        45 -> ask(46, :pqc_handshake_finish, 10, { data: answer.data, key: "", info: "" });
-        46 -> ask(47, :pqc_session_seal, 10, { data: pattern(30, 3, 1), key: "", info: "" });
-        47 -> ask(48, :pqc_session_open, 11, { data: flip(find(state.kept, 7), 0), key: "", info: "" });
-        48 -> ask(49, :pqc_session_open, 11, { data: find(state.kept, 7), key: "", info: "" });
-        49 -> ask(50, :pqc_session_open, 11, { data: find(state.kept, 7), key: "", info: "" });
-        50 -> ask(51, :pqc_session_seal, 11, { data: pattern(12, 9, 2), key: "", info: "" });
-        51 -> ask(52, :pqc_session_open, 10, { data: answer.data, key: "", info: "" });
-        52 -> ask(53, :pqc_handshake_accept_ik, 2, { data: flip(find(state.kept, 4), 3200), key: "", info: prologue() });
-        53 -> ask(54, :pqc_handshake_accept_kk, 2, { data: find(state.kept, 4), key: find(state.kept, 1), info: prologue() });
-        54 -> ask(55, :pqc_handshake_start_ik, 3, { data: "", key: find(state.kept, 2), info: prologue() });
-        55 -> ask(56, :pqc_handshake_accept_ik, 2, { data: answer.data, key: "", info: prologue() });
-        56 -> ask(57, :pqc_handshake_start_ik, 1, { data: "", key: find(state.kept, 3), info: prologue() });
-        57 -> ask(58, :pqc_handshake_accept_ik, 2, { data: answer.data, key: "", info: prologue() });
-        58 -> ask(59, :pqc_forget_key, 10, { data: "", key: "", info: "" });
-        59 -> ask(60, :pqc_session_seal, 10, { data: pattern(5, 1, 0), key: "", info: "" });
-        60 -> ask(61, :pqc_forget_key, 1, { data: "", key: "", info: "" });
-        61 -> ask(62, :pqc_handshake_start_kk, 1, { data: "", key: find(state.kept, 2), info: prologue() });
-        62 -> ask(63, :pqc_forget_key, 99, { data: "", key: "", info: "" });
-        63 -> ask(64, :pqc_not_an_operation, 0, { data: "", key: "", info: "" });
-        64 -> ask(65, :pqc_session_seal, 4, { data: pattern(65519, 1, 0), key: "", info: "" });
-        65 -> ask(66, :pqc_session_open, 5, { data: answer.data, key: "", info: "" });
-        66 -> ask(67, :pqc_session_seal, 5, { data: pattern(12, 9, 3), key: "", info: "" });
-        67 -> ask(68, :pqc_forget_key, 4, { data: "", key: "", info: "" });
-        68 -> ask(69, :pqc_session_open, 4, { data: find(state.kept, 10), key: "", info: "" });
-        69 -> ask(70, :pqc_forget_key, 5, { data: "", key: "", info: "" });
-        70 -> ask(71, :pqc_session_seal, 5, { data: pattern(5, 1, 0), key: "", info: "" });
-        71 -> ask(72, :pqc_forget_key, 14, { data: "", key: "", info: "" });
-        72 -> ask(73, :pqc_handshake_finish, 14, { data: find(state.kept, 5), key: "", info: "" });
-        73 -> ask(74, :pqc_session_check_peer_key, 0, { data: "", key: find(state.kept, 2), info: "" });
-        74 -> ask(75, :pqc_session_check_peer_key, 0, { data: "", key: pattern(1568, 0, 255), info: "" });
-        75 -> ask(76, :pqc_session_check_peer_key, 0, { data: "", key: pattern(1567, 1, 0), info: "" });
-        _: int64 -> ended()
+    case answer.id >= 76 of {
+        true -> ended();
+        false -> asked_row(state, answer, answer.id + 1, row(answer.id + 1))
+    }
+}
+
+fn asked_row(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, id: int64, r: string) -> atom {
+    ask(id, op_of(number(r, 0, 2)), number(r, 3, 2), { data: value_of(state, answer, r, 6), key: value_of(state, answer, r, 23), info: info_of(number(r, 40, 1)) })
+}
+
+// The value whose kind is in column `at`, followed by n, m and a.
+fn value_of(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, r: string, at: int64) -> string {
+    value(state, answer, number(r, at, 1), number(r, at + 2, 5), number(r, at + 8, 4), number(r, at + 13, 3))
+}
+
+fn value(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, kind: int64, n: int64, m: int64, a: int64) -> string {
+    case kind of {
+        1 -> answer.data;
+        2 -> pattern(n, m, a);
+        3 -> find(state.kept, n);
+        4 -> flip(find(state.kept, n), m);
+        _: int64 -> ""
+    }
+}
+
+fn info_of(code: int64) -> string {
+    case code == 1 of {
+        true -> prologue();
+        false -> ""
+    }
+}
+
+fn op_of(code: int64) -> atom {
+    case code of {
+        0 -> :pqc_session_new_identity;
+        1 -> :pqc_handshake_start_kk;
+        2 -> :pqc_handshake_accept_kk;
+        3 -> :pqc_handshake_answer;
+        4 -> :pqc_handshake_finish;
+        5 -> :pqc_session_seal;
+        6 -> :pqc_session_open;
+        7 -> :pqc_handshake_start_ik;
+        8 -> :pqc_handshake_accept_ik;
+        9 -> :pqc_forget_key;
+        10 -> :pqc_not_an_operation;
+        _: int64 -> :pqc_session_check_peer_key
+    }
+}
+
+// The number written in decimal in `width` columns from `at`.
+fn number(r: string, at: int64, width: int64) -> int64 {
+    digits(r, at, at + width, 0)
+}
+
+fn digits(r: string, i: int64, stop: int64, v: int64) -> int64 {
+    case i >= stop of {
+        true -> v;
+        false -> digits(r, i + 1, stop, v * 10 + byte_of(r, i) - 48)
     }
 }
 

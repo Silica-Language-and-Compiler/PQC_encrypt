@@ -200,8 +200,8 @@ The boards take the memory form until Silica has a storage carrier in flash (`:f
 docs/needed-silica-changes.md item 24). Then the boards take the log form, with wrapping. On the ESP32-S3 that
 also needs flash encryption under an eFuse key.
 
-**On the Nucleo.** `session_actor_kat` didn't fit before the store (217,520 bytes too large), and the store adds
-to it.
+**On the Nucleo.** `session_actor_kat` didn't fit before the store (217,520 bytes too large). The store's memory
+form adds 27 KB; with the test's script made a table, the image is 201,744 bytes too large (2026-12-11).
 
 ## Not yet
 
