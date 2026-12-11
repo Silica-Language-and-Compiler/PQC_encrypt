@@ -14,7 +14,7 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | SHA-384/512, SHA-256, SHA-3 and SHAKE | Tested 2026-12-10 (from flash, Nucleo pack) | Too large for RAM (`:memory_fault`); needs code in flash | Tested on macOS and Linux AArch64 |
 | HMAC, HKDF | Tested 2026-12-10 (from flash) | Tested 2026-12-10 (from RAM, both boards) | Tested on macOS and Linux AArch64 |
 | ML-DSA-87 | Tested 2026-12-10 (from flash; signing and verification) | Does not fit in RAM; needs code in flash | Tested on macOS and Linux AArch64 |
-| The actors | `:pqc_key_deriver` and `:pqc_cipher` tested 2026-12-10 (from flash). `:pqc_kem` and `:pqc_signer` ran out of actor memory at their first request (the cause, this extension's string conversion, was changed on 2026-12-10 and has not been run on the board since); `:pqc_hasher`'s test sends a one-megabyte message, more than the board has | Do not fit in RAM; need code in flash | Tested on macOS and Linux AArch64 |
+| The actors | Tested 2026-12-10 (from flash): `:pqc_kem` with `:pqc_key_deriver` and `:pqc_cipher` (`kem_actor_kat`), `:pqc_signer`, and `:pqc_hasher` with a long message of 10,000 bytes (`actor_board_kat`). The images of `key_actor_kat` and `session_actor_kat` (`:pqc_session`) are too large for the flash, by 271,824 and 19,456 bytes | `:pqc_hasher` tested 2026-12-10 (from RAM, both boards); the others do not fit in RAM and need code in flash | Tested on macOS and Linux AArch64 |
 | Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
@@ -64,6 +64,14 @@ A build lays the layers over each other in that order. If a board pack has a mod
 A pack or variant also has a manifest, `pack.json` **(planned)**. It says which links the board has, which roles it can take (partner, controller, bridge), whether it can sign its own data, and where it keeps its keys. See [partner-protocol.md](partner-protocol.md#the-pack-manifest).
 
 Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds four modules: versions of `pqc_aes256_gcm`, `pqc_mlkem1024`, `pqc_sha512` and `pqc_keccak` that are small enough for the Nucleo.
+
+A pack also holds the target's package settings, in `boards/<target>/package.conf` (`name = value` lines, read by `tools/package.py`). There is one setting today:
+
+| Setting | Means | Nucleo | ESP32-S3 | Hosts (no pack) |
+|---|---|---|---|---|
+| `actor_release` | The stack release algorithm the extension's root supervisor is spawned with; its actors take it | `:release_on_return` | `:release_on_return` | `:keep_last_message` |
+
+`boards/ESP32-S3_raw/` has only this file so far; its modules are the shared ones.
 
 ## Tasks
 
@@ -132,6 +140,7 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 ## Things to keep in mind
 
 - **Board memory is small.** The Nucleo has 1 MB of flash and 128 KB of RAM. A Nucleo can encrypt and decrypt, hash, derive keys and run ML-KEM-1024 today. The partner modules together come to about 677 KB, so a partner image fits, with about 320 KB left for the protocol, the links and the runtime. A single Nucleo will not sign its own data, because ML-DSA-87 does not fit beside the partner modules.
+- **On a board, actors should give their stack back after every message.** An ML-DSA-87 request needs up to 49 KB of stack (measured on the Nucleo: 47,200 bytes for key generation, 49,232 for signing), out of the Nucleo's 89 KB heap and 29 KB SRAM2 arena. An actor that kept that much between messages would leave the next request too little. A board package starts the extension's actors with `:release_on_return` (`actor_release` above). Give the program's own actors the same: spawn them, or the supervisor above them, with `stack_policy(0, :release_on_return)`. If the extension is started as a child of the program's supervisor, not with `PqcEncrypt@start()`, it takes that supervisor's algorithm. In the Nucleo tests, a runner that kept its stack between messages split the heap so that the second ML-DSA verification found no block large enough.
 - **Lock the debug port before deploying.** The Nucleo's on-board ST-LINK can read all of flash and RAM, keys included. Set the STM32's readout protection on a deployed board (level 2 is permanent). On the ESP32-S3, turn on flash encryption and turn JTAG off in eFuse.
 - **Keys are in plain flash on the Nucleo.** It has no secure element and no tamper detection, so a stolen board can give up its keys. Revoke a lost device from its controller at once.
 - **A Nucleo is easy to keep busy.** Each handshake costs it seconds. It must refuse handshakes from devices not in its trust list before any ML-KEM work, and limit how often it accepts them.

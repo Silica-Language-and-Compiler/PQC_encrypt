@@ -89,8 +89,9 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
-// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
-// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
+// Handle 0 is not a key. In the actors that pass secrets it holds the group's hand-over token (see the group's
+// source); this actor takes no hand-overs and starts with an empty table, but a request that names handle 0
+// finds nothing here either.
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case id == 0 of {
         true -> { found: false, key: "" };

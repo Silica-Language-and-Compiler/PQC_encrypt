@@ -59,10 +59,11 @@ app="$work/tests/$test"
 # The actor tests: a board package with the test's actors, in place of dist/hosted/.
 if grep -q 'dist/hosted/' "$app/silica.config"; then
     case "$test" in
-        actor_kat) actors=hasher ;;
-        key_actor_kat) actors=key_deriver ;;
+        actor_kat|actor_board_kat) actors=hasher ;;
+        key_actor_kat) actors=kem ;;
         kem_actor_kat) actors=kem ;;
         signer_actor_kat) actors=signer ;;
+        session_actor_kat) actors=session ;;
         *) echo "board_test: no actor list for $test" >&2; exit 2 ;;
     esac
     case "$target" in STM32-L476RG_raw) pkg_target=nucleo ;; *) pkg_target=esp32 ;; esac

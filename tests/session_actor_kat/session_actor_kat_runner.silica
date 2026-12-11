@@ -239,19 +239,48 @@ fn ended() -> atom {
 
 // --- bytes -----------------------------------------------------------------------------------------------------
 
+// Pattern (n, m, a) as a string. It is made as a balanced tree: a part longer than 16 bytes is made as two halves,
+// each made the same way, and joined. A list that grows by one byte per step of a recursion is returned at every
+// step, and on a board each returned value is kept until the recursion ends, so its memory grows with the square
+// of its length; a pattern of 1,568 bytes made that way ran a Nucleo out of memory. Here no list is longer than
+// 16 bytes, and the recursion is only log2(n / 16) deep.
 fn pattern(n: int64, m: int64, a: int64) -> string {
+    pattern_part(m, a, 0, n)
+}
+
+fn pattern_part(m: int64, a: int64, start: int64, stop: int64) -> string {
+    case stop - start > 16 of {
+        true -> pattern_joined(m, a, start, start + (stop - start) / 2, stop);
+        false -> pattern_piece(m, a, start, stop)
+    }
+}
+
+fn pattern_joined(m: int64, a: int64, start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pattern_from(n - 1, m, a, none))
+        left: string <- pattern_part(m, a, start, middle);
+        right: string <- pattern_part(m, a, middle, stop);
+        halves: List[string, mem(normal)] <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }
 
-fn pattern_from(i: int64, m: int64, a: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < 0 of {
+// Pattern bytes start up to (not including) stop. The byte list is built from the last byte to the first,
+// because a list grows at its front.
+fn pattern_piece(m: int64, a: int64, start: int64, stop: int64) -> string {
+    sequence proc[mem(normal), transport]
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(pattern_from(stop - 1, start, m, a, none))
+    produces
+        pure text
+    end
+}
+
+fn pattern_from(i: int64, start: int64, m: int64, a: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < start of {
         true -> after;
-        false -> pattern_from(i - 1, m, a, with_front((m * i + a) % 256, after))
+        false -> pattern_from(i - 1, start, m, a, with_front((m * i + a) % 256, after))
     }
 }
 

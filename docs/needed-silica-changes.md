@@ -28,13 +28,14 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 10 | Buffer views | Should have | Planned, next now that items 11 and 18 are merged |
 | 11 | Bulk copy and fill | Should have | Done — merged (PR #116), as `copy_buf` and `fill_buf` |
 | 12 | Bounds-check hoisting | Should have | Planned (not started) |
-| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Partly tested 2026-12-10: ML-DSA runs. The actors' out-of-memory was this extension's own string conversion, changed 2026-12-10; a board run must confirm |
+| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Tested 2026-12-10: `:pqc_kem` and `:pqc_signer` run on the Nucleo after changes in PQC; the compile-time report is still asked for |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
 | 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Not investigated |
 | 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
 | 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
 | 24 | A storage carrier on the boards (`:flash_region`) | Board | Not started (asked 2026-12-10) |
+| 25 | Buffer to string and string to buffer | Should have | Planned (not started) |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -71,6 +72,7 @@ As of 2026-12-09.
 | 22 | — | — | — | — | — | — | — | — | — | — |
 | 23 | — | — | — | — | — | — | — | — | — | — |
 | 24 | — | — | — | — | — | — | — | — | — | — |
+| 25 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -243,19 +245,41 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 **Asked for:** When the compiler can prove an index range is inside the buffer, check once rather than on every access. The run-time check stays wherever it cannot prove that.
 
+### 25. Buffer to string and string to buffer
+
+**Status:** Not started (asked for 2026-12-10).
+
+**Why:** An actor's message carries bytes as a string, and the algorithms work on buffers, so every request to the extension's actors copies a string into a buffer and every answer copies a buffer into a string: keys of 1,568 to 4,896 bytes, ciphertexts, signatures of 4,627 bytes. String to buffer is one `byte_at` and one `write_buf` per byte, which allocates nothing. Buffer to string has only `bytes_of(List[int64, S])` and `join_bytes(List[string, S])`. A list of every byte, built by tail recursion, keeps each step's allocations until the recursion returns (§15.1.2.2, "Tail loops"), so its memory grows with the square of the length. That ran the Nucleo out of memory on a 1,568-byte key (item 13). PQC now builds each string as a balanced tree of 16-byte pieces joined in pairs (`tools/gen_strings.py`): correct, but about 60 generated functions for what is one copy.
+
+**Asked for:** Two builtins, whole buffers only, as with `copy_buf` (item 11):
+
+- `string_of_buf(b: buf(L, S, uint8, n)) -> string`: a new string holding the n bytes of b; one allocation, one bounds check.
+- `buf_of_string(b: buf(L, S, uint8, n), s: string) -> atom`: copies s into b; a length that differs ends the actor with `(:explicit, :buf_bounds)`, as `copy_buf` does.
+
+Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made from a buffer of secret bytes is cleared on release like any other value (§12.4.4), so neither needs a constant-time form.
+
 ---
 
 ## Board support
 
 ### 13. Actor memory budget for ML-DSA-87 on the Nucleo
 
-**Status:** Partly tested on the board (2026-12-10, below).
+**Status:** Tested on the board (2026-12-10, below). The ask for a compile-time report stands.
 
 **Measured (2026-12-10, `silica-999960-STM32_L476RG_raw`, programs run from flash).** ML-DSA-87 key generation, signing and verification run on the Nucleo: `mldsa_kat` passes, in the test's own actor (449 s). ML-KEM-1024, AES-256-GCM, HMAC and HKDF also run in the extension's actors there: `key_actor_kat` passes (`:pqc_key_deriver`, `:pqc_cipher`). But `:pqc_kem` and `:pqc_signer`, started by the extension's supervisors, end with `(:explicit, :out_of_memory)` at their first request, while the exit diagnostic shows about 77 to 80 KB of the SRAM1 heap free and 11.5 KB of the SRAM2 chunk arena free. The same ML-KEM and ML-DSA work runs in a test's actor (`mlkem_kat`, `mldsa_kat`). Those actors take their requests as message strings and turn keys and signatures into buffers and back (`pqc_strings`), so they hold more than the test's actor does, but not more than the free heap. What limits them was not found: whether an actor's chunk chain can grow to the size an ML-KEM or ML-DSA request needs, and whether the free heap is in pieces too small for the chunks it asks for.
 
+**Solved in PQC (2026-12-10, same compiler, from flash).** The out-of-memory had two causes, both in how PQC used memory, neither a runtime defect:
+
+1. **Strings made from buffers.** `pqc_strings` turned a key, ciphertext or signature into a message string through a list of every byte, built by a tail-recursive function. The specification says such a loop "keeps each iteration's allocations until the function returns" (§15.1.2.2, "Tail loops"), so the memory grew with the square of the length. Debug prints on the board showed `:pqc_kem` dying inside `text_of_ek1568`, right after ML-KEM key generation had finished. Building the string in 32-byte pieces was not enough. Now each string is made as a balanced tree: a part longer than 16 bytes is made as two halves and joined with `join_bytes`. No list is longer than 16, and the recursion is at most 9 deep. The tests' runners made their messages the same way and got the same change. After this, `kem_actor_kat` passes on the Nucleo.
+2. **Stacks kept between requests.** `get_actor_memory_usage` in a debug copy of `:pqc_signer` showed a high-water mark of 47,200 bytes after key generation and 49,232 after signing. Under `:keep_last_message` the actor then kept 35,760 bytes, and its first verification found no block for its 19.5 KB working buffer. Under `:release_on_return` it keeps 2,560 bytes between requests. The test's runner also had to release its stack: with only the signer releasing, the second verification still failed, because what the runner kept between messages split the heap. A package's root supervisor now takes its release algorithm from the board pack (`actor_release` in `boards/<target>/package.conf`, `:release_on_return` on both boards; hosts keep `:keep_last_message`), and `docs/boards.md` tells a program on a board to give its own actors `:release_on_return`. After this, `signer_actor_kat` passes on the Nucleo, all 15 requests.
+
+What would make this simpler on Silica's side is item 25 (a buffer to string builtin), and the compile-time report asked for below.
+
 **Why:** The first estimate was that ML-DSA-87 signing needs a working set of about 40 to 60 KB, even when the matrix A is generated one row at a time. `lib/sig/pqc_mldsa87.silica` now holds a figure from its code, not from a run: an operation allocates one working buffer of 4,880 32-bit words (19.5 KB) and 1,536 bytes of scratch, about 21 KB, plus what SHA-3 needs, because the matrix A is never held and the private key's polynomials are unpacked each time they are used. That is more than the Nucleo has free, and the file says signing there needs a version that also streams w. The earlier 40 to 60 KB is an estimate made before the code existed; the 21 KB is the sum of the buffer sizes in the code. Peak stack and region use on the board have not been measured. The secret key alone is 4,896 bytes, and the signature 4,627 bytes.
 
-**Cause of the actors' out-of-memory, and the change made here (2026-12-10).** A note from the Silica side traced it to this extension, not to the runtime: `lib/actors/pqc_strings.silica` made a string from a buffer by building a list with one cell for each byte, and a cell is 24 bytes on the Nucleo, so the 3,168-byte ML-KEM key took about 76 KB and the 4,896-byte ML-DSA key about 117 KB. `text_of_X` now makes the string 64 bytes at a time and joins the pieces with `join_bytes`, binding each piece to a name so that Silica releases the list it was made from; by arithmetic the peak for the 3,168-byte key is about 10 KB. This needed no change to Silica. It passes the actor tests on macOS. It has not been run on the Nucleo, and the peak has not been measured: `kem_actor_kat` and `signer_actor_kat` must be run there to confirm.
+**Two fixes made the same day (2026-12-10).** A note from the Silica side also traced the out-of-memory to `pqc_strings`, and on another computer `text_of_X` was changed to make the string 64 bytes at a time, binding each piece to a name before it joined a list of pieces. That change was not run on the Nucleo. When the two were merged, the balanced tree above was kept, because it is the one that passed `kem_actor_kat` and `signer_actor_kat` on the board; the readers for a 32-byte key and a 12-byte nonce added with the 64-byte change were kept.
+
+**The margin is thin (2026-12-10, after the merge).** On the Nucleo, ML-DSA-87 verification inside `:pqc_signer` only just finds a block for its 19.5 KB working buffer. When the group's hand-over token was added, every actor of `PqcKeys` started with a key table of one entry (handle 0, the token) in place of an empty one. With that, `signer_actor_kat` ran out of memory at its second verification, three runs out of three, although the exit report showed 82 KB of the heap free: a few small blocks in the wrong place were enough. With the token replaced by an empty string the run still failed; with an empty table it passed. The signer and the session actor take no hand-overs, so they now start with an empty table (`tools/package.py` gives the token only to actors whose module uses `token_of`), and the test passes again. A program on the board that keeps other small values alive beside `:pqc_signer` may meet the same failure. What would help from Silica is the compile-time report asked for below, and a way to see the largest free block at run time.
 
 The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is not needed now, and this item can wait.
 

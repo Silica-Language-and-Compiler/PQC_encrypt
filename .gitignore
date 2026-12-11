@@ -22,6 +22,7 @@ tests/*/build.log
 tests/hash_kat/hash_kat
 tests/mac_kdf_kat/mac_kdf_kat
 tests/actor_kat/actor_kat
+tests/actor_board_kat/actor_board_kat
 tests/aes_gcm_kat/aes_gcm_kat
 tests/aes_block_kat/aes_block_kat
 tests/key_actor_kat/key_actor_kat

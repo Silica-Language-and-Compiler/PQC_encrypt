@@ -16,6 +16,9 @@ import gen_pqnoise  # noqa: E402  (beside this file: the sizes of the handshake 
 LICENSE = (Path(__file__).resolve().parent.parent / "lib" / "mac" / "pqc_hmac.silica").read_text().split("-}\n")[0] + "-}\n\n"
 HS_N, CS_N = gen_pqnoise.HS_N, gen_pqnoise.CS_N
 LIST = "List[int64, mem(normal)]"
+SLIST = "List[string, mem(normal)]"
+# The bytes turned into one string at a time by bytes_of, before the pieces are joined.
+PIECE = 16
 
 # name, lifetime, size (a literal, or the name the size is bound to)
 LOADERS = [
@@ -65,60 +68,37 @@ fn set_{name}({p}, i: int64, text: string, at: int64) -> int64 {{
 """
 
 
-PIECE = 64
-PIECES = "List[string, mem(normal)]"
-
-SHARED = f"""// The index of the first byte of the last piece of n bytes.
-fn last_piece(n: int64) -> int64 {{
-    case n <= 0 of {{
-        true -> 0;
-        false -> ((n - 1) / {PIECE}) * {PIECE}
-    }}
-}}
-
-// The index of the last byte of the piece that starts at `start`, in n bytes.
-fn piece_end(start: int64, n: int64) -> int64 {{
-    case start + {PIECE} > n of {{
-        true -> n - 1;
-        false -> start + {PIECE - 1}
-    }}
-}}
-"""
-
-
 def reader(name, lifetime, size):
     p, a, n = params(lifetime, size)
-    return f"""// The {n} bytes of b as a string, made {PIECE} bytes at a time.
+    return f"""// The {n} bytes of b as a string, made from pieces of at most {PIECE} bytes.
 fn text_of_{name}({p}) -> string {{
+    text_part_{name}({a}, 0, {n})
+}}
+
+// Bytes start up to (not including) stop, as a string. A part longer than {PIECE} bytes is made as two halves,
+// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
+fn text_part_{name}({p}, start: int64, stop: int64) -> string {{
+    case stop - start > {PIECE} of {{
+        true -> joined_{name}({a}, start, start + (stop - start) / 2, stop);
+        false -> piece_{name}({a}, start, stop)
+    }}
+}}
+
+fn joined_{name}({p}, start: int64, middle: int64, stop: int64) -> string {{
     sequence proc[mem(normal), transport]
-        none: {PIECES} <- empty[string, mem(normal)]();
-        text: string <- join_bytes(pieces_{name}({a}, last_piece({n}), none))
+        left: string <- text_part_{name}({a}, start, middle);
+        right: string <- text_part_{name}({a}, middle, stop);
+        halves: {SLIST} <- [left, right];
+        text: string <- join_bytes(halves)
     produces
         pure text
     end
 }}
 
-fn pieces_{name}({p}, start: int64, after: {PIECES}) -> {PIECES} {{
-    case start < 0 of {{
-        true -> after;
-        false -> pieces_{name}({a}, start - {PIECE}, with_piece_{name}({a}, start, after))
-    }}
-}}
-
-// The piece is bound to a name before it joins the list: that is what releases the byte list it was made from.
-fn with_piece_{name}({p}, start: int64, after: {PIECES}) -> {PIECES} {{
-    sequence proc[mem(normal)]
-        piece: string <- piece_{name}({a}, start);
-        longer: {PIECES} <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}}
-
-fn piece_{name}({p}, start: int64) -> string {{
+fn piece_{name}({p}, start: int64, stop: int64) -> string {{
     sequence proc[mem(normal), transport]
         none: {LIST} <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_{name}({a}, piece_end(start, {n}), start, none))
+        text: string <- bytes_of(gather_{name}({a}, stop - 1, start, none))
     produces
         pure text
     end
@@ -143,7 +123,7 @@ fn before_{name}({p}, i: int64, after: {LIST}) -> {LIST} {{
 
 
 # Two more for a handshake message of pqc_pqnoise, which holds a payload at an offset: the payload is put there
-# before the message is written, and taken from there after it is read. They use set_wire and gather_wire, which
+# before the message is written, and taken from there after it is read. They use set_wire and text_part_wire, which
 # the loader and the reader of `wire` above define.
 WIRE = "r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n)"
 WIRE_PARTS = f"""// Puts all the bytes of text into b from byte `at` on. b must have room for them.
@@ -158,47 +138,9 @@ fn place_wire_from({WIRE}, text: string, at: int64, i: int64) -> atom {{
     }}
 }}
 
-// The n bytes of b from byte `from` on as a string, made {PIECE} bytes at a time.
+// The n bytes of b from byte `from` on as a string, made the same way as text_of_wire.
 fn text_of_wire_part({WIRE}, from: int64, n: int64) -> string {{
-    sequence proc[mem(normal), transport]
-        none: {PIECES} <- empty[string, mem(normal)]();
-        text: string <- join_bytes(part_pieces_wire(r, wire_n, b, from, from + last_piece(n), from + n, none))
-    produces
-        pure text
-    end
-}}
-
-fn part_pieces_wire({WIRE}, from: int64, start: int64, stop: int64, after: {PIECES}) -> {PIECES} {{
-    case start < from of {{
-        true -> after;
-        false -> part_pieces_wire(r, wire_n, b, from, start - {PIECE}, stop, with_part_piece_wire(r, wire_n, b, start, stop, after))
-    }}
-}}
-
-fn with_part_piece_wire({WIRE}, start: int64, stop: int64, after: {PIECES}) -> {PIECES} {{
-    sequence proc[mem(normal)]
-        piece: string <- part_piece_wire(r, wire_n, b, start, stop);
-        longer: {PIECES} <- prepend[string, mem(normal)](piece, after)
-    produces
-        pure longer
-    end
-}}
-
-fn part_piece_wire({WIRE}, start: int64, stop: int64) -> string {{
-    sequence proc[mem(normal), transport]
-        none: {LIST} <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_wire(r, wire_n, b, part_end(start, stop), start, none))
-    produces
-        pure text
-    end
-}}
-
-// The index of the last byte of the piece that starts at `start`, in a part that ends before `stop`.
-fn part_end(start: int64, stop: int64) -> int64 {{
-    case start + {PIECE} > stop of {{
-        true -> stop - 1;
-        false -> start + {PIECE - 1}
-    }}
+    text_part_wire(r, wire_n, b, from, from + n)
 }}
 """
 
@@ -231,17 +173,17 @@ def main():
 // with a leaf function doing each step, so the compiler turns the self call into a jump and the recursion runs in
 // constant stack. A list is built from its last item to its first, because a list grows at its front.
 //
-// Memory. bytes_of takes a list with one cell for each byte, and a cell is 24 bytes on the Nucleo, so a list
-// for a whole 4896-byte key would take 117 KB, more than the board has. text_of_X therefore makes the string
-// {PIECE} bytes at a time and joins the pieces with join_bytes. Each piece is bound to a name before it is used,
-// because that is when Silica releases the function that made it, and its byte list with it: a call in return
-// position would keep the list. The most held at once is one piece's list, the pieces and the final string:
-// about three times the bytes, where it was 24 times.
+// Building a string. bytes_of makes a string from a list of byte values, but a list that grows by one element
+// per step of a recursion is a value returned at every step, and on a board each returned value is kept until
+// the recursion ends: the memory grows with the square of the length, and a key of 1,568 bytes ran a Nucleo
+// out of memory. So text_of_X makes its string as a balanced tree: a part longer than {PIECE} bytes is made
+// as two halves, each made the same way, and the halves are joined with join_bytes. No list is longer than
+// {PIECE}, and the recursion is only log2(n / {PIECE}) deep (9 for the 4,896 bytes of an ML-DSA-87 private key).
 
 export {exports};
 
 """
-    parts = [header] + [loader(*x) for x in LOADERS] + [SHARED] + [reader(*x) for x in READERS] + [WIRE_PARTS]
+    parts = [header] + [loader(*x) for x in LOADERS] + [reader(*x) for x in READERS] + [WIRE_PARTS]
     out = Path(__file__).resolve().parent.parent / "lib" / "actors" / "pqc_strings.silica"
     out.write_text("\n".join(p.rstrip("\n") + "\n" for p in parts))
     print("wrote", out)
