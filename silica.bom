@@ -14,7 +14,7 @@
 
 [package]
 name = "PQC_encrypt"               # the repository and release zip name: letters, digits, - _ .
-version = "0.1.0"                  # the lowest version the next release may take
+version = "0.1.1"                  # the lowest version the next release may take
 description = "The CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, LMS verification, AES-256, SHA-384/512, HMAC, HKDF) and PQNoise sessions, as a supervised tree of Silica actors."
 license = "Apache-2.0"
 repository = "Silica-Language-and-Compiler/PQC_encrypt"   # GitHub owner/name
