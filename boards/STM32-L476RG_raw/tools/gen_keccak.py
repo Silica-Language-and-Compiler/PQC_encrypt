@@ -74,6 +74,7 @@ def main():
         shared.round_fn(),
         permute_fn(),
         *[shared.fixed_absorb(n) for n in shared.FIXED_ABSORB],
+        *[shared.fixed_absorb_in_place(n) for n in shared.FIXED_ABSORB_IN_PLACE],
         shared.fixed_squeeze(32),
         shared.fixed_squeeze(64),
         shared.sha3_fns(256, 136),

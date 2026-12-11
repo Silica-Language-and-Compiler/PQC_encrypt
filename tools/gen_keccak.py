@@ -451,7 +451,35 @@ fn put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out
 
 
 def fixed_absorb(n):
-    """update_N and its helpers: the absorb functions again, for a message buffer of exactly N bytes.
+    """update_N: absorbs part of a message buffer of exactly N bytes.
+
+    ML-KEM hashes its keys and ciphertexts, which are buffers of a fixed size. Silica matches a buffer's size
+    by name, so a buffer declared with a literal size cannot be passed to update, whose message size is the
+    name msg_n. update_N copies the buffer with copy_buf into one whose size is msg_n (copy_buf checks once, at
+    run time, that the lengths are equal) and gives that to update. One function, where a copy of the seven
+    absorb functions for each size took about 9 KB on the Nucleo. The copy may hold a secret (a decapsulation
+    key), so it is zeroized before it is released, as well as cleared by the runtime on release.
+    """
+    return f"""// Absorbs len bytes of msg, a buffer of exactly {n} bytes, starting at off: msg is copied into a buffer whose
+// size is msg_n, which update takes, and the copy is zeroized afterwards.
+fn update_{n}(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, {n}), off: int64, len: int64) -> atom {{
+    sequence proc[mem(normal)]
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        msg_n: int64 <- {n};
+        copy: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
+        _: atom <- copy_buf(copy, msg);
+        done: atom <- update(rc, cx, rw, msg_n, copy, off, len);
+        _: atom <- zeroize(rw, copy)
+    produces
+        pure done
+    end
+}}
+"""
+
+
+def fixed_absorb_in_place(n):
+    """update_N and its helpers: the absorb functions again, for a message buffer of exactly N bytes, with no copy.
 
     ML-KEM hashes its keys and ciphertexts, which are buffers of a fixed size. Silica matches a buffer's size
     by name, so a buffer declared with a literal size cannot be passed to update, whose message size is the
@@ -472,7 +500,12 @@ def fixed_absorb(n):
     return text
 
 
-FIXED_ABSORB = [1568, 3168, 2592]  # ML-KEM-1024: encapsulation keys and ciphertexts, decapsulation keys; ML-DSA-87: public keys
+# ML-KEM-1024's encapsulation keys and ciphertexts (1568) and decapsulation keys (3168) are absorbed through a copy:
+# one function each. ML-DSA-87's public key (2592) is absorbed in place, by its own copy of the absorb functions,
+# because ML-DSA hashes it while its 19.5 KB working buffer is held: on the Nucleo the 2,592-byte copy left no
+# block large enough, and :pqc_signer ran out of memory at a verification.
+FIXED_ABSORB = [1568, 3168]
+FIXED_ABSORB_IN_PLACE = [2592]
 
 
 def main():
@@ -482,6 +515,7 @@ def main():
         round_fn(),
         permute_fn(),
         *[fixed_absorb(n) for n in FIXED_ABSORB],
+        *[fixed_absorb_in_place(n) for n in FIXED_ABSORB_IN_PLACE],
         fixed_squeeze(32),
         fixed_squeeze(64),
         sha3_fns(256, 136),

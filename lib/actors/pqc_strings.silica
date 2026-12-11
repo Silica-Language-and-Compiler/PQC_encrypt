@@ -42,9 +42,13 @@
 // Building a string. bytes_of makes a string from a list of byte values, but a list that grows by one element
 // per step of a recursion is a value returned at every step, and on a board each returned value is kept until
 // the recursion ends: the memory grows with the square of the length, and a key of 1,568 bytes ran a Nucleo
-// out of memory. So text_of_X makes its string as a balanced tree: a part longer than 16 bytes is made
+// out of memory. So text_of_msg makes its string as a balanced tree: a part longer than 16 bytes is made
 // as two halves, each made the same way, and the halves are joined with join_bytes. No list is longer than
 // 16, and the recursion is only log2(n / 16) deep (9 for the 4,896 bytes of an ML-DSA-87 private key).
+//
+// Code size. Every other reader (all but msg, wire and the ML-DSA-87 kinds) copies its buffer into a msg buffer of the same length with
+// copy_buf, reads that with text_of_msg and zeroizes the copy. That is one function per kind in place of six: a
+// small function takes 1 to 2 KB on the Nucleo, and the tree readers came to about 6 KB per kind.
 
 export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, load_hs/4, load_cs/4, load_wire/5, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2, text_of_hs/2, text_of_cs/2, text_of_wire/3, place_wire/5, text_of_wire_part/5;
 
@@ -408,53 +412,18 @@ fn set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire
     end
 }
 
-// The out_n bytes of b as a string, made from pieces of at most 16 bytes.
+// The out_n bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
-    text_part_out(r, out_n, b, 0, out_n)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_out(r, out_n, b, start, start + (stop - start) / 2, stop);
-        false -> piece_out(r, out_n, b, start, stop)
-    }
-}
-
-fn joined_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_out(r, out_n, b, start, middle);
-        right: string <- text_part_out(r, out_n, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out(r, out_n, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_out(r, out_n, b, i - 1, start, before_out(r, out_n, b, i, after))
-    }
-}
-
-fn before_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- out_n;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
@@ -508,503 +477,153 @@ fn before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg
     end
 }
 
-// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string {
-    text_part_out32(r, b, 0, 32)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_out32(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_out32(r, b, start, stop)
-    }
-}
-
-fn joined_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_out32(r, b, start, middle);
-        right: string <- text_part_out32(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out32(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_out32(r, b, i - 1, start, before_out32(r, b, i, after))
-    }
-}
-
-fn before_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 32;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 48 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 48 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string {
-    text_part_out48(r, b, 0, 48)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_out48(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_out48(r, b, start, stop)
-    }
-}
-
-fn joined_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_out48(r, b, start, middle);
-        right: string <- text_part_out48(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out48(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_out48(r, b, i - 1, start, before_out48(r, b, i, after))
-    }
-}
-
-fn before_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 48;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 64 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 64 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string {
-    text_part_out64(r, b, 0, 64)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_out64(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_out64(r, b, start, stop)
-    }
-}
-
-fn joined_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_out64(r, b, start, middle);
-        right: string <- text_part_out64(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_out64(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_out64(r, b, i - 1, start, before_out64(r, b, i, after))
-    }
-}
-
-fn before_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 64;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 16 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 16 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string {
-    text_part_tag16(r, b, 0, 16)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_tag16(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_tag16(r, b, start, stop)
-    }
-}
-
-fn joined_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_tag16(r, b, start, middle);
-        right: string <- text_part_tag16(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_tag16(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_tag16(r, b, i - 1, start, before_tag16(r, b, i, after))
-    }
-}
-
-fn before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 16;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string {
-    text_part_key32(r, b, 0, 32)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_key32(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_key32(r, b, start, stop)
-    }
-}
-
-fn joined_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_key32(r, b, start, middle);
-        right: string <- text_part_key32(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_key32(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_key32(r, b, i - 1, start, before_key32(r, b, i, after))
-    }
-}
-
-fn before_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 32;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 12 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 12 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> string {
-    text_part_nonce12(r, b, 0, 12)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_nonce12(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_nonce12(r, b, start, stop)
-    }
-}
-
-fn joined_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_nonce12(r, b, start, middle);
-        right: string <- text_part_nonce12(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_nonce12(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_nonce12(r, b, i - 1, start, before_nonce12(r, b, i, after))
-    }
-}
-
-fn before_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 12;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 1568 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 1568 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
-    text_part_ek1568(r, b, 0, 1568)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_ek1568(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_ek1568(r, b, start, stop)
-    }
-}
-
-fn joined_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_ek1568(r, b, start, middle);
-        right: string <- text_part_ek1568(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_ek1568(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_ek1568(r, b, i - 1, start, before_ek1568(r, b, i, after))
-    }
-}
-
-fn before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 1568;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 1568 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 1568 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
-    text_part_ct1568(r, b, 0, 1568)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_ct1568(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_ct1568(r, b, start, stop)
-    }
-}
-
-fn joined_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_ct1568(r, b, start, middle);
-        right: string <- text_part_ct1568(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_ct1568(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_ct1568(r, b, i - 1, start, before_ct1568(r, b, i, after))
-    }
-}
-
-fn before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 1568;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 3168 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 3168 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
-    text_part_dk3168(r, b, 0, 3168)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_dk3168(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_dk3168(r, b, start, stop)
-    }
-}
-
-fn joined_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_dk3168(r, b, start, middle);
-        right: string <- text_part_dk3168(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_dk3168(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_dk3168(r, b, i - 1, start, before_dk3168(r, b, i, after))
-    }
-}
-
-fn before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 3168;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
-    text_part_ss32(r, b, 0, 32)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_ss32(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_ss32(r, b, start, stop)
-    }
-}
-
-fn joined_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_ss32(r, b, start, middle);
-        right: string <- text_part_ss32(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_ss32(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_ss32(r, b, i - 1, start, before_ss32(r, b, i, after))
-    }
-}
-
-fn before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 32;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
@@ -1158,103 +777,33 @@ fn before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int
     end
 }
 
-// The 8112 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 8112 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112)) -> string {
-    text_part_hs(r, b, 0, 8112)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_hs(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_hs(r, b, start, stop)
-    }
-}
-
-fn joined_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_hs(r, b, start, middle);
-        right: string <- text_part_hs(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_hs(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_hs(r, b, i - 1, start, before_hs(r, b, i, after))
-    }
-}
-
-fn before_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 8112;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 152 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 152 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
-    text_part_cs(r, b, 0, 152)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> joined_cs(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_cs(r, b, start, stop)
-    }
-}
-
-fn joined_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- text_part_cs(r, b, start, middle);
-        right: string <- text_part_cs(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_cs(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn gather_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> gather_cs(r, b, i - 1, start, before_cs(r, b, i, after))
-    }
-}
-
-fn before_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 152;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 

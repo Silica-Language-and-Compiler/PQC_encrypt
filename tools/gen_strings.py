@@ -68,7 +68,44 @@ fn set_{name}({p}, i: int64, text: string, at: int64) -> int64 {{
 """
 
 
+# The kinds whose reader builds the string itself. msg is the one every other kind copies into; wire stays because
+# text_of_wire_part reads part of a wire buffer. The ML-DSA-87 kinds (pk2592, sk4896, sig4627) build theirs in place
+# too, with no copy of up to 4,896 bytes: :pqc_signer has almost no heap to spare on the Nucleo
+# (docs/needed-silica-changes.md, item 13).
+TREE_READERS = {"msg", "wire", "pk2592", "sk4896", "sig4627"}
+
+
 def reader(name, lifetime, size):
+    if name not in TREE_READERS:
+        return copying_reader(name, lifetime, size)
+    return tree_reader(name, lifetime, size)
+
+
+def copying_reader(name, lifetime, size):
+    """A reader that copies b into a msg buffer of the same length with copy_buf and reads that with text_of_msg.
+
+    One function in place of the six of a tree reader. copy_buf takes a buffer whose length has another name, and
+    checks once at run time that the two lengths are equal. The copy may hold secret bytes (a private key, a shared
+    secret), so it is zeroized before it is released, as well as cleared by the runtime on release."""
+    p, a, n = params(lifetime, size)
+    return f"""// The {n} bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
+fn text_of_{name}({p}) -> string {{
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- {n};
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
+    produces
+        pure text
+    end
+}}
+"""
+
+
+def tree_reader(name, lifetime, size):
     p, a, n = params(lifetime, size)
     return f"""// The {n} bytes of b as a string, made from pieces of at most {PIECE} bytes.
 fn text_of_{name}({p}) -> string {{
@@ -176,9 +213,13 @@ def main():
 // Building a string. bytes_of makes a string from a list of byte values, but a list that grows by one element
 // per step of a recursion is a value returned at every step, and on a board each returned value is kept until
 // the recursion ends: the memory grows with the square of the length, and a key of 1,568 bytes ran a Nucleo
-// out of memory. So text_of_X makes its string as a balanced tree: a part longer than {PIECE} bytes is made
+// out of memory. So text_of_msg makes its string as a balanced tree: a part longer than {PIECE} bytes is made
 // as two halves, each made the same way, and the halves are joined with join_bytes. No list is longer than
 // {PIECE}, and the recursion is only log2(n / {PIECE}) deep (9 for the 4,896 bytes of an ML-DSA-87 private key).
+//
+// Code size. Every other reader (all but msg, wire and the ML-DSA-87 kinds) copies its buffer into a msg buffer of the same length with
+// copy_buf, reads that with text_of_msg and zeroizes the copy. That is one function per kind in place of six: a
+// small function takes 1 to 2 KB on the Nucleo, and the tree readers came to about 6 KB per kind.
 
 export {exports};
 

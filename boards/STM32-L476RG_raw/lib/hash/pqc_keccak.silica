@@ -409,109 +409,35 @@ fn round_constant(i: int64) -> uint64 {
     }
 }
 
-// Absorbs len bytes of msg, a buffer of exactly 1568 bytes, starting at off.
+// Absorbs len bytes of msg, a buffer of exactly 1568 bytes, starting at off: msg is copied into a buffer whose
+// size is msg_n, which update takes, and the copy is zeroized afterwards.
 fn update_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), off: int64, len: int64) -> atom {
-    absorb_1568(rc, cx, rm, msg, off, off + len)
-}
-
-fn absorb_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, stop: int64) -> atom {
-    case i >= stop of {
-        true -> :pqc_done;
-        false -> absorb_1568(rc, cx, rm, msg, i + take_1568(rc, cx, rm, msg, i, whole_block_bytes(rc, cx, stop - i)), stop)
-    }
-}
-
-// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
-fn take_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, whole: int64) -> int64 {
-    case whole of {
-        0 -> put_byte(rc, cx, read_byte_1568(rm, msg, i));
-        n: int64 -> whole_block_1568(rc, cx, rm, msg, i, n)
-    }
-}
-
-// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
-fn whole_block_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, rate: int64) -> int64 {
-    sequence
-        _: atom <- xor_lanes_1568(rc, cx, rm, msg, i, 0, rate / 8);
-        _: atom <- permute(rc, cx)
-    produces
-        pure rate
-    end
-}
-
-fn xor_lanes_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, k: int64, lanes: int64) -> atom {
-    case k >= lanes of {
-        true -> :pqc_done;
-        false -> xor_lanes_1568(rc, cx, rm, msg, i, k + xor_lane_1568(rc, cx, rm, msg, i, k), lanes)
-    }
-}
-
-fn xor_lane_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, k: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        msg_n: int64 <- 1568;
+        copy: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
+        _: atom <- copy_buf(copy, msg);
+        done: atom <- update(rc, cx, rw, msg_n, copy, off, len);
+        _: atom <- zeroize(rw, copy)
     produces
-        pure 1
+        pure done
     end
 }
 
-fn read_byte_1568(rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64) -> uint64 {
-    sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
-    produces
-        pure to_uint64(b)
-    end
-}
-
-// Absorbs len bytes of msg, a buffer of exactly 3168 bytes, starting at off.
+// Absorbs len bytes of msg, a buffer of exactly 3168 bytes, starting at off: msg is copied into a buffer whose
+// size is msg_n, which update takes, and the copy is zeroized afterwards.
 fn update_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), off: int64, len: int64) -> atom {
-    absorb_3168(rc, cx, rm, msg, off, off + len)
-}
-
-fn absorb_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, stop: int64) -> atom {
-    case i >= stop of {
-        true -> :pqc_done;
-        false -> absorb_3168(rc, cx, rm, msg, i + take_3168(rc, cx, rm, msg, i, whole_block_bytes(rc, cx, stop - i)), stop)
-    }
-}
-
-// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
-fn take_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, whole: int64) -> int64 {
-    case whole of {
-        0 -> put_byte(rc, cx, read_byte_3168(rm, msg, i));
-        n: int64 -> whole_block_3168(rc, cx, rm, msg, i, n)
-    }
-}
-
-// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
-fn whole_block_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, rate: int64) -> int64 {
-    sequence
-        _: atom <- xor_lanes_3168(rc, cx, rm, msg, i, 0, rate / 8);
-        _: atom <- permute(rc, cx)
-    produces
-        pure rate
-    end
-}
-
-fn xor_lanes_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, k: int64, lanes: int64) -> atom {
-    case k >= lanes of {
-        true -> :pqc_done;
-        false -> xor_lanes_3168(rc, cx, rm, msg, i, k + xor_lane_3168(rc, cx, rm, msg, i, k), lanes)
-    }
-}
-
-fn xor_lane_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, k: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        msg_n: int64 <- 3168;
+        copy: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
+        _: atom <- copy_buf(copy, msg);
+        done: atom <- update(rc, cx, rw, msg_n, copy, off, len);
+        _: atom <- zeroize(rw, copy)
     produces
-        pure 1
-    end
-}
-
-fn read_byte_3168(rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64) -> uint64 {
-    sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
-    produces
-        pure to_uint64(b)
+        pure done
     end
 }
 
