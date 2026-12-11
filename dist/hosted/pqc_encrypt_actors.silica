@@ -968,9 +968,13 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 // Building a string. bytes_of makes a string from a list of byte values, but a list that grows by one element
 // per step of a recursion is a value returned at every step, and on a board each returned value is kept until
 // the recursion ends: the memory grows with the square of the length, and a key of 1,568 bytes ran a Nucleo
-// out of memory. So text_of_X makes its string as a balanced tree: a part longer than 16 bytes is made
+// out of memory. So text_of_msg makes its string as a balanced tree: a part longer than 16 bytes is made
 // as two halves, each made the same way, and the halves are joined with join_bytes. No list is longer than
 // 16, and the recursion is only log2(n / 16) deep (9 for the 4,896 bytes of an ML-DSA-87 private key).
+//
+// Code size. Every other reader (all but msg, wire and the ML-DSA-87 kinds) copies its buffer into a msg buffer of the same length with
+// copy_buf, reads that with text_of_msg and zeroizes the copy. That is one function per kind in place of six: a
+// small function takes 1 to 2 KB on the Nucleo, and the tree readers came to about 6 KB per kind.
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
 fn pqc_strings_load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
@@ -1332,53 +1336,18 @@ fn pqc_strings_set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal,
     end
 }
 
-// The out_n bytes of b as a string, made from pieces of at most 16 bytes.
+// The out_n bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
-    pqc_strings_text_part_out(r, out_n, b, 0, out_n)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_out(r, out_n, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_out(r, out_n, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_out(r, out_n, b, start, middle);
-        right: string <- pqc_strings_text_part_out(r, out_n, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out(r, out_n, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_out(r, out_n, b, i - 1, start, pqc_strings_before_out(r, out_n, b, i, after))
-    }
-}
-
-fn pqc_strings_before_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- out_n;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
@@ -1432,503 +1401,153 @@ fn pqc_strings_before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal
     end
 }
 
-// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string {
-    pqc_strings_text_part_out32(r, b, 0, 32)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_out32(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_out32(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_out32(r, b, start, middle);
-        right: string <- pqc_strings_text_part_out32(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out32(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_out32(r, b, i - 1, start, pqc_strings_before_out32(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 32;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 48 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 48 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string {
-    pqc_strings_text_part_out48(r, b, 0, 48)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_out48(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_out48(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_out48(r, b, start, middle);
-        right: string <- pqc_strings_text_part_out48(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out48(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_out48(r, b, i - 1, start, pqc_strings_before_out48(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 48;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 64 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 64 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string {
-    pqc_strings_text_part_out64(r, b, 0, 64)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_out64(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_out64(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_out64(r, b, start, middle);
-        right: string <- pqc_strings_text_part_out64(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_out64(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_out64(r, b, i - 1, start, pqc_strings_before_out64(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 64;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 16 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 16 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string {
-    pqc_strings_text_part_tag16(r, b, 0, 16)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_tag16(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_tag16(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_tag16(r, b, start, middle);
-        right: string <- pqc_strings_text_part_tag16(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_tag16(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_tag16(r, b, i - 1, start, pqc_strings_before_tag16(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 16;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string {
-    pqc_strings_text_part_key32(r, b, 0, 32)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_key32(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_key32(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_key32(r, b, start, middle);
-        right: string <- pqc_strings_text_part_key32(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_key32(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_key32(r, b, i - 1, start, pqc_strings_before_key32(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 32;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 12 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 12 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> string {
-    pqc_strings_text_part_nonce12(r, b, 0, 12)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_nonce12(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_nonce12(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_nonce12(r, b, start, middle);
-        right: string <- pqc_strings_text_part_nonce12(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_nonce12(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_nonce12(r, b, i - 1, start, pqc_strings_before_nonce12(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 12;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 1568 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 1568 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
-    pqc_strings_text_part_ek1568(r, b, 0, 1568)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_ek1568(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_ek1568(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_ek1568(r, b, start, middle);
-        right: string <- pqc_strings_text_part_ek1568(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ek1568(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_ek1568(r, b, i - 1, start, pqc_strings_before_ek1568(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 1568;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 1568 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 1568 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
-    pqc_strings_text_part_ct1568(r, b, 0, 1568)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_ct1568(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_ct1568(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_ct1568(r, b, start, middle);
-        right: string <- pqc_strings_text_part_ct1568(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ct1568(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_ct1568(r, b, i - 1, start, pqc_strings_before_ct1568(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 1568;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 3168 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 3168 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
-    pqc_strings_text_part_dk3168(r, b, 0, 3168)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_dk3168(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_dk3168(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_dk3168(r, b, start, middle);
-        right: string <- pqc_strings_text_part_dk3168(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_dk3168(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_dk3168(r, b, i - 1, start, pqc_strings_before_dk3168(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 3168;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 32 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
-    pqc_strings_text_part_ss32(r, b, 0, 32)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_ss32(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_ss32(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_ss32(r, b, start, middle);
-        right: string <- pqc_strings_text_part_ss32(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_ss32(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_ss32(r, b, i - 1, start, pqc_strings_before_ss32(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 32;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
@@ -2082,103 +1701,33 @@ fn pqc_strings_before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4
     end
 }
 
-// The 8112 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 8112 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112)) -> string {
-    pqc_strings_text_part_hs(r, b, 0, 8112)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_hs(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_hs(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_hs(r, b, start, middle);
-        right: string <- pqc_strings_text_part_hs(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_hs(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_hs(r, b, i - 1, start, pqc_strings_before_hs(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 8112;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
-// The 152 bytes of b as a string, made from pieces of at most 16 bytes.
+// The 152 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn pqc_strings_text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
-    pqc_strings_text_part_cs(r, b, 0, 152)
-}
-
-// Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
-// each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn pqc_strings_text_part_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, stop: int64) -> string {
-    case stop - start > 16 of {
-        true -> pqc_strings_joined_cs(r, b, start, start + (stop - start) / 2, stop);
-        false -> pqc_strings_piece_cs(r, b, start, stop)
-    }
-}
-
-fn pqc_strings_joined_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, middle: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        left: string <- pqc_strings_text_part_cs(r, b, start, middle);
-        right: string <- pqc_strings_text_part_cs(r, b, middle, stop);
-        halves: List[string, mem(normal)] <- [left, right];
-        text: string <- join_bytes(halves)
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_piece_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), start: int64, stop: int64) -> string {
-    sequence proc[mem(normal), transport]
-        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(pqc_strings_gather_cs(r, b, stop - 1, start, none))
-    produces
-        pure text
-    end
-}
-
-fn pqc_strings_gather_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
-    case i < start of {
-        true -> after;
-        false -> pqc_strings_gather_cs(r, b, i - 1, start, pqc_strings_before_cs(r, b, i, after))
-    }
-}
-
-fn pqc_strings_before_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        v: uint8 <- read_buf(b, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- 152;
+        copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- copy_buf(copy, b);
+        text: string <- pqc_strings_text_of_msg(rm, msg_n, copy);
+        _: atom <- zeroize(rm, copy)
     produces
-        pure longer
+        pure text
     end
 }
 
@@ -3590,109 +3139,35 @@ fn pqc_keccak_permute(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -
     end
 }
 
-// Absorbs len bytes of msg, a buffer of exactly 1568 bytes, starting at off.
+// Absorbs len bytes of msg, a buffer of exactly 1568 bytes, starting at off: msg is copied into a buffer whose
+// size is msg_n, which update takes, and the copy is zeroized afterwards.
 fn pqc_keccak_update_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), off: int64, len: int64) -> atom {
-    pqc_keccak_absorb_1568(rc, cx, rm, msg, off, off + len)
-}
-
-fn pqc_keccak_absorb_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, stop: int64) -> atom {
-    case i >= stop of {
-        true -> :pqc_done;
-        false -> pqc_keccak_absorb_1568(rc, cx, rm, msg, i + pqc_keccak_take_1568(rc, cx, rm, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
-    }
-}
-
-// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
-fn pqc_keccak_take_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, whole: int64) -> int64 {
-    case whole of {
-        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte_1568(rm, msg, i));
-        n: int64 -> pqc_keccak_whole_block_1568(rc, cx, rm, msg, i, n)
-    }
-}
-
-// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
-fn pqc_keccak_whole_block_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, rate: int64) -> int64 {
-    sequence
-        _: atom <- pqc_keccak_xor_lanes_1568(rc, cx, rm, msg, i, 0, rate / 8);
-        _: atom <- pqc_keccak_permute(rc, cx)
-    produces
-        pure rate
-    end
-}
-
-fn pqc_keccak_xor_lanes_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, k: int64, lanes: int64) -> atom {
-    case k >= lanes of {
-        true -> :pqc_done;
-        false -> pqc_keccak_xor_lanes_1568(rc, cx, rm, msg, i, k + pqc_keccak_xor_lane_1568(rc, cx, rm, msg, i, k), lanes)
-    }
-}
-
-fn pqc_keccak_xor_lane_1568(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64, k: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        msg_n: int64 <- 1568;
+        copy: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
+        _: atom <- copy_buf(copy, msg);
+        done: atom <- pqc_keccak_update(rc, cx, rw, msg_n, copy, off, len);
+        _: atom <- zeroize(rw, copy)
     produces
-        pure 1
+        pure done
     end
 }
 
-fn pqc_keccak_read_byte_1568(rm: region(LM, normal), msg: buf(LM, normal, uint8, 1568), i: int64) -> uint64 {
-    sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
-    produces
-        pure to_uint64(b)
-    end
-}
-
-// Absorbs len bytes of msg, a buffer of exactly 3168 bytes, starting at off.
+// Absorbs len bytes of msg, a buffer of exactly 3168 bytes, starting at off: msg is copied into a buffer whose
+// size is msg_n, which update takes, and the copy is zeroized afterwards.
 fn pqc_keccak_update_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), off: int64, len: int64) -> atom {
-    pqc_keccak_absorb_3168(rc, cx, rm, msg, off, off + len)
-}
-
-fn pqc_keccak_absorb_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, stop: int64) -> atom {
-    case i >= stop of {
-        true -> :pqc_done;
-        false -> pqc_keccak_absorb_3168(rc, cx, rm, msg, i + pqc_keccak_take_3168(rc, cx, rm, msg, i, pqc_keccak_whole_block_bytes(rc, cx, stop - i)), stop)
-    }
-}
-
-// Absorbs the next bytes of the message and returns how many: a whole rate block (`whole` bytes), or one byte.
-fn pqc_keccak_take_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, whole: int64) -> int64 {
-    case whole of {
-        0 -> pqc_keccak_put_byte(rc, cx, pqc_keccak_read_byte_3168(rm, msg, i));
-        n: int64 -> pqc_keccak_whole_block_3168(rc, cx, rm, msg, i, n)
-    }
-}
-
-// XORs a whole rate block into the state as little-endian lanes, then permutes. Returns the rate.
-fn pqc_keccak_whole_block_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, rate: int64) -> int64 {
-    sequence
-        _: atom <- pqc_keccak_xor_lanes_3168(rc, cx, rm, msg, i, 0, rate / 8);
-        _: atom <- pqc_keccak_permute(rc, cx)
-    produces
-        pure rate
-    end
-}
-
-fn pqc_keccak_xor_lanes_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, k: int64, lanes: int64) -> atom {
-    case k >= lanes of {
-        true -> :pqc_done;
-        false -> pqc_keccak_xor_lanes_3168(rc, cx, rm, msg, i, k + pqc_keccak_xor_lane_3168(rc, cx, rm, msg, i, k), lanes)
-    }
-}
-
-fn pqc_keccak_xor_lane_3168(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64, k: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(cx, k, read_buf(cx, k) bxor read_buf_le64(msg, i + 8 * k))
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        msg_n: int64 <- 3168;
+        copy: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
+        _: atom <- copy_buf(copy, msg);
+        done: atom <- pqc_keccak_update(rc, cx, rw, msg_n, copy, off, len);
+        _: atom <- zeroize(rw, copy)
     produces
-        pure 1
-    end
-}
-
-fn pqc_keccak_read_byte_3168(rm: region(LM, normal), msg: buf(LM, normal, uint8, 3168), i: int64) -> uint64 {
-    sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
-    produces
-        pure to_uint64(b)
+        pure done
     end
 }
 

@@ -30,12 +30,13 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 12 | Bounds-check hoisting | Should have | Planned (not started) |
 | 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Tested 2026-12-10: `:pqc_kem` and `:pqc_signer` run on the Nucleo after changes in PQC; the compile-time report is still asked for |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
-| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Not investigated |
+| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Measured 2026-12-09 and 2026-12-10 (general to Cortex-M4 code); not fixed |
 | 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
 | 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
 | 24 | A storage carrier on the boards (`:flash_region`) | Board | Not started (asked 2026-12-10) |
 | 25 | Buffer to string and string to buffer | Should have | Planned (not started) |
+| 26 | A buffer parameter that takes a buffer of any length | Should have | Not started (asked 2026-12-10) |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -73,6 +74,7 @@ As of 2026-12-09.
 | 23 | — | — | — | — | — | — | — | — | — | — |
 | 24 | — | — | — | — | — | — | — | — | — | — |
 | 25 | — | — | — | — | — | — | — | — | — | — |
+| 26 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -225,6 +227,8 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 **Asked for:** `buf_view(b, offset, len)`, a bounds-checked window over an existing buffer in the same region, with no copy.
 
+**Measured (2026-12-10, Nucleo images).** Without views, a copy between two buffers of different declared lengths needs a function pair for each pair of lengths, and on the Cortex-M4 each pair is about 2.4 KB (item 20). `pqc_mlkem1024` has 11 such pairs (`b_to_1568`, `from_1568_to_3168`, ...), about 26 KB, and `pqc_pqnoise` about 30 (`hs_to_b32`, `b1568_to_wire`, ...), about 70 KB. They copy a range at an offset, so `copy_buf` cannot replace them; with `buf_view` each would be one call. Where a whole buffer was copied, PQC now uses `copy_buf` into a buffer whose length is a name (item 26): that removed 52 KB from `pqc_strings` and 14 KB from `pqc_keccak`.
+
 ### 11. Bulk copy and fill
 
 **Status:** Done — merged in Silica main (PR #116, merge 57135acaf6). Spec §22.3.7. Verified on macOS, Linux x86-64 and Linux AArch64, and run on both ESP32-S3 boards and the Nucleo (2026-12-09).
@@ -258,6 +262,14 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made from a buffer of secret bytes is cleared on release like any other value (§12.4.4), so neither needs a constant-time form.
 
+
+### 26. A buffer parameter that takes a buffer of any length
+
+**Status:** Not started (asked 2026-12-10).
+
+**Why:** A function whose buffer parameter has a named length, `msg: buf(LM, normal, uint8, msg_n)`, cannot be given a buffer whose length is a literal, `buf(LE, normal, uint8, 1568)`, because lengths are matched by name. So a module that handles keys, ciphertexts and signatures of several fixed lengths carries a copy of each function for each length: readers and loaders in `pqc_strings`, absorbs in `pqc_keccak`, copies in `pqc_mlkem1024` and `pqc_pqnoise`. On the Cortex-M4 every copy costs 1.5 to 2.5 KB (item 20). `copy_buf` already accepts such a pair and checks once, at run time, that the lengths are equal (§22.3.7). PQC now uses that to copy a fixed-length buffer into one whose length is a name and pass the copy on, which saved 66 KB in a Nucleo image (item 10), at the price of a copy and its zeroization on every call.
+
+**Asked for:** Let a call bind a parameter's named length to the argument's length, literal or named, as `copy_buf` does for its two buffers: `update(rc, cx, re, 1568, ek, 0, 1568)` with `ek: buf(LE, normal, uint8, 1568)` given for `msg: buf(LM, normal, uint8, msg_n)`. The length is checked at compile time where both are literals and once at run time otherwise. Then one function serves every length, and neither the copies nor the per-length functions are needed.
 ---
 
 ## Board support
@@ -280,6 +292,8 @@ What would make this simpler on Silica's side is item 25 (a buffer to string bui
 **Two fixes made the same day (2026-12-10).** A note from the Silica side also traced the out-of-memory to `pqc_strings`, and on another computer `text_of_X` was changed to make the string 64 bytes at a time, binding each piece to a name before it joined a list of pieces. That change was not run on the Nucleo. When the two were merged, the balanced tree above was kept, because it is the one that passed `kem_actor_kat` and `signer_actor_kat` on the board; the readers for a 32-byte key and a 12-byte nonce added with the 64-byte change were kept.
 
 **The margin is thin (2026-12-10, after the merge).** On the Nucleo, ML-DSA-87 verification inside `:pqc_signer` only just finds a block for its 19.5 KB working buffer. When the group's hand-over token was added, every actor of `PqcKeys` started with a key table of one entry (handle 0, the token) in place of an empty one. With that, `signer_actor_kat` ran out of memory at its second verification, three runs out of three, although the exit report showed 82 KB of the heap free: a few small blocks in the wrong place were enough. With the token replaced by an empty string the run still failed; with an empty table it passed. The signer and the session actor take no hand-overs, so they now start with an empty table (`tools/package.py` gives the token only to actors whose module uses `token_of`), and the test passes again. A program on the board that keeps other small values alive beside `:pqc_signer` may meet the same failure. What would help from Silica is the compile-time report asked for below, and a way to see the largest free block at run time.
+
+The same margin decided where PQC may save code by copying (item 26). Keccak's `update_2592` once copied ML-DSA's 2,592-byte public key into a buffer of named length before absorbing it; with that copy `:pqc_signer` ran out of memory at a verification, because ML-DSA hashes the key while its 19.5 KB working buffer is held. ML-DSA's buffers are therefore absorbed and turned into strings in place, with no copy, and only ML-KEM's go through a copy. `signer_actor_kat` then passes again.
 
 The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is not needed now, and this item can wait.
 
@@ -341,6 +355,8 @@ The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is
 The Nucleo trials show the same size. Silica's own trials link to run from 96 KiB of RAM and need 16 KiB left for the heap. Three existing trials did not link until each was split in two (.text 101,872 B, 78,352 B and 76,896 B, runtime included), and three new trials of 430 to 510 lines of simple integer comparisons came to 85,600 to 93,168 B each and had to be split in three (34 to 53 KB per part). So the size is general to generated Cortex-M4 code, not specific to AES.
 
 So splitting work into more, smaller functions makes a module larger. For ML-KEM, a bit-stream ByteEncode in place of written-out groups made the module larger. Writing K-PKE's repeated steps once each, as tail recursion, cut it from 389 KB to 288 KB.
+
+**Measured again (2026-12-10, `silica-999960-STM32_L476RG_raw`, from the link map of `kem_actor_kat`).** The extension's modules in that image came to 1,036,589 bytes of the 1,048,576-byte flash: `pqc_mlkem1024` 285 KB (144 functions), `pqc_strings` 107 KB (104), `pqc_aes256_gcm` 103 KB (61), `pqc_keccak` 84 KB (52), `pqc_key_deriver` 80 KB, `pqc_sha512` 68 KB, `pqc_cipher` 61 KB, `pqc_hkdf` 55 KB, `pqc_hmac` 52 KB. A function averages 1.6 to 2.3 KB, and a ten-line one such as `fill_tag16` is 1.5 KB, most of it 64-bit spills: 156 `ldr.w`, 101 `str.w` and 11 calls to `silica_rt_aux_grow`. The linker already drops unused functions (each is in its own section, and the link uses `--gc-sections`): the image is 125 KB smaller than its objects. After the changes of items 10 and 26 the same image is 970,507 bytes. `session_actor_kat` (`:pqc_session`, with `pqc_pqnoise` at 274 KB) is still 217,520 bytes too large, and a partner program on a Nucleo would need the session actor and its links together.
 
 **Asked for:** Real register allocation for the 32-bit target, 32-bit index arithmetic on it, and hoisted bounds checks (item 12). Without them every module is several times larger than it needs to be, and a Nucleo program cannot run from RAM.
 
