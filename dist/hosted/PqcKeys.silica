@@ -35,12 +35,16 @@
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // These actors keep keys in their state, a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
-// Each starts with 1 as its next handle and with a table that holds one entry, under handle 0: the group's
-// hand-over token, 32 random bytes that this supervisor draws each time it starts. Two actors of the group pass a
-// secret to one another in a message that carries the token, and an actor takes no secret from a message without
-// it, so a program cannot hand an actor a secret by imitating that message. Handle 0 is not a key: no request
-// reaches it. An actor that is started again alone gets the same token, as the others still have it; when this
-// supervisor is started again, all of them get a new one.
+// Each starts with 1 as its next handle. An actor that passes secrets to another of the group (its module uses
+// token_of: :pqc_kem, :pqc_key_deriver, :pqc_cipher) starts with a table that holds one entry, under handle 0:
+// the group's hand-over token, 32 random bytes that this supervisor draws each time it starts. Two actors of the
+// group pass a secret to one another in a message that carries the token, and an actor takes no secret from a
+// message without it, so a program cannot hand an actor a secret by imitating that message. Handle 0 is not a
+// key: no request reaches it. An actor that is started again alone gets the same token, as the others still
+// have it; when this supervisor is started again, all of them get a new one. The other actors (:pqc_signer,
+// :pqc_session) take no hand-overs and start with an empty table. That matters on a board as well as for keeping
+// the token where it is needed: on the Nucleo, :pqc_signer started with the token's entry ran out of memory at
+// its second verification, and passes with an empty table (docs/needed-silica-changes.md, item 13).
 //
 // This supervisor lists its actors in init, so when it is restarted it comes back with all of them.
 // Restart rule: one_for_one. A child that fails is started again, alone; a request it was working on is lost,
@@ -76,7 +80,8 @@ fn init(initial_state: int64) -> (
     ]
 ) {
     sequence proc[mem(normal)]
-        no_keys: List[{ id: int64, key: string }, mem(normal)] <- [{ id: 0, key: handover_token() }];
+        token_keys: List[{ id: int64, key: string }, mem(normal)] <- [{ id: 0, key: handover_token() }];
+        no_keys: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
         flags: {
         strategy: :one_for_one | :one_for_all | :rest_for_one,
         allowed_restart_count: int64,
@@ -98,7 +103,7 @@ fn init(initial_state: int64) -> (
             {
                 id: :pqc_cipher,
                 agent_type: :worker,
-                initial_state: { next: 1, keys: no_keys },
+                initial_state: { next: 1, keys: token_keys },
                 behavior: pqc_encrypt_actors@pqc_cipher_serve,
                 restart: :permanent,
                 shutdown: 0,
@@ -108,7 +113,7 @@ fn init(initial_state: int64) -> (
             {
                 id: :pqc_kem,
                 agent_type: :worker,
-                initial_state: { next: 1, keys: no_keys },
+                initial_state: { next: 1, keys: token_keys },
                 behavior: pqc_encrypt_actors@pqc_kem_serve,
                 restart: :permanent,
                 shutdown: 0,
@@ -118,7 +123,7 @@ fn init(initial_state: int64) -> (
             {
                 id: :pqc_key_deriver,
                 agent_type: :worker,
-                initial_state: { next: 1, keys: no_keys },
+                initial_state: { next: 1, keys: token_keys },
                 behavior: pqc_encrypt_actors@pqc_key_deriver_serve,
                 restart: :permanent,
                 shutdown: 0,

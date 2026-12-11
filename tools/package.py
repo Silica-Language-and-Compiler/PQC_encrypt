@@ -117,6 +117,8 @@ def find_actors(files):
                 "group": declared.group(3),
                 "needs": declared.group(4).split(",") if declared.group(4) else [],
                 "does": does.group(1).strip() if does else "",
+                # An actor that passes secrets to another of its group starts with the group's hand-over token.
+                "handover": "token_of(" in text,
             }
     return actors
 
@@ -195,13 +197,23 @@ def group_text(name, group, members, hosted):
     if not row:
         fail(f"{group['path'].name} has no //@ROW_BEGIN@ ... //@ROW_END@ block")
     rows = ",\n".join(
-        row.group(1).rstrip("\n").replace("@ID@", a["id"]).replace("@BEHAVIOR@", behavior_ref(a, hosted)) for a in members
+        row.group(1).rstrip("\n").replace("@ID@", a["id"]).replace("@BEHAVIOR@", behavior_ref(a, hosted))
+        .replace("@KEYS@", "token_keys" if a["handover"] else "no_keys") for a in members
     )
     text = text[:row.start()] + rows + "\n" + text[row.end():]
     width = max(len(a["id"]) for a in members)
     doc = "\n".join(f"//   {a['id'].ljust(width)}   {a['does']} ({a['module']}.silica)" for a in members)
     uses = f"use {MERGED};" if hosted else "\n".join(f"use {a['module']};" for a in members)
-    return fill(text, group["path"].name, {"//@CHILDREN_DOC@": doc, "//@USES@": uses})
+    table = "List[{ id: int64, key: string }, mem(normal)]"
+    tables = []
+    if any(a["handover"] for a in members):
+        tables.append(f"        token_keys: {table} <- [{{ id: 0, key: handover_token() }}];")
+    if not all(a["handover"] for a in members):
+        tables.append(f"        no_keys: {table} <- empty[{{ id: int64, key: string }}, mem(normal)]();")
+    values = {"//@CHILDREN_DOC@": doc, "//@USES@": uses}
+    if "//@KEY_TABLES@" in text:
+        values["//@KEY_TABLES@"] = "\n".join(tables)
+    return fill(text, group["path"].name, values)
 
 
 def root_text(used_groups, release):
