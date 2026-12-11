@@ -1,0 +1,1449 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:fcc6efc1-9364-4a26-819a-73f120ae244f",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "bom-ref": "PQC_encrypt",
+      "name": "PQC_encrypt",
+      "version": "unreleased",
+      "description": "Cryptographic bill of materials (CBOM) for PQC_encrypt. Facts only: what it implements and uses, where, and with what parameters.",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "silica:readable-view",
+        "value": "contract/cryptography.md"
+      },
+      {
+        "name": "silica:rule",
+        "value": "Update this file in the same commit as any change to the cryptography it describes."
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/ml-kem-1024",
+      "name": "ML-KEM-1024",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "parameterSetIdentifier": "1024",
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.4.3"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/kem/pqc_mlkem1024.silica",
+            "symbol": "check_encapsulation_key"
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/kem/pqc_mlkem1024.silica",
+            "symbol": "check_encapsulation_key"
+          },
+          {
+            "location": "lib/actors/pqc_kem.silica",
+            "symbol": "pqc_mlkem1024@"
+          },
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "pqc_mlkem1024@"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 203"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Key establishment (:pqc_kem); the PQNoise handshakes (:pqc_session)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/ml-dsa-87",
+      "name": "ML-DSA-87",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/sig/pqc_mldsa87.silica",
+            "symbol": "sign_deterministic"
+          },
+          {
+            "location": "lib/actors/pqc_signer.silica",
+            "symbol": "pqc_mldsa87@"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 204"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Signatures (:pqc_signer): hedged signing, deterministic signing, verification, with a context string"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/hss-lms",
+      "name": "HSS/LMS",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "verify"
+          ],
+          "parameterSetIdentifier": "LMS_SHA256_M32_H5..H25 with LMOTS_SHA256_N32_W1..W8; LMS_SHA256_M24_H5..H25 with LMOTS_SHA256_N24_W1..W8; 1 to 8 levels"
+        },
+        "oid": "1.2.840.113549.1.9.16.3.17"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/sig/pqc_lms.silica",
+            "symbol": "verify_n32"
+          },
+          {
+            "location": "lib/sig/pqc_lms.silica",
+            "symbol": "verify_n24"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "RFC 8554, NIST SP 800-208, RFC 9858"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Verification of firmware signatures made elsewhere (buffer functions only; no actor). No signing"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/aes-256-gcm",
+      "name": "AES-256-GCM",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt",
+            "tag"
+          ],
+          "parameterSetIdentifier": "256",
+          "mode": "gcm",
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.1.46"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/cipher/pqc_aes256_gcm.silica",
+            "symbol": "fn seal("
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica",
+            "symbol": "fn seal("
+          },
+          {
+            "location": "lib/actors/pqc_cipher.silica",
+            "symbol": "pqc_aes256_gcm@"
+          },
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "pqc_aes256_gcm@"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 197, NIST SP 800-38D"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Encryption (:pqc_cipher); the Noise cipher AESGCM of the handshakes and sessions (:pqc_session)"
+        },
+        {
+          "name": "silica:note",
+          "value": "96-bit nonces, 128-bit tags; a message longer than SP 800-38D allows is refused"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/aes-256",
+      "name": "AES-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "block-cipher",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "encrypt"
+          ],
+          "parameterSetIdentifier": "256",
+          "mode": "other",
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/cipher/pqc_aes256_gcm.silica",
+            "symbol": "block_encrypt"
+          },
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "block_encrypt"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 197"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "One block at a time, as the pseudorandom permutation of PRP-SEEC"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/sha-512",
+      "name": "SHA-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.3"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_sha512.silica",
+            "symbol": "fn sha512("
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/hash/pqc_sha512.silica",
+            "symbol": "fn sha512("
+          },
+          {
+            "location": "lib/actors/pqc_hasher.silica",
+            "symbol": "pqc_sha512@"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 180-4"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Hashing (:pqc_hasher); HMAC-SHA-512, HKDF-SHA-512; the Noise hash SHA512 (:pqc_session)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/sha-384",
+      "name": "SHA-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.2"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_sha512.silica",
+            "symbol": "fn sha384("
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/hash/pqc_sha512.silica",
+            "symbol": "fn sha384("
+          },
+          {
+            "location": "lib/actors/pqc_hasher.silica",
+            "symbol": "pqc_sha512@"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 180-4"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Hashing (:pqc_hasher); HMAC-SHA-384, HKDF-SHA-384"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/sha-256",
+      "name": "SHA-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_sha256.silica",
+            "symbol": "fn sha256("
+          },
+          {
+            "location": "lib/sig/pqc_lms.silica",
+            "symbol": "pqc_sha256@"
+          },
+          {
+            "location": "tools/package.sh",
+            "symbol": "sha256sum"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 180-4"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Inside HSS/LMS verification; the release checksum. Not offered as an operation"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/sha3-256",
+      "name": "SHA3-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.8"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_keccak.silica",
+            "symbol": "init_sha3_256"
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/hash/pqc_keccak.silica",
+            "symbol": "init_sha3_256"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 202"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Inside ML-KEM-1024 (H); not offered as an operation"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/sha3-512",
+      "name": "SHA3-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.10"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_keccak.silica",
+            "symbol": "init_sha3_512"
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/hash/pqc_keccak.silica",
+            "symbol": "init_sha3_512"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 202"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Inside ML-KEM-1024 (G); not offered as an operation"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/shake128",
+      "name": "SHAKE128",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "xof",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_keccak.silica",
+            "symbol": "init_shake128"
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/hash/pqc_keccak.silica",
+            "symbol": "init_shake128"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 202"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Inside ML-KEM-1024 and ML-DSA-87 (matrix sampling); not offered as an operation"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/shake256",
+      "name": "SHAKE256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "xof",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "2.16.840.1.101.3.4.2.12"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/hash/pqc_keccak.silica",
+            "symbol": "init_shake256"
+          },
+          {
+            "location": "boards/STM32-L476RG_raw/lib/hash/pqc_keccak.silica",
+            "symbol": "init_shake256"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 202"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Inside ML-KEM-1024 (PRF, J) and ML-DSA-87; not offered as an operation"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/hmac-sha-384",
+      "name": "HMAC-SHA-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "tag",
+            "verify"
+          ]
+        },
+        "oid": "1.2.840.113549.2.10"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/mac/pqc_hmac.silica",
+            "symbol": "hmac_sha384"
+          },
+          {
+            "location": "lib/actors/pqc_key_deriver.silica",
+            "symbol": "pqc_hmac@hmac_sha384"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 198-1"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Message authentication (:pqc_key_deriver); inside HKDF-SHA-384"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/hmac-sha-512",
+      "name": "HMAC-SHA-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "tag",
+            "verify"
+          ]
+        },
+        "oid": "1.2.840.113549.2.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/mac/pqc_hmac.silica",
+            "symbol": "hmac_sha512"
+          },
+          {
+            "location": "lib/actors/pqc_key_deriver.silica",
+            "symbol": "pqc_hmac@hmac_sha512"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "FIPS 198-1"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Message authentication (:pqc_key_deriver); inside HKDF-SHA-512 and the Noise HKDF (:pqc_session)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/hkdf-sha-384",
+      "name": "HKDF-SHA-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kdf",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keyderive"
+          ]
+        },
+        "oid": "1.2.840.113549.1.9.16.3.29"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/kdf/pqc_hkdf.silica",
+            "symbol": "expand_sha384"
+          },
+          {
+            "location": "lib/actors/pqc_key_deriver.silica",
+            "symbol": "pqc_hkdf@expand_sha384"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "RFC 5869"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Key derivation (:pqc_key_deriver), including the derivation of AES-256 keys for :pqc_cipher"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/hkdf-sha-512",
+      "name": "HKDF-SHA-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kdf",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keyderive"
+          ]
+        },
+        "oid": "1.2.840.113549.1.9.16.3.30"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/kdf/pqc_hkdf.silica",
+            "symbol": "expand_sha512"
+          },
+          {
+            "location": "lib/actors/pqc_key_deriver.silica",
+            "symbol": "pqc_hkdf@expand_sha512"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "RFC 5869"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Key derivation (:pqc_key_deriver)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/random-bytes",
+      "name": "random_bytes",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "drbg",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "generate"
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/kem/pqc_mlkem1024.silica",
+            "symbol": "random_bytes("
+          },
+          {
+            "location": "lib/sig/pqc_mldsa87.silica",
+            "symbol": "random_bytes("
+          },
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "random_bytes("
+          },
+          {
+            "location": "lib/actors/pqc_cipher.silica",
+            "symbol": "random_bytes("
+          },
+          {
+            "location": "lib/actors/pqc_session.silica",
+            "symbol": "random_bytes("
+          },
+          {
+            "location": "lib/groups/PqcKeys.silica.in",
+            "symbol": "random_bytes("
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce"
+        },
+        {
+          "name": "silica:note",
+          "value": "Silica's builtin, which takes bytes from the platform's random source. On the ESP32-S3 a key-grade source is still asked of Silica (docs/needed-silica-changes.md, item 23)"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algo/prp-seec",
+      "name": "PRP-SEEC",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "other",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "other"
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "seec_coins"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:standard",
+          "value": "Post Quantum Noise (Angel, Dowling, Hülsing, Schwabe, Weber; ACM CCS 2022), Appendix E"
+        },
+        {
+          "name": "silica:used-in",
+          "value": "Every handshake's random bytes are encrypted under a long-term AES-256 key (the SEEC key) before use, against a random source an attacker can read"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol/pqnoise",
+      "name": "PQNoise",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "other",
+          "version": "Noise Protocol Framework revision 34 with PQNoise (ACM CCS 2022)",
+          "cipherSuites": [
+            {
+              "name": "Noise_pqKK_MLKEM1024_AESGCM_SHA512",
+              "algorithms": [
+                "algo/ml-kem-1024",
+                "algo/aes-256-gcm",
+                "algo/sha-512",
+                "algo/hmac-sha-512",
+                "algo/prp-seec"
+              ]
+            },
+            {
+              "name": "Noise_pqIK_MLKEM1024_AESGCM_SHA512",
+              "algorithms": [
+                "algo/ml-kem-1024",
+                "algo/aes-256-gcm",
+                "algo/sha-512",
+                "algo/hmac-sha-512",
+                "algo/prp-seec"
+              ]
+            }
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "Noise_pqKK_MLKEM1024_AESGCM_SHA512"
+          },
+          {
+            "location": "lib/actors/pqc_session.silica",
+            "symbol": "pqc_pqnoise@"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Handshakes and sessions between two parties (:pqc_session); transport messages under a key and a 64-bit counter for each direction"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/mlkem-decapsulation-key",
+      "name": "ML-KEM-1024 decapsulation key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "private-key",
+          "algorithmRef": "algo/ml-kem-1024",
+          "size": 25344
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_kem.silica",
+            "symbol": "pqc_mlkem1024@keygen"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Kept by :pqc_kem under a handle; never leaves the extension"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten or the actor is restarted (no key store yet)"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; a private key is never sent"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/mlkem-encapsulation-key",
+      "name": "ML-KEM-1024 encapsulation key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algo/ml-kem-1024",
+          "size": 12544
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_kem.silica",
+            "symbol": "pqc_strings@text_of_ek1568"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Answered to the program, to give to a peer"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "public"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "as long as its decapsulation key"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "ML-KEM-1024 is post-quantum"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/shared-secret",
+      "name": "ML-KEM-1024 shared secret",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "shared-secret",
+          "algorithmRef": "algo/ml-kem-1024",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_kem.silica",
+            "symbol": "pqc_handoff"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Cast by :pqc_kem straight to :pqc_key_deriver, in a message that carries the hand-over token"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "the ciphertext that carries it is ML-KEM-1024"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/derivation-secret",
+      "name": "Key deriver secret",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "secret-key",
+          "algorithmRef": "algo/hkdf-sha-384"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_key_deriver.silica",
+            "symbol": ":pqc_hkdf_extract_sha384/512"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Kept by :pqc_key_deriver under handles: shared secrets handed over by :pqc_kem, and the pseudorandom keys and keys derived from them; used as HKDF and HMAC keys"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/aes-gcm-key",
+      "name": "AES-256-GCM key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "secret-key",
+          "algorithmRef": "algo/aes-256-gcm",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_cipher.silica",
+            "symbol": "pqc_cipher_keep_key"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Kept by :pqc_cipher under a handle; derived by :pqc_key_deriver and handed over with the token"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten, or until its 2^32 - 1 nonces are used"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "data sealed under it is as safe as the ML-KEM-1024 exchange the key came from"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/aes-gcm-nonce",
+      "name": "AES-256-GCM nonce",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "nonce",
+          "algorithmRef": "algo/aes-256-gcm",
+          "size": 96
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_cipher.silica",
+            "symbol": "random_bytes(rn, nonce, 8)"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Issued by :pqc_cipher for each message it seals: 8 random bytes chosen with the key, then a 4-byte count. A requester cannot choose one, so none repeats under a key"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "public"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "sent with each message"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/mldsa-private-key",
+      "name": "ML-DSA-87 private key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "private-key",
+          "algorithmRef": "algo/ml-dsa-87",
+          "size": 39168
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_signer.silica",
+            "symbol": "pqc_mldsa87@keygen"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Kept by :pqc_signer under a handle; never leaves the extension"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten or the actor is restarted (no key store yet)"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/mldsa-public-key",
+      "name": "ML-DSA-87 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algo/ml-dsa-87",
+          "size": 20736
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_signer.silica",
+            "symbol": "pqc_strings@text_of_pk2592"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Answered to the program, for verifiers"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "public"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "as long as its private key"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "ML-DSA-87 is post-quantum"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/session-identity",
+      "name": "Session identity",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "private-key",
+          "algorithmRef": "algo/ml-kem-1024",
+          "size": 25344
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_session.silica",
+            "symbol": "pqc_session_new_identity"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "A long-term ML-KEM-1024 key pair made and kept by :pqc_session; its public key goes to peers"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until forgotten or the actor is restarted (no key store yet)"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/seec-key",
+      "name": "SEEC key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "secret-key",
+          "algorithmRef": "algo/prp-seec",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/pqc_session.silica",
+            "symbol": "random_bytes(rk, seec, 32)"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "The long-term AES-256 key of PRP-SEEC, made with each identity and used for nothing else"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "as long as its identity"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/transport-keys",
+      "name": "Session transport keys",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "secret-key",
+          "algorithmRef": "algo/aes-256-gcm",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/noise/pqc_pqnoise.silica",
+            "symbol": "fn split("
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "A key and a 64-bit counter for each direction of a session, from the handshake's Split; a message out of order, replayed or altered is refused"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until the session is forgotten or reaches 2^32 messages"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "what they protect is as safe as the ML-KEM-1024 handshake"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/handover-token",
+      "name": "Hand-over token",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "token",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/groups/PqcKeys.silica.in",
+            "symbol": "handover_token"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "32 random bytes the PqcKeys supervisor draws when it starts; an actor takes a secret from another only in a message that carries it"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "internal"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until the PqcKeys supervisor is started again"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/release-checksum",
+      "name": "Release checksum",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "digest",
+          "algorithmRef": "algo/sha-256",
+          "size": 256
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "tools/package.sh",
+            "symbol": "zip.sha256"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Integrity of the release zip on GitHub releases (no signature)"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "public"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "each release, indefinitely"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; no signature"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "PQC_encrypt",
+      "dependsOn": [
+        "algo/ml-kem-1024",
+        "algo/ml-dsa-87",
+        "algo/hss-lms",
+        "algo/aes-256-gcm",
+        "algo/aes-256",
+        "algo/sha-512",
+        "algo/sha-384",
+        "algo/sha-256",
+        "algo/sha3-256",
+        "algo/sha3-512",
+        "algo/shake128",
+        "algo/shake256",
+        "algo/hmac-sha-384",
+        "algo/hmac-sha-512",
+        "algo/hkdf-sha-384",
+        "algo/hkdf-sha-512",
+        "algo/random-bytes",
+        "algo/prp-seec",
+        "protocol/pqnoise",
+        "material/mlkem-decapsulation-key",
+        "material/mlkem-encapsulation-key",
+        "material/shared-secret",
+        "material/derivation-secret",
+        "material/aes-gcm-key",
+        "material/aes-gcm-nonce",
+        "material/mldsa-private-key",
+        "material/mldsa-public-key",
+        "material/session-identity",
+        "material/seec-key",
+        "material/transport-keys",
+        "material/handover-token",
+        "material/release-checksum"
+      ]
+    }
+  ]
+}

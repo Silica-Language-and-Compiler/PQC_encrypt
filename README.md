@@ -90,6 +90,24 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 
 [docs/packaging.md](docs/packaging.md) explains why the tool is needed and how to use what it writes.
 
+## Releases and bills of materials
+
+A release is source code, never compiled code: the files git tracks under the paths `silica.bom` lists, with the
+bill of materials and the cryptography bill of materials. `silica install Silica-Language-and-Compiler/PQC_encrypt`
+unpacks it into a project's `ext/PQC_encrypt/`, and a program on macOS or Linux compiles the hosted package in
+`dist/hosted/` and `use`s `PqcEncrypt`, the module that starts the actors.
+
+| File | What it is |
+|---|---|
+| `silica.bom` | The bill of materials, in the format of Silica's extension template: name, version, compilers and targets, the exported module, dependencies (none) and what a release holds |
+| `contract/cbom.cdx.json` | The cryptography bill of materials (CBOM), CycloneDX 1.6: every algorithm, protocol, key and token, with the file and the text in it that show where each is used. `silica install` refuses a package without one |
+| `contract/cryptography.md` | The same facts, for people |
+| `tools/package.sh` | Builds `build/release/PQC_encrypt.zip` and its `.sha256` from `silica.bom`, with the release version stamped into the BOM and the CBOM |
+| `tools/check_cbom.py` | Checks that the CBOM is well formed and agrees with `cryptography.md` and the source; the same file as in every Silica extension. `make bom_check` runs it and the packaging |
+
+A change to the cryptography updates `contract/cbom.cdx.json` and `contract/cryptography.md` in the same commit.
+A release attaches `PQC_encrypt.zip`, `PQC_encrypt.zip.sha256`, `silica.bom` and `cbom.cdx.json`.
+
 ## Status
 
 | Module | What it implements | State |
@@ -116,7 +134,7 @@ python3 tools/package.py --target nucleo --actors none --functions pqc_aes256_gc
 
 A module is written only once every Silica feature it needs is in a published compiler. Everything above was last built and tested on 2026-12-09 on two hosts: macOS on Apple Silicon, with `silica-999890-macos-applesilicon`, and Linux on AArch64 (a Raspberry Pi 5 running Debian 13), with `silica-999920-linux-aarch64`. Both run every known-answer test and `hosted_private_check`. It needs a compiler built from Silica `main` at or after merge `57135acaf6` (PR #116), for the byte-order buffer reads and writes, `con_time_buf_eq` and the bulk buffer builtins. It has not been built on Linux x86-64.
 
-Board results, 2026-12-10. On the NUCLEO-L476RG, run from flash with the Nucleo pack: `aes_gcm_kat`, `aes_block_kat`, `hash_kat`, `mac_kdf_kat`, `mlkem_kat`, `mldsa_kat`, `lms_kat`, `mlkem_timing`, `actor_board_kat`, `kem_actor_kat` and `signer_actor_kat` pass. `key_actor_kat` and `session_actor_kat` build images too large for the board's 1 MB of flash, by 271,824 and 19,456 bytes: `key_actor_kat` now also uses `:pqc_kem`, whose keys reach `:pqc_key_deriver` and `:pqc_cipher` by hand-over (it passed on the board before that change). The extension's actors on a board release their stacks after every request (`actor_release` in `boards/<target>/package.conf`; docs/boards.md), and `actor_kat`'s one-megabyte message is more than the board holds, so boards run `actor_board_kat` in its place. On both ESP32-S3 boards, run from RAM: `aes_gcm_kat`, `aes_block_kat`, `mac_kdf_kat` and `actor_board_kat` pass; the rest do not fit in RAM, and the board runtime cannot yet run code from flash (item 21). ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.8 s to encapsulate and 2.8 s to decapsulate (`tests/mlkem_timing`). `make package_check` also compiles two Nucleo packages to assembly: `pqc_aes256_gcm` alone, and every actor with function modules beside it.
+Board results, 2026-12-10. On the NUCLEO-L476RG, run from flash with the Nucleo pack: `aes_gcm_kat`, `aes_block_kat`, `hash_kat`, `mac_kdf_kat`, `mlkem_kat`, `mldsa_kat`, `lms_kat`, `mlkem_timing`, `actor_board_kat`, `kem_actor_kat` and `signer_actor_kat` pass. `key_actor_kat` and `session_actor_kat` build images too large for the board's 1 MB of flash, by 19,456 and about 268,000 bytes: `key_actor_kat` now also uses `:pqc_kem`, whose keys reach `:pqc_key_deriver` and `:pqc_cipher` by hand-over (it passed on the board before that change). The extension's actors on a board release their stacks after every request (`actor_release` in `boards/<target>/package.conf`; docs/boards.md), and `actor_kat`'s one-megabyte message is more than the board holds, so boards run `actor_board_kat` in its place. On both ESP32-S3 boards, run from RAM: `aes_gcm_kat`, `aes_block_kat`, `mac_kdf_kat` and `actor_board_kat` pass; the rest do not fit in RAM, and the board runtime cannot yet run code from flash (item 21). ML-KEM-1024 on the Nucleo takes 1.5 s to make a key pair, 1.8 s to encapsulate and 2.8 s to decapsulate (`tests/mlkem_timing`). `make package_check` also compiles two Nucleo packages to assembly: `pqc_aes256_gcm` alone, and every actor with function modules beside it.
 
 ### The Nucleo pack
 

@@ -1,0 +1,98 @@
+# Cryptography in PQC_encrypt
+
+This page lists every cryptographic algorithm, protocol, key, token and certificate this extension
+implements or uses, as of the commit it is in. It is the readable view of the cryptographic bill of
+materials (CBOM), [`cbom.cdx.json`](cbom.cdx.json) (CycloneDX 1.6).
+
+- **Facts only.** Whether each item meets a given standard is kept in
+  [PQC-Gap-Analysis](https://github.com/Silica-Language-and-Compiler/PQC-Gap-Analysis).
+- **Keep it in step.** A change to any item below updates this page and `cbom.cdx.json` in the
+  same commit. `python3 -I tools/check_cbom.py` checks that the two agree with each other and with the source.
+
+Every algorithm here is written in Silica in this repository. Nothing calls or links code in another language.
+The Nucleo pack (`boards/STM32-L476RG_raw/lib/`) holds smaller versions of four modules with the same interfaces;
+the CBOM gives them as evidence beside the shared ones.
+
+## 1. Libraries
+
+None. The extension uses no cryptographic library; it uses only the Silica standard library's `Supervisor` module
+and the compiler's builtins, among them `random_bytes`.
+
+## 2. Protocols
+
+| Protocol | Patterns | Where it is used | Source |
+|---|---|---|---|
+| PQNoise: the Noise Protocol Framework (revision 34) with each Diffie-Hellman exchange replaced by a KEM (Angel, Dowling, Hülsing, Schwabe, Weber; ACM CCS 2022) | `Noise_pqKK_MLKEM1024_AESGCM_SHA512`, `Noise_pqIK_MLKEM1024_AESGCM_SHA512`, each one round trip; PRP-SEEC for the handshake's random bytes | Handshakes and sessions between two parties (`:pqc_session`) | `lib/noise/pqc_pqnoise.silica`, `lib/actors/pqc_session.silica` |
+
+## 3. Algorithms
+
+| Algorithm | Parameters | Where it is used | Source |
+|---|---|---|---|
+| ML-KEM-1024 | FIPS 203; NIST security category 5; key generation, encapsulation, decapsulation, and the check of an encapsulation key | `:pqc_kem`; PQNoise handshakes | `lib/kem/pqc_mlkem1024.silica` |
+| ML-DSA-87 | FIPS 204; category 5; hedged and deterministic signing, verification, context string | `:pqc_signer` | `lib/sig/pqc_mldsa87.silica` |
+| HSS/LMS | RFC 8554, SP 800-208, RFC 9858; verification only; LMS_SHA256_M32 and M24, H5 to H25, with LMOTS_SHA256_N32 and N24, W1 to W8; one to eight levels | Firmware signature verification, by buffer function (no actor) | `lib/sig/pqc_lms.silica` |
+| AES-256-GCM | FIPS 197, SP 800-38D; 256-bit key, 96-bit nonce, 128-bit tag; constant time | `:pqc_cipher`; the Noise cipher AESGCM | `lib/cipher/pqc_aes256_gcm.silica` |
+| AES-256 | FIPS 197; one block at a time | The permutation of PRP-SEEC | `lib/cipher/pqc_aes256_gcm.silica` (`block_encrypt`) |
+| SHA-512 | FIPS 180-4 | `:pqc_hasher`; HMAC-SHA-512, HKDF-SHA-512; the Noise hash SHA512 | `lib/hash/pqc_sha512.silica` |
+| SHA-384 | FIPS 180-4 | `:pqc_hasher`; HMAC-SHA-384, HKDF-SHA-384 | `lib/hash/pqc_sha512.silica` |
+| SHA-256 | FIPS 180-4 | Inside HSS/LMS verification; the release checksum. Not offered as an operation | `lib/hash/pqc_sha256.silica`, `tools/package.sh` |
+| SHA3-256 | FIPS 202 | Inside ML-KEM-1024. Not offered as an operation | `lib/hash/pqc_keccak.silica` |
+| SHA3-512 | FIPS 202 | Inside ML-KEM-1024. Not offered as an operation | `lib/hash/pqc_keccak.silica` |
+| SHAKE128 | FIPS 202 | Inside ML-KEM-1024 and ML-DSA-87. Not offered as an operation | `lib/hash/pqc_keccak.silica` |
+| SHAKE256 | FIPS 202 | Inside ML-KEM-1024 and ML-DSA-87. Not offered as an operation | `lib/hash/pqc_keccak.silica` |
+| HMAC-SHA-384 | FIPS 198-1; tag and constant-time verification | `:pqc_key_deriver`; inside HKDF-SHA-384 | `lib/mac/pqc_hmac.silica` |
+| HMAC-SHA-512 | FIPS 198-1; tag and constant-time verification | `:pqc_key_deriver`; inside HKDF-SHA-512 and the Noise HKDF | `lib/mac/pqc_hmac.silica` |
+| HKDF-SHA-384 | RFC 5869 | `:pqc_key_deriver`, including AES-256 keys for `:pqc_cipher` | `lib/kdf/pqc_hkdf.silica` |
+| HKDF-SHA-512 | RFC 5869 | `:pqc_key_deriver` | `lib/kdf/pqc_hkdf.silica` |
+| PRP-SEEC | PQNoise paper, Appendix E, with AES-256 | Every handshake's random bytes are encrypted under the SEEC key before use | `lib/noise/pqc_pqnoise.silica` (`seec_coins`) |
+| random_bytes | Silica's builtin, from the platform's random source | Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce. On the ESP32-S3 a key-grade source is still asked of Silica (`docs/needed-silica-changes.md`, item 23) | `lib/kem/pqc_mlkem1024.silica`, `lib/sig/pqc_mldsa87.silica`, `lib/noise/pqc_pqnoise.silica`, `lib/actors/pqc_cipher.silica`, `lib/actors/pqc_session.silica`, `lib/groups/PqcKeys.silica.in` |
+
+## 4. Keys, tokens and identities
+
+Every secret is made inside the extension and kept there. No request brings a secret in or gives one out: a
+program holds only handles, public keys and answers. Silica clears a message's memory when it is released, and a
+secret's when it leaves an actor's state. There is no key store yet, so a restarted actor has lost what it kept.
+
+| Item | Type and size | Kept by | Source |
+|---|---|---|---|
+| ML-KEM-1024 decapsulation key | Private key, 3,168 bytes | `:pqc_kem`, under a handle | `lib/actors/pqc_kem.silica` |
+| ML-KEM-1024 encapsulation key | Public key, 1,568 bytes | Answered to the program | `lib/actors/pqc_kem.silica` |
+| ML-KEM-1024 shared secret | Shared secret, 32 bytes | Cast by `:pqc_kem` to `:pqc_key_deriver` with the hand-over token | `lib/actors/pqc_kem.silica` |
+| Key deriver secret | Secret keys: shared secrets, pseudorandom keys and the keys derived from them | `:pqc_key_deriver`, under handles | `lib/actors/pqc_key_deriver.silica` |
+| AES-256-GCM key | Secret key, 32 bytes; at most 2^32 - 1 messages | `:pqc_cipher`, under a handle | `lib/actors/pqc_cipher.silica` |
+| AES-256-GCM nonce | 12 bytes: 8 random bytes chosen with the key, then a 4-byte count; issued by the actor, never by a requester | Sent with each sealed message | `lib/actors/pqc_cipher.silica` |
+| ML-DSA-87 private key | Private key, 4,896 bytes | `:pqc_signer`, under a handle | `lib/actors/pqc_signer.silica` |
+| ML-DSA-87 public key | Public key, 2,592 bytes | Answered to the program | `lib/actors/pqc_signer.silica` |
+| Session identity | A long-term ML-KEM-1024 key pair | `:pqc_session`, under a handle; the public key goes to peers | `lib/actors/pqc_session.silica` |
+| SEEC key | Secret key, 32 bytes, made with each identity and used for nothing else | `:pqc_session` | `lib/actors/pqc_session.silica` |
+| Session transport keys | Two 32-byte keys from the handshake's Split, each with a 64-bit counter; a session stops at 2^32 messages | `:pqc_session`, under the session's handle | `lib/noise/pqc_pqnoise.silica` |
+| Hand-over token | 32 random bytes, drawn when the PqcKeys supervisor starts; given only to the actors that pass secrets to one another | `:pqc_kem`, `:pqc_key_deriver`, `:pqc_cipher` | `lib/groups/PqcKeys.silica.in` |
+
+## 5. Certificates
+
+None.
+
+## 6. Distribution
+
+| Item | Cryptography | Source |
+|---|---|---|
+| Release checksum of `PQC_encrypt.zip` | SHA-256 checksum file; no signature | `tools/package.sh` |
+
+## 7. Owners
+
+| Surface | Owner |
+|---|---|
+| The algorithms, the actors and the protocol | Lee Scott Barney |
+| Release integrity | Lee Scott Barney |
+| This page and `cbom.cdx.json` | Lee Scott Barney |
+
+## 8. Exposure and data lifetime
+
+| Surface | Exposure | What it protects | Data lifetime | Harvest-now-decrypt-later |
+|---|---|---|---|---|
+| ML-KEM-1024 key establishment | Public keys and ciphertexts cross to peers | The shared secrets every derived key comes from | Until the keys are forgotten | Post-quantum: ML-KEM-1024 |
+| AES-256-GCM sealed data | Ciphertexts and nonces cross to peers | Confidentiality and integrity of data | As long as the data is kept | As safe as the ML-KEM-1024 exchange its key came from |
+| ML-DSA-87 signatures | Public | Authenticity of signed data | As long as signatures are checked | Post-quantum: ML-DSA-87 |
+| HSS/LMS verification | Public | Authenticity of firmware signed elsewhere | As long as the firmware is used | Post-quantum: hash-based |
+| PQNoise sessions | Handshake and transport messages cross to peers | Mutual authentication, confidentiality and integrity between two parties | The length of a session | Post-quantum: ML-KEM-1024; PRP-SEEC guards against a readable random source |
+| Release checksum | Public | Integrity of a download | Each release, indefinitely | Not applicable; no signature |
