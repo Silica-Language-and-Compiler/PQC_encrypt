@@ -147,7 +147,7 @@ and the program sends the request again. A program keeps only the handle of its 
 | Target | Medium | KEK | Survives |
 |---|---|---|---|
 | macOS (`platforms/macos-applesilicon`) | `(:backing, "pqc_keys.sildat", 65536, :trim)`: the file in the program's working directory, mode 0600, locked while open | Login Keychain: a generic-password item per generation, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, reached through FFI | A program restart |
-| Linux (`platforms/linux-aarch64`) | The store's own state, in memory | None: the seeds are kept unwrapped | A restart of `:pqc_session` |
+| Linux, AArch64 and x86-64 (`platforms/linux`) | The store's own state, in memory | None: the seeds are kept unwrapped | A restart of `:pqc_session` |
 | NUCLEO-L476RG, ESP32-S3 (`boards/…`) | The store's own state, in memory | None: the seeds are kept unwrapped | A restart of `:pqc_session` |
 
 **Why the memory form wraps nothing.** On Linux and the boards the store is memory: the actor's own state, with no

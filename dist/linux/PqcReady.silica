@@ -1,0 +1,106 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// PqcReady: waits until the PQC_encrypt extension's groups are attached, so that a program does not send its
+// first request too early.
+//
+// WRITTEN by tools/package.py from lib/PqcReady.silica.in, with the number of groups this package was built for.
+// Do not edit by hand: run the tool again (docs/packaging.md).
+//
+// Why a module of its own. On a host the extension's root is dangerous_PqcEncrypt (its key store reaches the
+// platform through foreign functions), and Silica lets no program call a function of a dangerous_ module except
+// from an FFI worker (rule E4042). So a program starts the root itself and waits here, which is the same on every
+// target:
+//   root: supervisor_ref <- spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+//   _: atom <- PqcReady@root_ready(root)
+// or, with the extension a child of the program's own supervisor (its behavior PqcEncrypt@PqcEncrypt_child_start),
+//   _: atom <- PqcReady@child_ready(child)
+// where `child` is the reference that add_child or get_child answered.
+
+export root_ready/1, child_ready/1;
+
+// Returns when every group is attached to the extension's root and every group has all its actors (a group with
+// the key store adds them after it starts). Each look is a call that a supervisor answers in turn, so this waits,
+// it does not spin.
+fn root_ready(root: supervisor_ref) -> atom {
+    case groups_of_root(root) >= 2 of {
+        true -> members_ready(root);
+        false -> root_ready(root)
+    }
+}
+
+fn members_ready(root: supervisor_ref) -> atom {
+    case members_of(root, :pqc_digests) >= 1 of {
+        true -> case members_of(root, :pqc_keys) >= 6 of {
+            true -> :pqc_done;
+            false -> members_ready(root)
+        };
+        false -> members_ready(root)
+    }
+}
+
+fn child_members_ready(extension: actor_ref) -> atom {
+    case child_members_of(extension, :pqc_digests) >= 1 of {
+        true -> case child_members_of(extension, :pqc_keys) >= 6 of {
+            true -> :pqc_done;
+            false -> child_members_ready(extension)
+        };
+        false -> child_members_ready(extension)
+    }
+}
+
+// How many children the group `id` has.
+fn members_of(root: supervisor_ref, id: atom) -> int64 {
+    sequence
+        group: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(root, { op: :get_child, id: id } impl SupervisorMessage {});
+        reply: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(group.child_info.child, { op: :count_children } impl SupervisorMessage {})
+    produces
+        pure reply.count
+    end
+}
+
+fn child_members_of(extension: actor_ref, id: atom) -> int64 {
+    sequence
+        group: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(extension, { op: :get_child, id: id } impl SupervisorMessage {});
+        reply: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(group.child_info.child, { op: :count_children } impl SupervisorMessage {})
+    produces
+        pure reply.count
+    end
+}
+
+fn groups_of_root(root: supervisor_ref) -> int64 {
+    sequence
+        reply: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(root, { op: :count_children } impl SupervisorMessage {})
+    produces
+        pure reply.count
+    end
+}
+
+fn child_ready(extension: actor_ref) -> atom {
+    case groups_of(extension) >= 2 of {
+        true -> child_members_ready(extension);
+        false -> child_ready(extension)
+    }
+}
+
+fn groups_of(extension: actor_ref) -> int64 {
+    sequence
+        reply: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(extension, { op: :count_children } impl SupervisorMessage {})
+    produces
+        pure reply.count
+    end
+}

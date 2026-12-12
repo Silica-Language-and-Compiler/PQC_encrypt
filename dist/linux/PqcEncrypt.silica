@@ -1,0 +1,159 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// PqcEncrypt: the root supervisor of the PQC_encrypt extension. Under it are the extension's groups, each a
+// supervisor with the actors a program reaches by their registered names.
+//
+// WRITTEN by tools/package.py from lib/PqcEncrypt.silica.in, with the groups this package was built for. Do
+// not edit by hand: run the tool again (docs/packaging.md).
+//
+// Groups
+//   :pqc_digests   PqcDigests: :pqc_hasher
+//   :pqc_keys      PqcKeys: :pqc_cipher, :pqc_kem, :pqc_key_deriver, :pqc_session, :pqc_signer
+//
+// A program starts the extension in one of two ways, then waits for it with PqcReady (written beside this
+// module): a program cannot call into this module on a host, where it is dangerous_PqcEncrypt (its key store
+// reaches the platform through foreign functions, and Silica lets only an FFI worker call a dangerous_ module).
+//   - From main, after the failure reporter is registered: spawn_registered_supervisor(PqcEncrypt, 0,
+//     :pqc_encrypt, stack_policy(0, :keep_last_message), state_policy(:keep_state_area)), then PqcReady@root_ready
+//     with the reference it answers. The extension is then a tree of its own.
+//   - As a child of one of the program's supervisors, with a child row whose behavior is
+//     PqcEncrypt@PqcEncrypt_child_start and whose agent_type is :supervisor. That row may be in the
+//     supervisor's init or be added with add_child. PqcReady@child_ready(child) then returns when every group is
+//     attached, `child` being the reference that add_child or get_child answered.
+//
+// Stack release. The extension's actors are spawned by its supervisors and take the release algorithm of the
+// supervisor above them. A program spawns the root with :keep_last_message, the setting for this package's target
+// (actor_release in boards/<target>/package.conf; :keep_last_message on hosts). On a board that is
+// :release_on_return: an ML-DSA-87 request needs about 49 KB of stack at its peak, and an actor that kept that
+// after each request would leave too little heap for the next. Started as a child of the program's own
+// supervisor, the extension takes that supervisor's algorithm, so a program on a board gives it
+// :release_on_return there too (docs/boards.md).
+//
+// How the groups get here. The groups hold actors of different types: the actors that keep keys have a key
+// table as their state, and the others do not. A supervisor's init returns one list, and a list has one row
+// type, so init cannot list the groups. Children added with add_child may have any type. So init starts a
+// small helper actor and gives it this supervisor's own reference (self() inside init is the supervisor), and
+// the helper adds each group with add_child. init runs every time this supervisor is started, also when its
+// own supervisor restarts it, so the groups are attached again after a restart with nothing else to do.
+//
+// Two things follow from that:
+//   - For a moment after a start or restart the groups are not attached yet. A request cast to one of the
+//     extension's actors in that moment fails the actor that cast it (actor_not_found). PqcReady exists so that
+//     a program does not send its first request too early.
+//   - The helper is not supervised. If it cannot attach a group it fails with (:explicit,
+//     :pqc_group_not_attached), which the program's failure reporter is told. One helper stays behind, idle, for
+//     each time this supervisor was started; an idle actor holds no stack.
+//
+// Restart rule: one_for_one. A group that ends is started again, and comes back with all its actors, because a
+// group lists them in its own init. More than 5 such failures in 10 seconds end this supervisor.
+
+use Supervisor;
+use PqcDigests;
+use PqcKeys;
+
+export PqcEncrypt_child_start/1;
+
+impl PqcEncrypt for Supervisor;
+
+// The declared row type is never used: init returns no rows, and the groups are added by the helper.
+fn init(initial_state: int64) -> (
+    {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    },
+    List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: int64,
+            behavior: fn(msg: int64, state: int64) -> (:no_reply, int64),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ]
+) {
+    sequence proc[mem(normal), concurrency]
+        me: actor_ref <- self();
+        helper: actor_ref <- spawn(0, attach_groups, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(helper, me impl ActorMessage {});
+        flags: {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    } <- { strategy: :one_for_one, allowed_restart_count: 5, restarts_time_frame: 10 };
+        children: List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: int64,
+            behavior: fn(msg: int64, state: int64) -> (:no_reply, int64),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ] <- empty[{ id: atom, agent_type: :worker | :supervisor, initial_state: int64, behavior: fn(msg: int64, state: int64) -> (:no_reply, int64), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)]()
+    produces
+        pure (flags, children)
+    end
+}
+
+// For the supervisor that takes this one as a child.
+fn PqcEncrypt_child_start(initial_state: int64) -> (
+    {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    },
+    List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: int64,
+            behavior: fn(msg: int64, state: int64) -> (:no_reply, int64),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ]
+) {
+    init(initial_state)
+}
+
+// The helper's behavior: its one message is the supervisor's reference, and it adds every group to it. The tag
+// add_child answers for a child that started is :child_started; anything else ends the helper with a failure
+// report.
+fn attach_groups(supervisor: actor_ref, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency]
+        added_0: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_digests, agent_type: :supervisor, initial_state: 0, behavior: PqcDigests@PqcDigests_child_start, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});
+        added_1: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_keys, agent_type: :supervisor, initial_state: 0, behavior: PqcKeys@PqcKeys_child_start, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});
+        _: atom <- case added_0.tag == :child_started and added_1.tag == :child_started of {
+            true -> :pqc_done;
+            false -> fail_self(:pqc_group_not_attached)
+        }
+    produces
+        pure (:no_reply, state)
+    end
+}

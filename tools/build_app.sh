@@ -7,7 +7,8 @@
 # relative to the app directory, dependencies first) and then main.silica.
 #
 # An app that uses the hosted package (its silica.config names ../../dist/hosted/) is built in a copy under
-# build/apps/<app>/, from the package as it is for this host (docs/packaging.md):
+# build/apps/<app>/, from the package for this host (docs/packaging.md): dist/hosted/ on macOS, dist/linux/ on
+# Linux:
 #   - the package's modules take the place of the dist/hosted/ lines, after the modules of Silica's standard
 #     library that it needs (dist/hosted/stdlib.lines), which are copied from Silica;
 #   - when the package's root is dangerous_PqcEncrypt (macOS: its key store reaches the Keychain through foreign
@@ -42,7 +43,7 @@ case "$(uname -s)" in
         CLANG=clang
         CC=cc
         LDFLAGS=(-no-pie -rdynamic -lpthread)
-        PLATFORM=linux-aarch64
+        PLATFORM=linux   # one pack for Linux on AArch64 and on x86-64
         PLATFORM_LIBS=()
         ;;
     *)
@@ -51,7 +52,9 @@ case "$(uname -s)" in
         ;;
 esac
 
-PKG="${PQC_PACKAGE:-$ROOT/dist/hosted}"
+# The repository's own package for this host: dist/hosted/ (macOS) or dist/linux/ (make package writes both).
+case "$PLATFORM" in linux) HOST_PKG="$ROOT/dist/linux" ;; *) HOST_PKG="$ROOT/dist/hosted" ;; esac
+PKG="${PQC_PACKAGE:-$HOST_PKG}"
 if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
     work="$ROOT/build/apps/$NAME"
     rm -rf "$work"
@@ -69,7 +72,7 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         cp "$SILICA_STDLIB/$unit" "$work/$unit"
     done < "$PKG/stdlib.lines"
     pkgdir="$PKG"
-    [ "$PKG" = "$ROOT/dist/hosted" ] && pkgdir="../../../dist/hosted"
+    [ "$PKG" = "$HOST_PKG" ] && pkgdir="../../../dist/$(basename "$HOST_PKG")"
     awk -v stdlib="$PKG/stdlib.lines" -v pkg="$PKG/silica.config.lines" -v main="$main" -v pkgdir="$pkgdir" '
         /^\.\.\/\.\.\/dist\/hosted\// { if (!done) { while ((getline m < stdlib) > 0) print m; while ((getline m < pkg) > 0) print pkgdir "/" m; done = 1 } next }
         /^\.\.\/support\// { sub(/^\.\.\/support\//, "../../../tests/support/"); print; next }

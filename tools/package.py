@@ -80,14 +80,18 @@ BOARDS = {"nucleo": ROOT / "boards" / "STM32-L476RG_raw", "esp32": ROOT / "board
 # A host's pack (platforms/<platform>): platforms/<platform>/lib holds modules that replace the shared ones, as a
 # board's does, and platforms/<platform>/dangerous_exposure_source the C behind its foreign functions. A hosted
 # package is for one platform, the one this tool runs on unless --platform says otherwise.
-PLATFORMS = {"macos-applesilicon": ROOT / "platforms" / "macos-applesilicon", "linux-aarch64": ROOT / "platforms" / "linux-aarch64"}
+# Linux on AArch64 and on x86-64 share one pack, platforms/linux: nothing in it depends on the processor.
+PLATFORMS = {"macos-applesilicon": ROOT / "platforms" / "macos-applesilicon",
+             "linux-aarch64": ROOT / "platforms" / "linux", "linux-x86_64": ROOT / "platforms" / "linux"}
 PACKS = {target: board / "lib" for target, board in BOARDS.items()}
 PACKS.update({platform: pack / "lib" for platform, pack in PLATFORMS.items()})
 
 
 def this_platform():
     import platform
-    return "macos-applesilicon" if platform.system() == "Darwin" else "linux-aarch64"
+    if platform.system() == "Darwin":
+        return "macos-applesilicon"
+    return "linux-x86_64" if platform.machine() in ("x86_64", "AMD64") else "linux-aarch64"
 # actor_release: the release algorithm the extension's root supervisor is spawned with, which its actors take.
 SETTINGS = {"actor_release": ":keep_last_message"}
 RELEASE_ALGORITHMS = {":release_on_return", ":keep_last_message", ":track_recent_peak", ":release_when_idle", ":keep_high_water"}

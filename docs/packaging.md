@@ -87,8 +87,9 @@ python3 tools/package.py --target hosted --actors hasher,cipher --out ../my_app/
 ```
 
 A hosted package is built for one platform, the one the tool runs on unless `--platform` says otherwise
-(`macos-applesilicon` or `linux-aarch64`). A platform's pack, `platforms/<platform>/`, holds what differs between
-hosts, as a board's pack does:
+(`macos-applesilicon`, `linux-aarch64` or `linux-x86_64`). A platform's pack, `platforms/<platform>/`, holds what
+differs between hosts, as a board's pack does; Linux on AArch64 and on x86-64 share one, `platforms/linux/`, because
+nothing in it depends on the processor:
 - `lib/`: modules that replace the shared ones;
 - `dangerous_exposure_source/`: the C behind a foreign function.
 
@@ -231,7 +232,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 
 ## The default package in this repository
 
-`make package` writes a hosted package with every actor to `dist/hosted/`. It is kept in the repository so that the tests have a package to build against and a reader can see what the tool produces. It is not a substitute for a program's own package: build one with the actors that program uses.
+`make package` writes a hosted package with every actor for each host: `dist/hosted/` for macOS (its root is `dangerous_PqcEncrypt`) and `dist/linux/` for Linux on AArch64 and x86-64 (its root is `PqcEncrypt`). Both are kept in the repository, and so are in a release, so that the tests have a package to build against, a program can use one without running Python, and a reader can see what the tool produces. `tools/build_app.sh` builds against the one for the host it runs on. It is not a substitute for a program's own package: build one with the actors that program uses.
 
 ## What `make` checks about packaging
 

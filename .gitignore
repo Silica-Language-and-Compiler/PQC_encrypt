@@ -51,3 +51,4 @@ tests/acvp_*/acvp_*
 dist/hosted/dangerous_exposure_source/
 # Written by the compiler beside a module it derives a decoder for
 *.silica.derived
+dist/linux/dangerous_exposure_source/
