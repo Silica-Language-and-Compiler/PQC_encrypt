@@ -1,0 +1,198 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// PqcKeys: one of the groups of the PQC_encrypt extension, the actors that keep keys. It is a child supervisor of the extension's
+// root, PqcEncrypt, which attaches it under the name :pqc_keys.
+//
+// WRITTEN by tools/package.py from lib/groups/PqcKeys.silica.in, with the actors this package was built for. Do
+// not edit by hand: run the tool again (docs/packaging.md).
+//
+// The next line tells tools/package.py about this group.
+// pqc-group id=:pqc_keys
+//
+// Children
+//   :pqc_cipher        AES-256-GCM encryption and decryption under keys it keeps by handle (pqc_cipher.silica)
+//   :pqc_kem           ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver (pqc_kem.silica)
+//   :pqc_key_deriver   keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher (pqc_key_deriver.silica)
+//   :pqc_session       PQNoise handshakes pqKK and pqIK (ML-KEM-1024, AES-256-GCM, SHA-512) and the sessions they establish; keeps identities, handshakes and sessions by handle (pqc_session.silica)
+//   :pqc_signer        ML-DSA-87 key generation, signing and verification; keeps private keys by handle (pqc_signer.silica)
+//
+// Every actor of the extension takes and answers with the extension's one message record:
+//   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+// These actors keep keys in their state, a table of keys under handles:
+//   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
+// Each starts with 1 as its next handle. An actor that passes secrets to another of the group (its module uses
+// token_of: :pqc_kem, :pqc_key_deriver, :pqc_cipher) starts with a table that holds one entry, under handle 0:
+// the group's hand-over token, 32 random bytes that this supervisor draws each time it starts. Two actors of the
+// group pass a secret to one another in a message that carries the token, and an actor takes no secret from a
+// message without it, so a program cannot hand an actor a secret by imitating that message. Handle 0 is not a
+// key: no request reaches it. An actor that is started again alone gets the same token, as the others still
+// have it; when this supervisor is started again, all of them get a new one. :pqc_session and :pqc_signer
+// take the token where the package's key store keeps their secrets (docs/key-store.md): the store hands their
+// secrets back with it. Where it does not, they start with an empty table. On the Nucleo the store does not keep
+// :pqc_signer's keys: started with the token's entry, it ran out of memory at its second verification, and passes
+// with an empty table (docs/needed-silica-changes.md, item 13).
+//
+// This supervisor lists its actors in init, so when it is restarted it comes back with all of them.
+// Restart rule: one_for_one. A child that fails is started again, alone; a request it was working on is lost,
+// and its requester gets no answer for it. An actor that is started again has lost
+// the keys it kept: requests that name them are answered :pqc_unknown_key. More than 5 failures in 10 seconds end this supervisor,
+// and the root then starts it again.
+
+use Supervisor;
+use pqc_encrypt_actors;
+use pqc_key_store;
+
+export PqcKeys_child_start/1;
+
+impl PqcKeys for Supervisor;
+
+fn init(initial_state: int64) -> (
+    {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    },
+    List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ]
+) {
+    sequence proc[mem(normal), concurrency]
+        token: string <- handover_token();
+        me: actor_ref <- self();
+        attacher: actor_ref <- spawn(token, attach_children, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(attacher, me impl ActorMessage {});
+        flags: {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    } <- { strategy: :one_for_one, allowed_restart_count: 5, restarts_time_frame: 10 };
+        children: List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ] <- empty[{ id: atom, agent_type: :worker | :supervisor, initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)]()
+    produces
+        pure (flags, children)
+    end
+}
+
+// The group's actors and its key store, :pqc_key_store (pqc_key_store.silica), which keeps the long-term secrets
+// of some of them (docs/key-store.md). The store's state is not a key table, so it cannot be a row of init's list;
+// and on a host it is a :dangerous child, which Silica's runtime cannot yet add to a supervisor that has children
+// listed in init without damaging its table (docs/needed-silica-changes.md, item 30). So init lists none, and this
+// helper, which init starts with the group's token, adds every actor and then the store with add_child, and then
+// asks the store to give the actors whose secrets it keeps their secrets back. init runs at every
+// start of this supervisor, so all of them are added again after a restart; a restart of one of them alone is
+// the supervisor's, with the same token. PqcReady waits until every child is added.
+fn attach_children(supervisor: actor_ref, token: string) -> (:no_reply, string) {
+    sequence proc[concurrency, mem(normal)]
+        token_keys: List[{ id: int64, key: string }, mem(normal)] <- [{ id: 0, key: token }];
+        no_keys: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
+        nothing: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
+        waiting: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]();
+        idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } <- { op: :none, id: 0, reply_to: :none, reply: self(), answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 };
+        carriers: List[actor_ref, mem(normal)] <- empty[actor_ref, mem(normal)]();
+        added_0: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_cipher, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_cipher_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        added_1: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_kem, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_kem_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        added_2: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_key_deriver, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_key_deriver_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        added_3: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_session, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_session_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        added_4: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_signer, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_signer_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        added_store: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_key_store, agent_type: :worker, initial_state: { token: token, id: "", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing, idle: idle }, behavior: pqc_key_store@pqc_key_store_store, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        _: atom <- case added_0.tag == :child_started and added_1.tag == :child_started and added_2.tag == :child_started and added_3.tag == :child_started and added_4.tag == :child_started and added_store.tag == :child_started of {
+            true -> :pqc_done;
+            false -> fail_self(:pqc_group_not_attached)
+        };
+        _: boolean <- cast(added_store.child, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_session, reply: self(), answer: :none, data: "", key: "", info: "", nonce: token, length: 1, key_id: 0 }) impl ActorMessage {});
+        _: boolean <- cast(added_store.child, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_signer, reply: self(), answer: :none, data: "", key: "", info: "", nonce: token, length: 2, key_id: 0 }) impl ActorMessage {})
+    produces
+        pure (:no_reply, token)
+    end
+}
+
+// 32 bytes from the system's random source, as a string.
+fn handover_token() -> string {
+    sequence proc[mem(normal), entropy, transport]
+        LT: lifetime <- fresh_lifetime();
+        rt: region(LT, normal) <- alloc_region(normal);
+        drawn: buf(LT, normal, uint8, 32) <- alloc_buf(rt, 32);
+        _: atom <- random_bytes(rt, drawn, 32);
+        none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        token: string <- bytes_of(token_bytes(rt, drawn, 31, none));
+        _: atom <- zeroize(rt, drawn)
+    produces
+        pure token
+    end
+}
+
+fn token_bytes(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> token_bytes(rt, drawn, i - 1, with_token_byte(rt, drawn, i, after))
+    }
+}
+
+fn with_token_byte(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(drawn, i);
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+    produces
+        pure longer
+    end
+}
+
+// For the supervisor that takes this one as a child.
+fn PqcKeys_child_start(initial_state: int64) -> (
+    {
+        strategy: :one_for_one | :one_for_all | :rest_for_one,
+        allowed_restart_count: int64,
+        restarts_time_frame: int64
+    },
+    List[
+        {
+            id: atom,
+            agent_type: :worker | :supervisor,
+            initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
+            restart: :permanent | :temporary | :transient,
+            shutdown: int64,
+            flavor: :plain | :dangerous,
+            state_policy: state_policy
+        },
+        mem(normal)
+    ]
+) {
+    init(initial_state)
+}

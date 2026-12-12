@@ -22,14 +22,15 @@ authors = ["Lee Scott Barney"]
 spec = "README.md"                 # what AI agents and people read first; each actor's module header lists its requests
 
 [silica]
-compiler = "999920"                # the oldest compiler release number this was tested with (999920 on Linux AArch64,
+compiler = "999920"                # the oldest compiler release number this was tested with (999920 on Linux AArch64, 999924 on Linux x86-64,
                                    # 999889 on macOS); it needs Silica main at or after merge 57135acaf6 (PR #116)
-targets = ["macos-applesilicon", "linux-aarch64", "STM32-L476RG_raw", "ESP32-S3_raw"]   # boards: see docs/boards.md
+targets = ["macos-applesilicon", "linux-aarch64", "linux-x86_64", "STM32-L476RG_raw", "ESP32-S3_raw"]   # boards: see docs/boards.md
 effects = ["concurrency", "entropy", "mem(normal)", "transport"]   # the effects the extension's functions declare
 
 [modules]
 source = "dist/hosted"             # the hosted package (tools/package.py) for macOS, where the root is dangerous_PqcEncrypt;
-                                   # on Linux, `python3 tools/package.py` writes the plain one (docs/packaging.md)
+                                   # dist/linux holds the one for Linux (AArch64, x86-64), whose root is PqcEncrypt
+                                   # (docs/packaging.md); both are in a release
 exports = ["dangerous_PqcEncrypt", "PqcReady"]   # the modules programs `use`: the root, which starts the actors, and its wait
 
 [dependencies]

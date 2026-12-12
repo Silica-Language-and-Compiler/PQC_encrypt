@@ -2,8 +2,9 @@
 #
 #   make            same as make test
 #   make generate   regenerate the generated modules from tools/gen_*.py
-#   make package    write the default hosted package (every actor) to dist/hosted/; tools/package.py builds a
-#                   package for one program, with only the actors it asks for (docs/packaging.md)
+#   make package    write the default hosted packages (every actor): dist/hosted/ for macOS and dist/linux/ for
+#                   Linux (AArch64 and x86-64); tools/package.py builds a package for one program, with only the
+#                   actors it asks for (docs/packaging.md)
 #   make test       build every test under tests/, run it, and compare its output with expected.py;
 #                   a test also fails when its program exits with a status other than 0
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat, pqnoise_kat: the buffer functions, called directly (the separate modules,
@@ -53,7 +54,8 @@ generate:
 	python3 tools/gen_key_store.py
 
 package:
-	@python3 tools/package.py > /dev/null
+	@python3 tools/package.py --platform macos-applesilicon --out dist/hosted > /dev/null
+	@python3 tools/package.py --platform linux-x86_64 --out dist/linux > /dev/null
 
 package_check:
 	@tools/check_packages.sh
@@ -103,6 +105,6 @@ clean:
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done
 	rm -f tests/acvp_*/*.silica tests/acvp_*/silica.config
-	rm -rf build dist/hosted/dangerous_exposure_source
+	rm -rf build dist/hosted/dangerous_exposure_source dist/linux/dangerous_exposure_source
 	for t in $(TESTS) key_store_kat; do python3 tools/forget_test_store.py tests/$$t/pqc_keys.sildat; done
 	find dist \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete

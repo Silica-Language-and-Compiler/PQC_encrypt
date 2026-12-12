@@ -5,7 +5,7 @@
                                                         through dangerous_pqc_platform_key (FFI; the C is in
                                                         each platform pack, platforms/<target>/)
   boards/<board>/lib/pqc_key_store.silica               boards and Linux: a (:memory) store, the KEK made at
-  platforms/linux-aarch64/lib/pqc_key_store.silica      random when the actor starts and held in its state, until
+  platforms/linux/lib/pqc_key_store.silica              random when the actor starts and held in its state, until
                                                         the boards have :flash_region (docs/needed-silica-changes.md,
                                                         item 24) and Linux a TPM 2.0
 
@@ -28,8 +28,8 @@ LICENSE = (ROOT / "lib" / "mac" / "pqc_hmac.silica").read_text().split("-}\n")[0
 # The actors whose secrets each form keeps, with their kinds. On the boards :pqc_signer keeps its keys itself: on the
 # Nucleo it has no heap to spare for the store's copies (docs/key-store.md).
 HOSTED_OWNERS = "session:1,signer:2"
-MEMORY_OWNERS = {"STM32-L476RG_raw": "session:1", "ESP32-S3_raw": "session:1", "linux-aarch64": "session:1,signer:2"}
-MEMORY_PACKS = [ROOT / "boards" / "STM32-L476RG_raw", ROOT / "boards" / "ESP32-S3_raw", ROOT / "platforms" / "linux-aarch64"]
+MEMORY_OWNERS = {"STM32-L476RG_raw": "session:1", "ESP32-S3_raw": "session:1", "linux": "session:1,signer:2"}
+MEMORY_PACKS = [ROOT / "boards" / "STM32-L476RG_raw", ROOT / "boards" / "ESP32-S3_raw", ROOT / "platforms" / "linux"]
 
 REQ = ("{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, "
        "nonce: string, length: int64, key_id: int64 }")
