@@ -39,8 +39,22 @@ export run/2;
 fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, after(message, state));
-        false -> (:no_reply, after(message, shown(message, remembered(message, state))))
+        false -> case message.answer == :pqc_key_store_not_ready of {
+            true -> (:no_reply, asked_again(message, state));
+            false -> (:no_reply, after(message, shown(message, remembered(message, state))))
+        }
     }
+}
+
+// Where the key store keeps the signer's keys (macOS, Linux), :pqc_signer answers :pqc_key_store_not_ready until
+// they are back, which is usually done before the first request; the same request is sent again, and the answer
+// is not shown.
+fn asked_again(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+    sequence
+        _: atom <- next_request(answer.id - 1, state)
+    produces
+        pure state
+    end
 }
 
 // The state with what this answer brought: the public key from the key pair, a signature from a signing.

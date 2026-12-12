@@ -849,7 +849,7 @@
       "properties": [
         {
           "name": "silica:standard",
-          "value": "Post Quantum Noise (Angel, Dowling, H\u00fclsing, Schwabe, Weber; ACM CCS 2022), Appendix E"
+          "value": "Post Quantum Noise (Angel, Dowling, Hülsing, Schwabe, Weber; ACM CCS 2022), Appendix E"
         },
         {
           "name": "silica:used-in",
@@ -1159,13 +1159,17 @@
           {
             "location": "lib/actors/pqc_signer.silica",
             "symbol": "pqc_mldsa87@keygen"
+          },
+          {
+            "location": "lib/actors/pqc_signer.silica",
+            "symbol": "pqc_mldsa87@keygen_from_seed"
           }
         ]
       },
       "properties": [
         {
           "name": "silica:used-in",
-          "value": "Kept by :pqc_signer under a handle; never leaves the extension"
+          "value": "Kept by :pqc_signer under a handle, made from a 32-byte seed (FIPS 204 xi) where the key store keeps it; never leaves the extension"
         },
         {
           "name": "silica:exposure",
@@ -1173,7 +1177,7 @@
         },
         {
           "name": "silica:data-lifetime",
-          "value": "until forgotten or the actor is restarted (the key store does not keep ML-DSA-87 keys yet: docs/key-store.md)"
+          "value": "kept by :pqc_signer and, on macOS and Linux, by the key store (:pqc_key_store) as its seed: on macOS wrapped under a key-encryption key, until forgotten, across restarts of the program; on Linux in the store's memory, until forgotten or the program ends; on the boards in :pqc_signer's state only, until forgotten or the actor is restarted (docs/key-store.md)"
         },
         {
           "name": "silica:hndl",
@@ -1477,13 +1481,17 @@
           {
             "location": "lib/actors/pqc_session.silica",
             "symbol": "fn new_identity("
+          },
+          {
+            "location": "lib/actors/pqc_signer.silica",
+            "symbol": "fn new_seeded_pair("
           }
         ]
       },
       "properties": [
         {
           "name": "silica:used-in",
-          "value": "An identity of :pqc_session as stored: the ML-KEM-1024 seed d | z and the SEEC key, sealed with AES-256-GCM under the key-encryption key, the header (version, kind, generation, handle) and a label as additional data"
+          "value": "A secret as stored: an identity of :pqc_session (kind 1: the ML-KEM-1024 seed d | z and the SEEC key) or an ML-DSA-87 key pair of :pqc_signer (kind 2: the seed xi), sealed with AES-256-GCM under the key-encryption key, the header (version, kind, generation, handle) and a label as additional data"
         },
         {
           "name": "silica:exposure",

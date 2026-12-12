@@ -37,10 +37,11 @@
 // group pass a secret to one another in a message that carries the token, and an actor takes no secret from a
 // message without it, so a program cannot hand an actor a secret by imitating that message. Handle 0 is not a
 // key: no request reaches it. An actor that is started again alone gets the same token, as the others still
-// have it; when this supervisor is started again, all of them get a new one. The other actors (:pqc_signer,
-// :pqc_session) take no hand-overs and start with an empty table. That matters on a board as well as for keeping
-// the token where it is needed: on the Nucleo, :pqc_signer started with the token's entry ran out of memory at
-// its second verification, and passes with an empty table (docs/needed-silica-changes.md, item 13).
+// have it; when this supervisor is started again, all of them get a new one. :pqc_session and :pqc_signer
+// take the token where the package's key store keeps their secrets (docs/key-store.md): the store hands their
+// secrets back with it. Where it does not, they start with an empty table. On the Nucleo the store does not keep
+// :pqc_signer's keys: started with the token's entry, it ran out of memory at its second verification, and passes
+// with an empty table (docs/needed-silica-changes.md, item 13).
 //
 // This supervisor lists its actors in init, so when it is restarted it comes back with all of them.
 // Restart rule: one_for_one. A child that fails is started again, alone; a request it was working on is lost,

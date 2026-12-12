@@ -21,11 +21,12 @@
 //
 // The next line tells tools/package.py about this actor: the group that attaches it, and the actors whose
 // secrets it keeps, each with the kind of its records (a package that has one of them has the store).
-// pqc-store id=:pqc_key_store behavior=store group=PqcKeys owners=session:1
+// pqc-store id=:pqc_key_store behavior=store group=PqcKeys owners=session:1,signer:2
 //
 // What it keeps. The long-term secrets of the extension's actors, so that they outlive the actor that holds
-// them: today the identities of :pqc_session (the 64-byte ML-KEM-1024 seed d | z of FIPS 203 and the 32-byte
-// SEEC key). A secret is kept as its seed, never as an expanded key, and never as it is: each is wrapped with
+// them: the identities of :pqc_session (kind 1: the 64-byte ML-KEM-1024 seed d | z of FIPS 203 and the 32-byte
+// SEEC key) and, where the line above names it, the ML-DSA-87 key pairs of :pqc_signer (kind 2: the 32-byte seed
+// xi of FIPS 204). A secret is kept as its seed, never as an expanded key, and never as it is: each is wrapped with
 // AES-256-GCM under a key-encryption key (KEK) that the platform holds (pqc_key_wrap; docs/key-store.md).
 //
 // The medium: a (:backing) store, the file pqc_keys.sildat in the program's working directory, 64 KB, :trim
@@ -42,24 +43,24 @@
 //
 // Who may talk to it. Only the actors of the group PqcKeys: every request carries the group's hand-over token in
 // its nonce field, and one without it is dropped unanswered. A program never sends this actor anything, and
-// nothing this actor sends a program holds a secret: it answers for :pqc_session with the same public answer
+// nothing this actor sends a program holds a secret: it answers for the owner with the same public answer
 // that actor gives. A secret goes only to the actor that owns it, as a hand-over with the token.
 //
 // Requests (a tuple (:pqc, record) cast to :pqc_key_store, the record the extension's one message record)
-//   :pqc_store_keep      from :pqc_session after it made an identity. key_id: its handle; length: its kind
-//                        (1, an identity); data: the secret; key: the public key to answer with; answer: the
+//   :pqc_store_keep      from an owner after it made a secret. key_id: its handle; length: its kind
+//                        (1 an identity, 2 an ML-DSA-87 key pair); data: the secret; key: the public key to answer with; answer: the
 //                        program's request op; id and reply_to: the program's. The record is written and made
-//                        durable first; then the secret is handed back to :pqc_session, which keeps it from
+//                        durable first; then the secret is handed back to its owner, which keeps it from
 //                        then on, and only then is the program answered (:pqc_done, the public key, the handle).
-//   :pqc_store_forget    from :pqc_session when a program forgets an identity. key_id: its handle. Every other
+//   :pqc_store_forget    from an owner when a program forgets a secret. key_id: its handle. Every other
 //                        record is wrapped again under a new KEK, the old KEK is destroyed, and the blocks
 //                        that held the old records are released: what was wrapped under the old KEK, the
 //                        forgotten secret with it, can no longer be opened by anyone (crypto-erasure). Then
 //                        the program is answered :pqc_done.
-//   :pqc_store_restore   from the group's helper when the group has started, and from :pqc_session when it was
+//   :pqc_store_restore   from the group's helper when the group has started, and from an owner when it was
 //                        started again alone. length: the kind it owns. Each record of that
 //                        kind is opened and handed to it, and then :pqc_restore_done (length 0: all are back;
-//                        1: the store cannot be read, and :pqc_session goes on without them).
+//                        1: the store cannot be read, and the owner goes on without them).
 // A request waits while the one before it is done: the actor does one at a time, in the order they came.
 //
 // The log. The store is the carrier's log of records, each one of
@@ -231,7 +232,7 @@ fn plan_request(st: { token: string, id: string, phase: atom, gen: int64, next_s
     case req.op of {
         :pqc_store_keep -> { op: :load, a: st.gen, b: 0 };
         :pqc_store_restore -> { op: :load, a: st.gen, b: 0 };
-        :pqc_store_forget -> case has(st.live, req.key_id) of {
+        :pqc_store_forget -> case has(st.live, slot(req.length, req.key_id)) of {
             true -> { op: :rekey, a: st.gen, b: st.gen + 1 };
             false -> { op: :none, a: 0, b: 0 }
         };
@@ -408,7 +409,7 @@ fn begun_request(st: { token: string, id: string, phase: atom, gen: int64, next_
     case req.op of {
         :pqc_store_keep -> keep_written(st, k, req);
         :pqc_store_restore -> restored(st, k, req);
-        :pqc_store_forget -> case has(st.live, req.key_id) of {
+        :pqc_store_forget -> case has(st.live, slot(req.length, req.key_id)) of {
             true -> rekey_written(st, k, req);
             false -> answered_and_next(st, req, :pqc_done)
         };
@@ -448,7 +449,7 @@ fn rekey_written(st: { token: string, id: string, phase: atom, gen: int64, next_
     case k.answer == :pqc_done of {
         false -> answered_and_next(st, req, k.answer);
         true -> {
-            moved: List[{ id: int64, key: string }, mem(normal)] <- rewrapped(k, without(st.live, req.key_id), st.gen + 1, empty_table());
+            moved: List[{ id: int64, key: string }, mem(normal)] <- rewrapped(k, without(st.live, slot(req.length, req.key_id)), st.gen + 1, empty_table());
             _: boolean <- tx_all(st.car, moved);
             _: boolean <- to_carrier_tx(st.car, commit_record(st.gen + 1, st.id));
             _: boolean <- to_carrier_sync(st.car);
@@ -469,10 +470,10 @@ fn on_synced(st: { token: string, id: string, phase: atom, gen: int64, next_seq:
     }
 }
 
-// A kept identity is durable: :pqc_session gets its secret back and keeps it, and then the program is answered.
+// A kept secret is durable: its owner gets it back and keeps it, and then the program is answered.
 fn kept(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
     _: boolean <- hand_over(st, req.length, req.key_id, req.data);
-    answered_and_next({ token: st.token, id: st.id, phase: :ready, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: with_key(without(st.live, req.key_id), req.key_id, first_key(st.found)), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks }, req, :pqc_done)
+    answered_and_next({ token: st.token, id: st.id, phase: :ready, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), first_key(st.found)), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks }, req, :pqc_done)
 }
 
 // The new generation is durable and the old KEK destroyed (plan asked for it with this :synced): the blocks
@@ -527,7 +528,7 @@ fn done_with_head(st: { token: string, id: string, phase: atom, gen: int64, next
 
 // ---- answers and hand-overs ----
 
-// The answer :pqc_session would have given: from :pqc_session, the program's op and id, the public key and the
+// The answer the owner would have given: from the owner, the program's op and id, the public key and the
 // handle when the answer is :pqc_done.
 fn answer_program(req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom) -> boolean {
     sequence proc[concurrency]
@@ -558,7 +559,7 @@ fn handed_back(st: { token: string, id: string, phase: atom, gen: int64, next_se
         []: List[{ id: int64, key: string }, mem(normal)] -> true;
         [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
             _: boolean <- case record_kind(e.key) == kind of {
-                true -> hand_over(st, kind, e.id, opened_a(k, e.key).data);
+                true -> hand_over(st, kind, handle_of(e.id), opened_a(k, e.key).data);
                 false -> true
             };
             handed_back(st, k, kind, rest)
@@ -566,9 +567,20 @@ fn handed_back(st: { token: string, id: string, phase: atom, gen: int64, next_se
     }
 }
 
+// Where a secret is in the table: its kind and its handle, as one number, since each owner numbers its own
+// handles from 1. A record's header holds the two apart.
+fn slot(kind: int64, handle: int64) -> int64 {
+    kind * 4294967296 + handle
+}
+
+fn handle_of(at: int64) -> int64 {
+    at % 4294967296
+}
+
 // The registered name of the actor that owns the secrets of a kind.
 fn owner_of(kind: int64) -> atom {
     case kind of {
+        2 -> :pqc_signer;
         _: int64 -> :pqc_session
     }
 }
@@ -648,8 +660,8 @@ fn highest_commit(found: List[{ id: int64, key: string }, mem(normal)], gen: int
 fn records_of(found: List[{ id: int64, key: string }, mem(normal)], gen: int64, live: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
     case found of {
         []: List[{ id: int64, key: string }, mem(normal)] -> live;
-        [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case is_key_record(e.key) and record_be64(e.key, 2) == gen and not has(live, record_be64(e.key, 10)) of {
-            true -> records_of(rest, gen, with_key(live, record_be64(e.key, 10), e.key));
+        [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case is_key_record(e.key) and record_be64(e.key, 2) == gen and not has(live, slot(record_kind(e.key), record_be64(e.key, 10))) of {
+            true -> records_of(rest, gen, with_key(live, slot(record_kind(e.key), record_be64(e.key, 10)), e.key));
             false -> records_of(rest, gen, live)
         }
     }
@@ -669,7 +681,7 @@ fn all_open(live: List[{ id: int64, key: string }, mem(normal)], k: { answer: at
 fn rewrapped(k: { answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, held: List[{ id: int64, key: string }, mem(normal)] }, live: List[{ id: int64, key: string }, mem(normal)], gen: int64, out: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
     case live of {
         []: List[{ id: int64, key: string }, mem(normal)] -> out;
-        [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> rewrapped(k, rest, gen, with_key(out, e.id, sealed_b(k, pqc_key_wrap@header_of(record_kind(e.key), gen, e.id, 0), opened_a(k, e.key).data)))
+        [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> rewrapped(k, rest, gen, with_key(out, e.id, sealed_b(k, pqc_key_wrap@header_of(record_kind(e.key), gen, handle_of(e.id), 0), opened_a(k, e.key).data)))
     }
 }
 

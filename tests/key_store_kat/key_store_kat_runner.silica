@@ -15,7 +15,8 @@
    limitations under the License.
 -}
 
-// The actor that runs the test of the key store (docs/key-store.md) through :pqc_session. The program is run twice
+// The actor that runs the test of the key store (docs/key-store.md) through :pqc_session and :pqc_signer, whose
+// secrets it keeps under kinds 1 and 2, each owner numbering its handles from 1. The program is run twice
 // on the same store (pqc_keys.sildat in the working directory, its KEKs in the Keychain); what the first run keeps
 // and forgets, the second must find kept and forgotten.
 //
@@ -31,11 +32,18 @@
 //   5          identity 1 forgotten: every other record is wrapped again under a new KEK, and the old KEK destroyed
 //   6, 7       1 is gone, 2 is there
 //   8          pqKK begun from identity 2 to identity 3's key: the identity kept is one that works
+//   9, 10      two ML-DSA-87 key pairs, signer handles 1 and 2 (beside the session's 1 to 3)
+//   11         signer key 1 forgotten
+//   12, 13     key 2 signs; key 1 is gone
 // In the second run it is (the store was read back, every record opened under its KEK):
 //   102, 103   1 is still gone, 3 is still there
 //   104        a new identity gets handle 4, after the ones the store gave back
 //   105 to 107 2, 3 and 4 forgotten
 //   108        2 is gone
+//   109, 110   signer key 1 is still gone; key 2 was given back, and signs
+//   111        a new key pair gets signer handle 3
+//   112, 113   signer keys 2 and 3 forgotten
+//   114        key 2 is gone
 // The program then ends; a third run would be a first one again, on the store the second left empty.
 
 export run/2;
@@ -94,6 +102,11 @@ fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem
         5 -> probe(6, 1);
         6 -> probe(7, 2);
         7 -> start_kk(8, 2, find(state.kept, 3));
+        8 -> to_signer(9, :pqc_mldsa_keygen, 0);
+        9 -> to_signer(10, :pqc_mldsa_keygen, 0);
+        10 -> to_signer(11, :pqc_forget_key, 1);
+        11 -> to_signer(12, :pqc_mldsa_sign, 2);
+        12 -> to_signer(13, :pqc_mldsa_sign, 1);
         101 -> probe(102, 1);
         102 -> probe(103, 3);
         103 -> ask(104, :pqc_session_new_identity, 0, "");
@@ -101,6 +114,12 @@ fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem
         105 -> ask(106, :pqc_forget_key, 3, "");
         106 -> ask(107, :pqc_forget_key, 4, "");
         107 -> probe(108, 2);
+        108 -> to_signer(109, :pqc_mldsa_sign, 1);
+        109 -> to_signer(110, :pqc_mldsa_sign, 2);
+        110 -> to_signer(111, :pqc_mldsa_keygen, 0);
+        111 -> to_signer(112, :pqc_forget_key, 2);
+        112 -> to_signer(113, :pqc_forget_key, 3);
+        113 -> to_signer(114, :pqc_mldsa_sign, 2);
         _: int64 -> ended()
     }
 }
@@ -120,6 +139,15 @@ fn start_kk(id: int64, handle: int64, peer: string) -> atom {
 fn ask(id: int64, op: atom, key_id: int64, data: string) -> atom {
     sequence proc[concurrency]
         _: boolean <- cast_registered(:pqc_session, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+    produces
+        pure :pqc_done
+    end
+}
+
+// A request to :pqc_signer; a signing signs the 3 bytes "abc".
+fn to_signer(id: int64, op: atom, key_id: int64) -> atom {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_signer, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "abc", key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
     produces
         pure :pqc_done
     end
