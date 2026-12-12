@@ -125,7 +125,9 @@ So a program is never told of an identity that would not survive a restart.
 back to `:pqc_session`, then sends `:pqc_restore_done`. So the identities are normally back before a program's
 first request. When `:pqc_session` alone is started again, it asks the store itself, once. Until they are
 back, `:pqc_session` answers every request except `:pqc_session_check_peer_key` with `:pqc_key_store_not_ready`,
-and the program sends the request again.
+and the program sends the request again. A program keeps only the handle of its identity: after a restart,
+`:pqc_session_identity` with that handle answers with the identity's public key once it is back (or
+`:pqc_unknown_key` if it was forgotten), and so also tells the program that `:pqc_session` is ready.
 
 **Forgetting.** Forgetting an identity goes the same way: `:pqc_session` forgets it at once and sends
 `:pqc_store_forget`. The store answers the program when the identity can no longer be read from the medium either.

@@ -23,9 +23,8 @@
 // A line is
 //   <request id> <operation> from <the actor that answered>: <answer> handle=<handle> data=<n> bytes
 //
-// Whether an identity is there is asked without changing anything: :pqc_handshake_start_kk with the identity's
-// handle and an empty peer key answers :pqc_unknown_key when the handle names nothing, and :pqc_bad_key_length
-// when it names an identity.
+// Whether an identity is there is asked with :pqc_session_identity, which changes nothing: it answers
+// :pqc_unknown_key when the handle names nothing, and the identity's encapsulation key when it names one.
 //
 // Request 1 asks whether identity 2 is there. In the first run it is not (the store is new):
 //   2 to 4     three identities, handles 1, 2 and 3: each answered only when its record is durable
@@ -76,7 +75,7 @@ fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string },
 // The request after an answer: after request 1, the first run's script or the second's.
 fn following(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     case answer.id == 1 of {
-        true -> case answer.answer == :pqc_bad_key_length of {
+        true -> case answer.answer == :pqc_done of {
             true -> 101;
             false -> 1
         };
@@ -125,7 +124,7 @@ fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem
 }
 
 fn probe(id: int64, handle: int64) -> atom {
-    start_kk(id, handle, "")
+    ask(id, :pqc_session_identity, handle, "")
 }
 
 fn start_kk(id: int64, handle: int64, peer: string) -> atom {
