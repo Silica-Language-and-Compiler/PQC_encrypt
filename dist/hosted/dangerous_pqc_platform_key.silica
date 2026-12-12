@@ -18,8 +18,9 @@
 // dangerous_pqc_platform_key: the key-encryption keys (KEKs) of the key store, held by the platform, reached
 // through foreign functions (docs/key-store.md). The C behind them is in the platform pack:
 //   platforms/macos-applesilicon   the login Keychain: a generic-password item per KEK, usable on this device only
-// Linux has none yet (its platform key is to be a TPM 2.0), so its pack takes the key store's (:memory) form and
-// this module is not in a Linux package. The wrapper is built into
+//   platforms/linux                a TPM 2.0: an NV index per KEK, in the owner's range; a software TPM (swtpm)
+//                                  where the machine has none
+// The wrapper is built into
 // dangerous_exposure_source/lib/libsilica_pqc_platform_key.a beside the program (tools/build_app.sh).
 //
 // A KEK is never given to Silica code as a string. load or create leaves it in the calling thread's own copy in

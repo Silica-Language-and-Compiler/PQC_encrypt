@@ -20,7 +20,10 @@ storage carriers, and the compiler's builtins, among them `random_bytes`. On mac
 platform's Keychain (the Security framework: `SecItemAdd`, `SecItemCopyMatching`, `SecItemDelete` and
 `SecRandomCopyBytes`) through a foreign-function wrapper in the platform pack,
 `platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, to keep its
-key-encryption keys; it does no cryptography there.
+key-encryption keys; it does no cryptography there. On Linux it reaches a TPM 2.0 through tpm2-tss (`libtss2-esys`
+and `libtss2-tctildr`: NV_DefineSpace, NV_Write, NV_Read, NV_UndefineSpace, and `getrandom` for the key) in
+`platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, for the same purpose; it asks
+the TPM for no cryptography either.
 
 ## 2. Protocols
 
@@ -57,7 +60,7 @@ Every secret is made inside the extension and kept there. No request brings a se
 program holds only handles, public keys and answers. Silica clears a message's memory when it is released, and a
 secret's when it leaves an actor's state. The key store (`:pqc_key_store`, docs/key-store.md) keeps
 `:pqc_session`'s identities and `:pqc_signer`'s ML-DSA-87 key pairs as their seeds: on macOS wrapped with
-AES-256-GCM under a key-encryption key the platform holds, in a file; on Linux in the store's memory, unwrapped.
+AES-256-GCM under a key-encryption key the platform holds (the Keychain on macOS, a TPM 2.0 on Linux), in a file.
 On the boards it keeps only the identities, and the signer keeps its keys itself. The other actors' keys are lost
 when the actor is restarted.
 
@@ -75,8 +78,8 @@ when the actor is restarted.
 | SEEC key | Secret key, 32 bytes, made with each identity and used for nothing else | `:pqc_session` | `lib/actors/pqc_session.silica` |
 | Session transport keys | Two 32-byte keys from the handshake's Split, each with a 64-bit counter; a session stops at 2^32 messages | `:pqc_session`, under the session's handle | `lib/noise/pqc_pqnoise.silica` |
 | Hand-over token | 32 random bytes, drawn when the PqcKeys supervisor starts; given only to the actors that pass secrets to one another | `:pqc_kem`, `:pqc_key_deriver`, `:pqc_cipher`, `:pqc_session`, `:pqc_key_store` | `lib/groups/PqcKeys.silica.in` |
-| Key store key-encryption key | Secret key, 32 bytes (AES-256); one per generation, destroyed when a forget moves the store to the next; macOS only | The Keychain, usable on this device only | `platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, `tools/gen_key_store.py` |
-| Key store wrapped record | An identity's seed and SEEC key, sealed with AES-256-GCM under the key-encryption key; header, nonce, ciphertext, tag; macOS only (Linux and the boards keep the seeds in the store's memory, unwrapped) | `pqc_keys.sildat` (mode 0600) | `lib/store/pqc_key_wrap.silica` |
+| Key store key-encryption key | Secret key, 32 bytes (AES-256); one per generation, destroyed when a forget moves the store to the next; macOS and Linux | macOS: the Keychain, usable on this device only. Linux: an NV index of a TPM 2.0 in the owner's range, readable by any process that may open the TPM (a software TPM's state file where the machine has no TPM) | `platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, `platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, `tools/gen_key_store.py` |
+| Key store wrapped record | An identity's seed and SEEC key, sealed with AES-256-GCM under the key-encryption key; header, nonce, ciphertext, tag; macOS and Linux (the boards keep the seeds in the store's memory, unwrapped) | `pqc_keys.sildat` (mode 0600) | `lib/store/pqc_key_wrap.silica` |
 
 ## 5. Certificates
 
@@ -105,5 +108,5 @@ None.
 | ML-DSA-87 signatures | Public | Authenticity of signed data | As long as signatures are checked | Post-quantum: ML-DSA-87 |
 | HSS/LMS verification | Public | Authenticity of firmware signed elsewhere | As long as the firmware is used | Post-quantum: hash-based |
 | PQNoise sessions | Handshake and transport messages cross to peers | Mutual authentication, confidentiality and integrity between two parties | The length of a session | Post-quantum: ML-KEM-1024; PRP-SEEC guards against a readable random source |
-| Key store | At rest on macOS: the file `pqc_keys.sildat` (mode 0600) and Keychain items; in memory elsewhere | Long-term identities across restarts | Until forgotten; a forget destroys the key-encryption key (crypto-erasure) | Not applicable; never sent |
+| Key store | At rest on macOS and Linux: the file `pqc_keys.sildat` (mode 0600) and Keychain items or TPM NV indices; in memory on the boards | Long-term identities across restarts | Until forgotten; a forget destroys the key-encryption key (crypto-erasure) | Not applicable; never sent |
 | Release checksum | Public | Integrity of a download | Each release, indefinitely | Not applicable; no signature |

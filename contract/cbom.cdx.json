@@ -806,13 +806,17 @@
           {
             "location": "platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c",
             "symbol": "SecRandomCopyBytes"
+          },
+          {
+            "location": "platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c",
+            "symbol": "getrandom"
           }
         ]
       },
       "properties": [
         {
           "name": "silica:used-in",
-          "value": "Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce; on macOS the key store's key-encryption keys come from SecRandomCopyBytes, in the platform pack's Keychain wrapper"
+          "value": "Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce; the key store's key-encryption keys come from SecRandomCopyBytes on macOS, in the platform pack's Keychain wrapper, and from getrandom on Linux, in its TPM wrapper"
         },
         {
           "name": "silica:note",
@@ -1177,7 +1181,7 @@
         },
         {
           "name": "silica:data-lifetime",
-          "value": "kept by :pqc_signer and, on macOS and Linux, by the key store (:pqc_key_store) as its seed: on macOS wrapped under a key-encryption key, until forgotten, across restarts of the program; on Linux in the store's memory, until forgotten or the program ends; on the boards in :pqc_signer's state only, until forgotten or the actor is restarted (docs/key-store.md)"
+          "value": "kept by :pqc_signer and, on macOS and Linux, by the key store (:pqc_key_store) as its seed: on macOS and Linux wrapped under a key-encryption key, until forgotten, across restarts of the program; on the boards in :pqc_signer's state only, until forgotten or the actor is restarted (docs/key-store.md)"
         },
         {
           "name": "silica:hndl",
@@ -1255,7 +1259,7 @@
         },
         {
           "name": "silica:data-lifetime",
-          "value": "kept by :pqc_session and by the key store (:pqc_key_store): on macOS as its seed wrapped under a key-encryption key, until forgotten, across restarts of the program; on Linux and the boards as its seed in the store's memory, until forgotten or the program ends (docs/key-store.md)"
+          "value": "kept by :pqc_session and by the key store (:pqc_key_store): on macOS and Linux as its seed wrapped under a key-encryption key, until forgotten, across restarts of the program; on the boards as its seed in the store's memory, until forgotten or the program ends (docs/key-store.md)"
         },
         {
           "name": "silica:hndl",
@@ -1437,6 +1441,10 @@
             "symbol": "silica_pqc_kek_create"
           },
           {
+            "location": "platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c",
+            "symbol": "silica_pqc_kek_create"
+          },
+          {
             "location": "lib/actors/dangerous_pqc_key_store.silica",
             "symbol": "fn kek_words("
           }
@@ -1449,11 +1457,11 @@
         },
         {
           "name": "silica:exposure",
-          "value": "internal; on macOS held by the Keychain (kSecAttrAccessibleWhenUnlockedThisDeviceOnly), given to Silica as four 64-bit words into a buffer that is zeroised after use"
+          "value": "internal; on macOS held by the Keychain (kSecAttrAccessibleWhenUnlockedThisDeviceOnly), on Linux by a TPM 2.0 in an NV index of the owner's range (readable by any process that may open the TPM; a software TPM's state file where the machine has none), given to Silica as four 64-bit words into a buffer that is zeroised after use"
         },
         {
           "name": "silica:data-lifetime",
-          "value": "until the next forget, which destroys it; macOS only (on Linux and the boards the store is memory, and its secrets are not wrapped)"
+          "value": "until the next forget, which destroys it; macOS and Linux (on the boards the store is memory, and its secrets are not wrapped)"
         },
         {
           "name": "silica:hndl",
@@ -1495,7 +1503,7 @@
         },
         {
           "name": "silica:exposure",
-          "value": "at rest on macOS: the file pqc_keys.sildat (mode 0600, locked while open); on Linux and the boards the store keeps the seeds in its state, in memory, unwrapped"
+          "value": "at rest on macOS and Linux: the file pqc_keys.sildat (mode 0600, locked while open); on the boards the store keeps the seeds in its state, in memory, unwrapped"
         },
         {
           "name": "silica:data-lifetime",

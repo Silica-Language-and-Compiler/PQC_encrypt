@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Generate the key store actor, :pqc_key_store, in its two forms (docs/key-store.md).
 
-  lib/actors/dangerous_pqc_key_store.silica             hosts: a (:backing) store, the KEK held by the platform
-                                                        through dangerous_pqc_platform_key (FFI; the C is in
-                                                        each platform pack, platforms/<target>/)
-  boards/<board>/lib/pqc_key_store.silica               boards and Linux: a (:memory) store, the KEK made at
-  platforms/linux/lib/pqc_key_store.silica              random when the actor starts and held in its state, until
-                                                        the boards have :flash_region (docs/needed-silica-changes.md,
-                                                        item 24) and Linux a TPM 2.0
+  lib/actors/dangerous_pqc_key_store.silica             hosts (macOS, Linux): a (:backing) store, the KEK held by
+                                                        the platform through dangerous_pqc_platform_key (FFI; the
+                                                        C is in each platform pack, platforms/<platform>/: the
+                                                        Keychain on macOS, a TPM 2.0 on Linux)
+  boards/<board>/lib/pqc_key_store.silica               boards: a (:memory) store, the secrets held in its state,
+                                                        until the boards have :flash_region
+                                                        (docs/needed-silica-changes.md, item 24)
 
 The two differ only in the medium, the type of the carrier's reference and the platform step that gets, makes
 and destroys a KEK; the rest, the log format, the generations and the protocol with :pqc_session, is the same
@@ -23,13 +23,12 @@ sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent
 LICENSE = (ROOT / "lib" / "mac" / "pqc_hmac.silica").read_text().split("-}\n")[0] + "-}\n\n"
-# The packs that take the (:memory) form: the boards, and Linux, which has no platform key the extension can
-# reach yet (a TPM 2.0 is planned; docs/key-store.md).
+# The packs that take the (:memory) form: the boards, which have no storage carrier in flash yet.
 # The actors whose secrets each form keeps, with their kinds. On the boards :pqc_signer keeps its keys itself: on the
 # Nucleo it has no heap to spare for the store's copies (docs/key-store.md).
 HOSTED_OWNERS = "session:1,signer:2"
-MEMORY_OWNERS = {"STM32-L476RG_raw": "session:1", "ESP32-S3_raw": "session:1", "linux": "session:1,signer:2"}
-MEMORY_PACKS = [ROOT / "boards" / "STM32-L476RG_raw", ROOT / "boards" / "ESP32-S3_raw", ROOT / "platforms" / "linux"]
+MEMORY_OWNERS = {"STM32-L476RG_raw": "session:1", "ESP32-S3_raw": "session:1"}
+MEMORY_PACKS = [ROOT / "boards" / "STM32-L476RG_raw", ROOT / "boards" / "ESP32-S3_raw"]
 
 REQ = ("{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, "
        "nonce: string, length: int64, key_id: int64 }")
@@ -62,8 +61,8 @@ HOSTED = {
 // file readable and writable by its owner alone (mode 0600) and holds an exclusive lock on it while the store
 // is open. The key-encryption key of each generation is held by the platform, reached through
 // dangerous_pqc_platform_key, whose C is in the platform pack: on macOS a Keychain item usable on this device
-// only (platforms/macos-applesilicon). Linux has no platform key the extension can reach yet, so its pack takes
-// the (:memory) form instead, and writes nothing to disk (docs/key-store.md).
+// only (platforms/macos-applesilicon); on Linux an NV index of a TPM 2.0 (platforms/linux), a software TPM
+// where the machine has none (docs/key-store.md).
 //
 // This module starts a (:backing) carrier and calls foreign functions, so it is a dangerous module, and so is
 // every module that uses it, up to the program's own (Silica's rule E4021): on a host the extension's group
@@ -79,7 +78,7 @@ BOARD = {
     "medium": """\
 // The medium: memory, the actor's own state. This is the form for the boards until they have a storage carrier in
 // flash (:flash_region, docs/needed-silica-changes.md item 24) and, on the ESP32-S3, flash encryption under an
-// eFuse key; and for Linux until its platform key, a TPM 2.0, is written. Silica's own (:memory) carrier is not
+// eFuse key. Silica's own (:memory) carrier is not
 // provided on the boards (E2410). Nothing in it survives the program: what it gives is that a secret survives
 // a restart of its owner. Its secrets are not wrapped: a key-encryption key held in the same memory as what
 // it wraps would protect nothing, and the owner's rule (wrap what goes to a medium) is for what leaves memory.

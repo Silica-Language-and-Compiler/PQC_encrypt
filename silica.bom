@@ -29,7 +29,7 @@ effects = ["concurrency", "entropy", "mem(normal)", "transport"]   # the effects
 
 [modules]
 source = "dist/hosted"             # the hosted package (tools/package.py) for macOS, where the root is dangerous_PqcEncrypt;
-                                   # dist/linux holds the one for Linux (AArch64, x86-64), whose root is PqcEncrypt
+                                   # dist/linux holds the one for Linux (AArch64, x86-64), with the same root
                                    # (docs/packaging.md); both are in a release
 exports = ["dangerous_PqcEncrypt", "PqcReady"]   # the modules programs `use`: the root, which starts the actors, and its wait
 

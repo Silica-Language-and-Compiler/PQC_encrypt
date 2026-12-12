@@ -30,7 +30,7 @@
 //
 // The medium: memory, the actor's own state. This is the form for the boards until they have a storage carrier in
 // flash (:flash_region, docs/needed-silica-changes.md item 24) and, on the ESP32-S3, flash encryption under an
-// eFuse key; and for Linux until its platform key, a TPM 2.0, is written. Silica's own (:memory) carrier is not
+// eFuse key. Silica's own (:memory) carrier is not
 // provided on the boards (E2410). Nothing in it survives the program: what it gives is that a secret survives
 // a restart of its owner. Its secrets are not wrapped: a key-encryption key held in the same memory as what
 // it wraps would protect nothing, and the owner's rule (wrap what goes to a medium) is for what leaves memory.

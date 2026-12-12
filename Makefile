@@ -10,7 +10,7 @@
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat, pqnoise_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat, session_actor_kat: the actors, by message, built against the hosted package
-#                   - key_store_kat: the key store across a restart, one program run twice on one store (macOS only)
+#                   - key_store_kat: the key store across a restart, one program run twice on one store
 #                   - actor_board_kat: actor_kat with a long message of 10,000 bytes, not 1,000,000, so that it fits on a board
 #                     (written by tests/actor_board_kat/make.py)
 #                   - acvp_aes, acvp_hash, acvp_mlkem, acvp_mldsa, acvp_lms: NIST's published test vectors (make acvp runs only these)
@@ -22,6 +22,11 @@
 # SILICA_COMPILER overrides the compiler (default: ../silica/binaries/silica-compiler).
 
 SILICA_COMPILER_PATH := $(or $(SILICA_COMPILER),$(abspath ../silica/binaries/silica-compiler))
+
+# On Linux the key store keeps its KEKs in a TPM 2.0 (docs/key-store.md). A test is built and run against a fresh
+# software TPM (tools/swtpm.sh), which it leaves behind, unless PQC_TPM_TCTI names a TPM to use instead
+# (PQC_TPM_TCTI=device:/dev/tpmrm0 make key_store_kat runs it against the machine's own).
+TPM := $(if $(and $(filter Linux,$(shell uname -s)),$(if $(PQC_TPM_TCTI),,yes)),$(CURDIR)/tools/swtpm.sh run,)
 
 # NIST's published test vectors (tests/acvp/vectors, fetched by tools/fetch_acvp.py), run by generated programs.
 ACVP_TESTS := acvp_aes acvp_hash acvp_mlkem acvp_mldsa acvp_lms
@@ -78,9 +83,9 @@ hosted_private_check:
 # An actor test opens the key store in its directory (pqc_keys.sildat, and on macOS its KEKs in the Keychain):
 # each run begins from none and leaves none (tools/forget_test_store.py).
 $(TESTS):
-	@tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }
+	@$(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }
 	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat
-	@cd tests/$@ && python3 expected.py > want.txt && ./$@ < /dev/null > got.txt 2> err.txt || { echo "FAIL $@: the program exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }
+	@cd tests/$@ && python3 expected.py > want.txt && $(TPM) ./$@ < /dev/null > got.txt 2> err.txt || { echo "FAIL $@: the program exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }
 	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat
 	@if diff -q tests/$@/want.txt tests/$@/got.txt > /dev/null; then \
 		echo "PASS $@ ($$(wc -l < tests/$@/got.txt | tr -d ' ') lines)"; \
@@ -88,14 +93,14 @@ $(TESTS):
 		echo "FAIL $@"; diff tests/$@/want.txt tests/$@/got.txt | head -20; exit 1; \
 	fi
 
-# The key store across a restart: the same program run twice on one store. Only where the store outlives the
-# program, which needs a platform key: macOS (the Keychain). On Linux and the boards the store is in memory.
+# The key store across a restart: the same program run twice on one store, with its KEKs in the Keychain
+# (macOS) or a TPM 2.0 (Linux: one software TPM for both runs, unless PQC_TPM_TCTI names one). The boards'
+# store is in memory, so this is a host test.
 key_store_kat: package
-	@if [ "$$(uname -s)" != Darwin ]; then echo "SKIP $@ (a key store that outlives the program needs a platform key: macOS for now)"; exit 0; fi; \
-	tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
+	@$(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
 	python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat; \
 	cd tests/$@ && python3 expected.py > want.txt && : > got.txt && \
-	for run in 1 2; do ./$@ < /dev/null >> got.txt 2> err.txt || { echo "FAIL $@: run $$run exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }; done; \
+	$(TPM) sh -c 'for run in 1 2; do ./$@ < /dev/null >> got.txt 2> err.txt || { echo "FAIL $@: run $$run exited with status $$?"; cat err.txt; exit 1; }; done' || { python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }; \
 	python3 ../../tools/forget_test_store.py pqc_keys.sildat; \
 	if diff -q want.txt got.txt > /dev/null; then echo "PASS $@ ($$(wc -l < got.txt | tr -d ' ') lines, two runs)"; else echo "FAIL $@"; diff want.txt got.txt | head -20; exit 1; fi
 
