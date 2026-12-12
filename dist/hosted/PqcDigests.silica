@@ -28,7 +28,7 @@
 //   :pqc_hasher   SHA-384 and SHA-512, the hashes of CNSA 2.0 (pqc_hasher.silica)
 //
 // Every actor of the extension takes and answers with the extension's one message record:
-//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+//   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // These actors keep nothing between requests; their state is a number they do not use.
 //
 // This supervisor lists its actors in init, so when it is restarted it comes back with all of them.
@@ -54,7 +54,7 @@ fn init(initial_state: int64) -> (
             id: atom,
             agent_type: :worker | :supervisor,
             initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -74,7 +74,7 @@ fn init(initial_state: int64) -> (
             id: atom,
             agent_type: :worker | :supervisor,
             initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -110,7 +110,7 @@ fn PqcDigests_child_start(initial_state: int64) -> (
             id: atom,
             agent_type: :worker | :supervisor,
             initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,

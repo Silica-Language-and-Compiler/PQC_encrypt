@@ -15,6 +15,24 @@ The algorithms are Silica extensions (reusable packages written in Silica), plus
 
 The algorithm list comes from [PQC-Gap-Analysis](https://github.com/Silica-Language-and-Compiler/PQC-Gap-Analysis).
 
+## What PQC_encrypt does, and what the program using it does
+
+PQC_encrypt owns every secret and every cryptographic step. The program that uses it owns every decision about trust, every link, and the life of each connection. Neither does the other's part.
+
+| | PQC_encrypt | The program |
+|---|---|---|
+| **Long-term keys** | Makes them from its own random source, keeps them, never gives a private key out; keeps them across restarts, wrapped under a key the platform holds (docs/key-store.md) | Keeps the handle of each identity and key pair, and the public keys it is given |
+| **Handshakes** | PQNoise pqKK and pqIK exactly as published; says in every answer whether the peer is authenticated yet | Chooses the pattern and the prologue for each peer; acts on nothing a peer sent until the peer is authenticated |
+| **Sessions** | Session keys and counters, sealing and opening in order, the 2^32-message limit, wiping a session's keys when it is forgotten | Decides when a session ends (close, timeout, error, a message that fails to open) and asks for it to be forgotten, on every path |
+| **Whom to trust** | Nothing: it has no list of peers and asks nobody. It checks only that a key is well formed | Which peers it talks to, how it learns and pins their keys, what each may do, and when that ends |
+| **Signatures** | ML-DSA-87 signing and verification, with a context string | What is signed, its format, and refusing a signed thing used twice |
+| **Carrying bytes** | Nothing: bytes in and out, at most 65,535 bytes a message | The link (TCP, serial, radio), framing, cutting larger data into messages and joining it again, order and resending |
+| **Load** | No fixed limit on what it holds; each module header says what a handshake or session costs, and no work is done for a step until the program asks for it | Limits how many handshakes and sessions it begins and accepts, and how often |
+| **Names for peers** | The public key itself | Any name it derives from a key, such as a hash of it (the hasher computes SHA-384 and SHA-512) |
+| **Platforms** | The packages for macOS, Linux and the boards, and their tests | Which package it builds against |
+
+What PQC_encrypt gives a program is CNSA 2.0 algorithms and a published protocol that it cannot misuse into exposing a key. What it cannot give is judgment about whom to trust: a session with the wrong peer is perfectly encrypted. The optional partner protocol in [docs/partner-protocol.md](docs/partner-protocol.md), not built yet, would add a controller that decides trust for a set of devices; a program that decides trust itself does not need it.
+
 ## How an application uses it
 
 The extension is a small supervision tree of its own actors. A program starts it and sends the actors requests by their registered names. A request is cast and the answer is cast back, so the requester is never blocked while the work is done.
@@ -50,10 +68,10 @@ A program's own actors keep whatever state type they like. Only the message reco
 Requests and answers are one record:
 
 ```silica
-{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 ```
 
-A request names the operation in `op` (for example `:pqc_sha512`), puts the bytes in `data`, and gives the registered name to answer in `reply_to`. The answer echoes `op` and `id`, and carries `:pqc_done` and the result, or an atom that says why there is no result (for example `:pqc_unknown_key` or `:pqc_gcm_tag_mismatch`). Each actor's module header lists its operations, the fields each one reads, and its answers. An actor that asks the extension for work has this record as its own message type, because the answers are cast back to it.
+A request names the operation in `op` (for example `:pqc_sha512`), puts the bytes in `data`, and says where the answer goes: a registered name in `reply_to`, or `:none` there and the asking actor's own reference (`self()`) in `reply`. An actor that answers by name puts its own reference in `reply` too; it is echoed and not used. So a program can ask from as many actors as it likes, none of them registered, such as one per connection. A cast to a reference whose actor has ended is dropped, and the extension's actor goes on. The answer echoes `op` and `id`, and carries `:pqc_done` and the result, or an atom that says why there is no result (for example `:pqc_unknown_key` or `:pqc_gcm_tag_mismatch`). Each actor's module header lists its operations, the fields each one reads, and its answers. An actor that asks the extension for work has this record as its own message type, because the answers are cast back to it.
 
 ### Keys stay inside the extension
 

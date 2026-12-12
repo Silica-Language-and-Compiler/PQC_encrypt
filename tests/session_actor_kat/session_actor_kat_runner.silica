@@ -27,6 +27,9 @@
 // payloads and the plaintexts, which must be the ones that went in. Some lines end with a check the test makes
 // itself: that both sides got the same handshake hash, and whose key a responder of pqIK was given.
 //
+// Every request asks for its answer by reference (reply_to :none, reply this actor's own reference), as an
+// actor without a registered name must; the other actor tests ask by name.
+//
 // The script never sees a secret: identities, handshakes and sessions are handles. A is identity 1, B is 2,
 // and C, 3, is a party B was told nothing about.
 //
@@ -69,7 +72,7 @@ export run/2;
 // The state is the id of the last answer acted on, and what earlier answers gave that later requests need,
 // under these numbers: 1, 2, 3 the encapsulation keys of A, B and C; 4 a message 1; 5 a message 2; 6 another
 // message 1; 7, 8 and 10 transport messages; 9 a handshake hash.
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, asked(state, message));
         false -> case message.answer == :pqc_key_store_not_ready of {
@@ -82,15 +85,15 @@ fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
 // :pqc_session answers :pqc_key_store_not_ready until the identities kept in the key store are back, which is
 // usually done before the first request, as the group wakes it when it starts; the same request is sent again,
 // and the answer is not shown.
-fn asked_again(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn asked_again(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
-        _: atom <- next_request(state, { op: answer.op, id: answer.id - 1, reply_to: answer.reply_to, answer: answer.answer, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 })
+        _: atom <- next_request(state, { op: answer.op, id: answer.id - 1, reply_to: answer.reply_to, reply: answer.reply, answer: answer.answer, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 })
     produces
         pure state
     end
 }
 
-fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
         _: atom <- show(state, answer)
     produces
@@ -99,7 +102,7 @@ fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string },
 }
 
 // Sends the request that follows this answer; after the last answer, ends the program.
-fn asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
         _: atom <- next_request(state, answer)
     produces
@@ -129,7 +132,7 @@ fn keep(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)
     end
 }
 
-fn remembered(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn remembered(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     case answer.id of {
         1 -> keep(state, 1, answer.data);
         2 -> keep(state, 2, answer.data);
@@ -250,23 +253,23 @@ fn row(id: int64) -> string {
     }
 }
 
-fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id >= 80 of {
         true -> ended();
         false -> asked_row(state, answer, answer.id + 1, row(answer.id + 1))
     }
 }
 
-fn asked_row(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, id: int64, r: string) -> atom {
+fn asked_row(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, id: int64, r: string) -> atom {
     ask(id, op_of(number(r, 0, 2)), number(r, 3, 2), { data: value_of(state, answer, r, 6), key: value_of(state, answer, r, 23), info: info_of(number(r, 40, 1)) })
 }
 
 // The value whose kind is in column `at`, followed by n, m and a.
-fn value_of(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, r: string, at: int64) -> string {
+fn value_of(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, r: string, at: int64) -> string {
     value(state, answer, number(r, at, 1), number(r, at + 2, 5), number(r, at + 8, 4), number(r, at + 13, 3))
 }
 
-fn value(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, kind: int64, n: int64, m: int64, a: int64) -> string {
+fn value(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, kind: int64, n: int64, m: int64, a: int64) -> string {
     case kind of {
         1 -> answer.data;
         2 -> pattern(n, m, a);
@@ -315,7 +318,7 @@ fn digits(r: string, i: int64, stop: int64, v: int64) -> int64 {
 
 fn ask(id: int64, op: atom, key_id: int64, fields: { data: string, key: string, info: string }) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_session, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: fields.data, key: fields.key, info: fields.info, nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_session, { op: op, id: id, reply_to: :none, reply: self(), answer: :pqc_request, data: fields.data, key: fields.key, info: fields.info, nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -448,7 +451,7 @@ fn whole(id: int64) -> boolean {
     }
 }
 
-fn show(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn show(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[device_io]
         _: atom <- print_int64(answer.id);
         print(" ");
@@ -475,7 +478,7 @@ fn show(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)
 // What the test checks itself: after the initiator finishes (7, 46), that its handshake hash is the one the
 // responder was given; after a responder reads a pqIK message 1 (44, 56), whose key it was told; for B's identity (77), that its
 // key is the one it was made with.
-fn show_checks(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn show_checks(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id of {
         7 -> show_check(" same handshake hash ", same(answer.info, find(state.kept, 9)));
         46 -> show_check(" same handshake hash ", same(answer.info, find(state.kept, 9)));

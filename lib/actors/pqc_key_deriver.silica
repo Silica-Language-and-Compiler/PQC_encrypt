@@ -28,11 +28,11 @@
 // message's memory when it is released, and a key's when it leaves the state.
 //
 // The extension's one message record, for requests and answers:
-//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+//   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // and the state record of the actors that keep keys (the group PqcKeys), a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
-// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to or, when reply_to is :none, to the reference in reply, with op and id echoed)
 //   :pqc_hkdf_extract_sha384/512     key_id: the input keying material; data: the salt (may be empty).
 //                                    Keeps the PRK. Answer key_id: its handle.
 //   :pqc_hkdf_expand_sha384/512      key_id: a PRK (48 or 64 bytes); info: the context; length: bytes wanted.
@@ -67,7 +67,7 @@ use pqc_hmac, pqc_hkdf, pqc_strings;
 export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
-fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case is_handover(request, state.keys) of {
         true -> taken_over(request, state);
         false -> case request.answer == :pqc_handoff of {
@@ -90,7 +90,7 @@ fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
 }
 
 // Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
-fn is_handover(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+fn is_handover(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
     case request.answer == :pqc_handoff of {
         false -> false;
         true -> same_token(request.nonce, token_of(keys))
@@ -124,7 +124,7 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
 // A hand-over from another actor of the extension (:pqc_kem): the secret is in `key`, and op, id, reply_to and
 // data are the requester's. Keeps the secret and answers the requester in the other actor's place, with the
 // handle and the data.
-fn taken_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn taken_over(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, :pqc_done, request.data, state.next)
     produces
@@ -132,7 +132,7 @@ fn taken_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data
     end
 }
 
-fn served(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn served(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
         :pqc_hkdf_extract_sha384 -> with_secret(request, state, :pqc_extract, :pqc_sha384);
         :pqc_hkdf_extract_sha512 -> with_secret(request, state, :pqc_extract, :pqc_sha512);
@@ -150,16 +150,16 @@ fn served(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 }
 
 // Casts the answer to a request back to the actor it names.
-fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
-    sequence proc[concurrency]
-        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_key_deriver, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+fn reply(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+    sequence
+        _: boolean <- answered_to(request.reply_to, request.reply, { op: request.op, id: request.id, reply_to: :pqc_key_deriver, reply: request.reply, answer: answer, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id })
     produces
         pure :pqc_done
     end
 }
 
 // Answers a request that is not done, with the reason. The state does not change.
-fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn refuse(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, why, "", 0)
     produces
@@ -214,7 +214,7 @@ fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> Li
 }
 
 // Keeps a secret and answers with its handle.
-fn kept(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn kept(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, :pqc_done, "", state.next)
     produces
@@ -223,7 +223,7 @@ fn kept(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: stri
 }
 
 // Every other request works on the secret that key_id names: find it, or say that there is none.
-fn with_secret(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn with_secret(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     held: { found: boolean, key: string } <- find(state.keys, request.key_id);
     case held.found of {
         false -> refuse(request, state, :pqc_unknown_key);
@@ -238,7 +238,7 @@ fn with_secret(request: { op: atom, id: int64, reply_to: atom, answer: atom, dat
     }
 }
 
-fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, answer: atom, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn answered(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, answer: atom, data: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, answer, data, request.key_id)
     produces
@@ -254,7 +254,7 @@ fn digest_bytes(hash: :pqc_sha512 | :pqc_sha384) -> int64 {
 }
 
 // HKDF-Expand from the PRK. The output is kept here, or, for a cipher key, handed to :pqc_cipher.
-fn expanded(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn expanded(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length_bytes(prk) == digest_bytes(hash) of {
         false -> refuse(request, state, :pqc_bad_key_length);
         true -> case length < 0 of {
@@ -267,14 +267,14 @@ fn expanded(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: 
 // RFC 5869 allows at most 255 blocks of output. A longer request is refused here, before anything is allocated
 // for it: the length comes from the request, so allocating first would let any sender make this actor allocate
 // as much as it asked for (on a board, more than it has).
-fn within_limit(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn within_limit(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length > 255 * digest_bytes(hash) of {
         true -> refuse(request, state, :pqc_hkdf_output_too_long);
         false -> expanded_to(request, state, expand(hash, prk, request.info, length))
     }
 }
 
-fn expanded_to(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn expanded_to(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case made.answer == :pqc_done of {
         false -> refuse(request, state, made.answer);
         true -> case request.op == :pqc_derive_cipher_key_sha384 or request.op == :pqc_derive_cipher_key_sha512 of {
@@ -288,9 +288,9 @@ fn expanded_to(request: { op: atom, id: int64, reply_to: atom, answer: atom, dat
 // cipher has the key before any request that names the handle can reach it. The key is not kept here.
 // :pqc_cipher is always in a package that has this actor (tools/package.py adds it), and it is in the same
 // group, so it is there to take the key.
-fn handed_over(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn handed_over(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, answer: :pqc_handoff, data: "", key: key, info: "", nonce: token_of(state.keys), length: 0, key_id: state.next } impl ActorMessage {});
+        _: boolean <- cast_registered(:pqc_cipher, { op: :pqc_cipher_keep_key, id: request.id, reply_to: request.reply_to, reply: request.reply, answer: :pqc_handoff, data: "", key: key, info: "", nonce: token_of(state.keys), length: 0, key_id: state.next } impl ActorMessage {});
         _: atom <- reply(request, :pqc_done, "", state.next)
     produces
         pure (:no_reply, { next: state.next + 1, keys: state.keys })
@@ -488,5 +488,31 @@ fn hmac512(key_text: string, message: string) -> string {
         _: atom <- zeroize(rk, key)
     produces
         pure tag
+    end
+}
+
+// An answer goes to the actor named in reply_to or, when reply_to is :none, to the reference in reply. A cast to
+// a reference whose actor has ended returns false and changes nothing here, so a program whose asking actor
+// has gone does not stop this actor.
+fn answered_to(name: atom, back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    case name == :none of {
+        true -> answered_by_ref(back, message);
+        false -> answered_by_name(name, message)
+    }
+}
+
+fn answered_by_ref(back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast(back, message impl ActorMessage {})
+    produces
+        pure sent
+    end
+}
+
+fn answered_by_name(name: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast_registered(name, message impl ActorMessage {})
+    produces
+        pure sent
     end
 }

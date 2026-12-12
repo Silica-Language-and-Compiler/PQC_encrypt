@@ -33,7 +33,7 @@
 
 export run/2;
 
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, waiting_for: int64) -> (:no_reply, int64) {
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, waiting_for: int64) -> (:no_reply, int64) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, waiting_for + ask_everything());
         false -> (:no_reply, show(message, waiting_for))
@@ -45,7 +45,7 @@ fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
 // Casts one request to :pqc_hasher. Returns 1, the number of answers it will bring.
 fn ask(op: atom, id: int64, data: string) -> int64 {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_hasher, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_hasher, { op: op, id: id, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
     produces
         pure 1
     end
@@ -82,7 +82,7 @@ fn ask_everything() -> int64 {
 // are asked one step at a time, after the answer before them, so that the hasher's mailbox never holds the long
 // message twice beside every pattern: on the Nucleo, asking everything at once ran the runner out of memory. The
 // hasher answers in the order it is asked, so the lines come out in the same order either way.
-fn follow_up(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn follow_up(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     case answer.id == 1000 and answer.op == :pqc_sha512 of {
         true -> ask(:pqc_sha384, long_length(), long_a());
         false -> case answer.id == long_length() of {
@@ -178,7 +178,7 @@ fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(
 
 // Prints the line for one answer and returns how many answers are still to come. At zero it tells the
 // program to end.
-fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, waiting_for: int64) -> int64 {
+fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, waiting_for: int64) -> int64 {
     sequence proc[device_io]
         print(atom_name(answer.op));
         _: atom <- show_label(answer.id);

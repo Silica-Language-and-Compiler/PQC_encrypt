@@ -36,14 +36,14 @@
 export run/2;
 
 // The state is the id of the last answer acted on.
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, last: int64) -> (:no_reply, int64) {
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, last: int64) -> (:no_reply, int64) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, last + step_after(message));
         false -> (:no_reply, shown_then_next(message))
     }
 }
 
-fn shown_then_next(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn shown_then_next(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     sequence
         _: atom <- show(answer)
     produces
@@ -53,7 +53,7 @@ fn shown_then_next(answer: { op: atom, id: int64, reply_to: atom, answer: atom, 
 
 // Sends the request, or the two requests, that follow this answer; after the last answer, ends the program.
 // Returns the id of the answer it acted on.
-fn step_after(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn step_after(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     sequence
         _: atom <- next_request(answer)
     produces
@@ -61,7 +61,7 @@ fn step_after(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data:
     end
 }
 
-fn next_request(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn next_request(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id of {
         0 -> ask(:pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
         1 -> ask(:pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
@@ -87,11 +87,15 @@ fn next_request(answer: { op: atom, id: int64, reply_to: atom, answer: atom, dat
     }
 }
 
-fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
-    { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
+    sequence proc[concurrency]
+        message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } <- { op: op, id: id, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+    produces
+        pure message
+    end
 }
 
-fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[concurrency]
         _: boolean <- cast_registered(to, message impl ActorMessage {})
     produces
@@ -163,7 +167,7 @@ fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(
 // The line for one answer. Keys, ciphertexts and tags are different on every run, because the key pair and the
 // encapsulation are random, so for them the line gives the length. The plaintext that comes out at the end
 // (answer 11) is the same on every run, and is printed.
-fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[device_io]
         _: atom <- print_int64(answer.id);
         print(" ");

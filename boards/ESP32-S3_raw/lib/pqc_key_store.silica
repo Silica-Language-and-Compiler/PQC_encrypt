@@ -47,7 +47,7 @@
 // same as the hosted form's:
 //   :pqc_store_keep      from an owner after it made a secret. key_id: its handle; length: its kind
 //                        (1 an identity, 2 an ML-DSA-87 key pair); data: the secret; key: the public key to answer with; answer: the
-//                        program's request op; id and reply_to: the program's. The secret is kept, handed back
+//                        program's request op; id, reply_to and reply: the program's. The secret is kept, handed back
 //                        to its owner, and the program is answered (:pqc_done, the public key, the handle).
 //   :pqc_store_forget    from an owner when a program forgets a secret. key_id: its handle. The secret is
 //                        dropped, and the program is answered :pqc_done.
@@ -62,9 +62,9 @@ module pqc_key_store;
 export store/2;
 
 // The behavior: a request with the group's token is done at once; anything else is dropped.
-fn store(msg: (:pqc, { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) | (:step, int64), state: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }) {
+fn store(msg: (:pqc, { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) | (:step, int64), state: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }) -> (:no_reply, { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }) {
     case msg of {
-        (:pqc, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> case same_token(req.nonce, state.token) of {
+        (:pqc, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> case same_token(req.nonce, state.token) of {
             false -> (:no_reply, state);
             true -> (:no_reply, done(state, req))
         };
@@ -72,7 +72,7 @@ fn store(msg: (:pqc, { op: atom, id: int64, reply_to: atom, answer: atom, data: 
     }
 }
 
-fn done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
+fn done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
     case req.op of {
         :pqc_store_keep -> kept_here(st, req);
         :pqc_store_forget -> forgotten_here(st, req);
@@ -81,24 +81,24 @@ fn done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int6
     }
 }
 
-fn kept_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
+fn kept_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
     _: boolean <- hand_over(st, req.length, req.key_id, req.data);
     _: boolean <- answer_program(req, :pqc_done);
     with_live(st, with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), with_kind(req.length, req.data)))
 }
 
-fn forgotten_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
+fn forgotten_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
     _: boolean <- answer_program(req, :pqc_done);
     with_live(st, without(st.live, slot(req.length, req.key_id)))
 }
 
-fn restored_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
+fn restored_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
     _: boolean <- given_back(st, req.length, st.live);
     _: boolean <- restore_done(st, req.length, 0);
     st
 }
 
-fn given_back(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, kind: int64, live: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+fn given_back(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, kind: int64, live: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
     case live of {
         []: List[{ id: int64, key: string }, mem(normal)] -> true;
         [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
@@ -111,8 +111,8 @@ fn given_back(st: { token: string, id: string, phase: atom, gen: int64, next_seq
     }
 }
 
-fn with_live(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, live: List[{ id: int64, key: string }, mem(normal)]) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
-    { token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }
+fn with_live(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, live: List[{ id: int64, key: string }, mem(normal)]) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
+    { token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }
 }
 
 // A kept secret: its kind (one byte), then the secret.
@@ -146,27 +146,53 @@ fn secret_of(kept: string) -> string {
 
 // The answer the owner would have given: from the owner, the program's op and id, the public key and the
 // handle when the answer is :pqc_done.
-fn answer_program(req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom) -> boolean {
-    sequence proc[concurrency]
-        r: boolean <- cast_registered(req.reply_to, { op: req.answer, id: req.id, reply_to: owner_of(req.length), answer: answer, data: case answer == :pqc_done of { true -> req.key; false -> "" }, key: "", info: "", nonce: "", length: 0, key_id: case answer == :pqc_done of { true -> req.key_id; false -> 0 } } impl ActorMessage {})
+fn answer_program(req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom) -> boolean {
+    sequence
+        r: boolean <- answered_to(req.reply_to, req.reply, { op: req.answer, id: req.id, reply_to: owner_of(req.length), reply: req.reply, answer: answer, data: case answer == :pqc_done of { true -> req.key; false -> "" }, key: "", info: "", nonce: "", length: 0, key_id: case answer == :pqc_done of { true -> req.key_id; false -> 0 } })
     produces
         pure r
     end
 }
 
-fn hand_over(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, kind: int64, handle: int64, secret: string) -> boolean {
+fn hand_over(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, kind: int64, handle: int64, secret: string) -> boolean {
     sequence proc[concurrency]
-        r: boolean <- cast_registered(owner_of(kind), { op: :pqc_restore_key, id: 0, reply_to: :pqc_key_store, answer: :pqc_handoff, data: secret, key: "", info: "", nonce: st.token, length: kind, key_id: handle } impl ActorMessage {})
+        r: boolean <- cast_registered(owner_of(kind), { op: :pqc_restore_key, id: 0, reply_to: :pqc_key_store, reply: st.idle.reply, answer: :pqc_handoff, data: secret, key: "", info: "", nonce: st.token, length: kind, key_id: handle } impl ActorMessage {})
     produces
         pure r
     end
 }
 
-fn restore_done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, kind: int64, status: int64) -> boolean {
+fn restore_done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, kind: int64, status: int64) -> boolean {
     sequence proc[concurrency]
-        r: boolean <- cast_registered(owner_of(kind), { op: :pqc_restore_done, id: 0, reply_to: :pqc_key_store, answer: :pqc_handoff, data: "", key: "", info: "", nonce: st.token, length: status, key_id: 0 } impl ActorMessage {})
+        r: boolean <- cast_registered(owner_of(kind), { op: :pqc_restore_done, id: 0, reply_to: :pqc_key_store, reply: st.idle.reply, answer: :pqc_handoff, data: "", key: "", info: "", nonce: st.token, length: status, key_id: 0 } impl ActorMessage {})
     produces
         pure r
+    end
+}
+
+// An answer goes to the actor named in reply_to or, when reply_to is :none, to the reference in reply. A cast to
+// a reference whose actor has ended returns false and changes nothing here, so a program whose asking actor
+// has gone does not stop this actor.
+fn answered_to(name: atom, back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    case name == :none of {
+        true -> answered_by_ref(back, message);
+        false -> answered_by_name(name, message)
+    }
+}
+
+fn answered_by_ref(back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast(back, message impl ActorMessage {})
+    produces
+        pure sent
+    end
+}
+
+fn answered_by_name(name: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast_registered(name, message impl ActorMessage {})
+    produces
+        pure sent
     end
 }
 

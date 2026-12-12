@@ -59,7 +59,7 @@ fn init(initial_state: int64) -> (
                         id: atom,
                         agent_type: :worker | :supervisor,
                         initial_state: { pk: string, sig: string },
-                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }),
+                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }),
                         restart: :permanent | :temporary | :transient,
                         shutdown: int64,
                         flavor: :plain | :dangerous,
@@ -98,7 +98,7 @@ fn init(initial_state: int64) -> (
                         id: atom,
                         agent_type: :worker | :supervisor,
                         initial_state: { pk: string, sig: string },
-                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }),
+                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }),
                         restart: :permanent | :temporary | :transient,
                         shutdown: int64,
                         flavor: :plain | :dangerous,
@@ -155,7 +155,7 @@ fn main() -> int64 {
         // must: on the Nucleo, a runner that kept its stack between messages left too little heap for the next ML-DSA
         // request (docs/boards.md).
         _: supervisor_ref <- spawn_registered_supervisor(PqcKatRoot, 0, :pqc_kat_root, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
-        _: boolean <- cast_registered(:pqc_kat_runner, { op: :pqc_kat_start, id: 0, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {});
+        _: boolean <- cast_registered(:pqc_kat_runner, { op: :pqc_kat_start, id: 0, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {});
         exit_code: int64 <- wait_for_exit()
     produces
         pure exit_code
