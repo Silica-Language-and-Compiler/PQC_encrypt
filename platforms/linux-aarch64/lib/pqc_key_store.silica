@@ -21,17 +21,18 @@
 //
 // The next line tells tools/package.py about this actor: the group that attaches it, and the actors whose
 // secrets it keeps, each with the kind of its records (a package that has one of them has the store).
-// pqc-store id=:pqc_key_store behavior=store group=PqcKeys owners=session:1
+// pqc-store id=:pqc_key_store behavior=store group=PqcKeys owners=session:1,signer:2
 //
 // What it keeps. The long-term secrets of the extension's actors, so that they outlive the actor that holds
-// them: today the identities of :pqc_session (the 64-byte ML-KEM-1024 seed d | z of FIPS 203 and the 32-byte
-// SEEC key), each under its handle with its kind (docs/key-store.md).
+// them: the identities of :pqc_session (kind 1: the 64-byte ML-KEM-1024 seed d | z of FIPS 203 and the 32-byte
+// SEEC key) and, where the line above names it, the ML-DSA-87 key pairs of :pqc_signer (kind 2: the 32-byte seed
+// xi of FIPS 204), each under its handle with its kind (docs/key-store.md).
 //
 // The medium: memory, the actor's own state. This is the form for the boards until they have a storage carrier in
 // flash (:flash_region, docs/needed-silica-changes.md item 24) and, on the ESP32-S3, flash encryption under an
 // eFuse key; and for Linux until its platform key, a TPM 2.0, is written. Silica's own (:memory) carrier is not
-// provided on the boards (E2410). Nothing in it survives the program: what it gives is that an identity survives
-// a restart of :pqc_session. Its secrets are not wrapped: a key-encryption key held in the same memory as what
+// provided on the boards (E2410). Nothing in it survives the program: what it gives is that a secret survives
+// a restart of its owner. Its secrets are not wrapped: a key-encryption key held in the same memory as what
 // it wraps would protect nothing, and the owner's rule (wrap what goes to a medium) is for what leaves memory.
 // A forgotten secret is dropped from the state, and Silica clears memory when it is released. The log, the
 // generations and the checks of the hosted form (dangerous_pqc_key_store) have no part here, and leaving them
@@ -39,18 +40,18 @@
 //
 // Who may talk to it. Only the actors of the group PqcKeys: every request carries the group's hand-over token in
 // its nonce field, and one without it is dropped unanswered. A program never sends this actor anything, and
-// nothing this actor sends a program holds a secret: it answers for :pqc_session with the same public answer
+// nothing this actor sends a program holds a secret: it answers for the owner with the same public answer
 // that actor gives. A secret goes only to the actor that owns it, as a hand-over with the token.
 //
 // Requests (a tuple (:pqc, record) cast to :pqc_key_store, the record the extension's one message record), the
 // same as the hosted form's:
-//   :pqc_store_keep      from :pqc_session after it made an identity. key_id: its handle; length: its kind
-//                        (1, an identity); data: the secret; key: the public key to answer with; answer: the
+//   :pqc_store_keep      from an owner after it made a secret. key_id: its handle; length: its kind
+//                        (1 an identity, 2 an ML-DSA-87 key pair); data: the secret; key: the public key to answer with; answer: the
 //                        program's request op; id and reply_to: the program's. The secret is kept, handed back
-//                        to :pqc_session, and the program is answered (:pqc_done, the public key, the handle).
-//   :pqc_store_forget    from :pqc_session when a program forgets an identity. key_id: its handle. The secret is
+//                        to its owner, and the program is answered (:pqc_done, the public key, the handle).
+//   :pqc_store_forget    from an owner when a program forgets a secret. key_id: its handle. The secret is
 //                        dropped, and the program is answered :pqc_done.
-//   :pqc_store_restore   from the group's helper when the group has started, and from :pqc_session when it was
+//   :pqc_store_restore   from the group's helper when the group has started, and from an owner when it was
 //                        started again alone. length: the kind it owns. Each secret of that kind is handed to
 //                        it, and then :pqc_restore_done (length 0).
 // The state is the hosted form's, so that the group starts either form the same way; this form uses token and
@@ -83,12 +84,12 @@ fn done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int6
 fn kept_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
     _: boolean <- hand_over(st, req.length, req.key_id, req.data);
     _: boolean <- answer_program(req, :pqc_done);
-    with_live(st, with_key(without(st.live, req.key_id), req.key_id, with_kind(req.length, req.data)))
+    with_live(st, with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), with_kind(req.length, req.data)))
 }
 
 fn forgotten_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
     _: boolean <- answer_program(req, :pqc_done);
-    with_live(st, without(st.live, req.key_id))
+    with_live(st, without(st.live, slot(req.length, req.key_id)))
 }
 
 fn restored_here(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)] } {
@@ -102,7 +103,7 @@ fn given_back(st: { token: string, id: string, phase: atom, gen: int64, next_seq
         []: List[{ id: int64, key: string }, mem(normal)] -> true;
         [e: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
             _: boolean <- case kind_of(e.key) == kind of {
-                true -> hand_over(st, kind, e.id, secret_of(e.key));
+                true -> hand_over(st, kind, handle_of(e.id), secret_of(e.key));
                 false -> true
             };
             given_back(st, kind, rest)
@@ -143,7 +144,7 @@ fn secret_of(kept: string) -> string {
 
 // ---- answers and hand-overs ----
 
-// The answer :pqc_session would have given: from :pqc_session, the program's op and id, the public key and the
+// The answer the owner would have given: from the owner, the program's op and id, the public key and the
 // handle when the answer is :pqc_done.
 fn answer_program(req: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom) -> boolean {
     sequence proc[concurrency]
@@ -169,9 +170,20 @@ fn restore_done(st: { token: string, id: string, phase: atom, gen: int64, next_s
     end
 }
 
+// Where a secret is in the table: its kind and its handle, as one number, since each owner numbers its own
+// handles from 1. A record's header holds the two apart.
+fn slot(kind: int64, handle: int64) -> int64 {
+    kind * 4294967296 + handle
+}
+
+fn handle_of(at: int64) -> int64 {
+    at % 4294967296
+}
+
 // The registered name of the actor that owns the secrets of a kind.
 fn owner_of(kind: int64) -> atom {
     case kind of {
+        2 -> :pqc_signer;
         _: int64 -> :pqc_session
     }
 }

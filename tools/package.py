@@ -155,6 +155,8 @@ def find_actors(files):
                 "does": does.group(1).strip() if does else "",
                 # An actor that passes secrets to another of its group starts with the group's hand-over token.
                 "handover": "token_of(" in text,
+                # An actor that keeps its secrets in the key store where the package's store lists it as an owner.
+                "store_client": ":pqc_key_store" in text,
             }
     return actors
 
@@ -226,6 +228,17 @@ def behavior_ref(actor, hosted):
     return f"{MERGED}@{actor['module']}_{actor['behavior']}" if hosted else f"{actor['module']}@{actor['behavior']}"
 
 
+def gets_token(actor, store):
+    """Whether an actor starts with the group's hand-over token. One that passes secrets to another of the group
+    always does. One that keeps its secrets in the key store does only in a package whose store lists it as an
+    owner; without the token it keeps its secrets itself."""
+    if not actor["handover"]:
+        return False
+    if actor["store_client"]:
+        return store is not None and actor["short"] in store["owners"]
+    return True
+
+
 def group_text(name, group, members, hosted, store=None):
     """The supervisor of one group, with a row for each of its chosen actors."""
     text = group["text"]
@@ -234,7 +247,7 @@ def group_text(name, group, members, hosted, store=None):
         fail(f"{group['path'].name} has no //@ROW_BEGIN@ ... //@ROW_END@ block")
     rows = ",\n".join(
         row.group(1).rstrip("\n").replace("@ID@", a["id"]).replace("@BEHAVIOR@", behavior_ref(a, hosted))
-        .replace("@KEYS@", "token_keys" if a["handover"] else "no_keys") for a in members
+        .replace("@KEYS@", "token_keys" if gets_token(a, store) else "no_keys") for a in members
     )
     text = text[:row.start()] + rows + "\n" + text[row.end():]
     width = max(len(a["id"]) for a in members)
@@ -242,9 +255,9 @@ def group_text(name, group, members, hosted, store=None):
     uses = f"use {MERGED};" if hosted else "\n".join(f"use {a['module']};" for a in members)
     table = "List[{ id: int64, key: string }, mem(normal)]"
     tables = []
-    if any(a["handover"] for a in members):
+    if any(gets_token(a, store) for a in members):
         tables.append(f"        token_keys: {table} <- [{{ id: 0, key: handover_token() }}];")
-    if not all(a["handover"] for a in members):
+    if not all(gets_token(a, store) for a in members):
         tables.append(f"        no_keys: {table} <- empty[{{ id: int64, key: string }}, mem(normal)]();")
     values = {"//@CHILDREN_DOC@": doc, "//@USES@": uses}
     if "//@KEY_TABLES@" in text:
@@ -295,7 +308,7 @@ def store_helper(store, members, hosted):
              "count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom }")
     lines = []
     for i, a in enumerate(members):
-        keys = "token_keys" if a["handover"] else "no_keys"
+        keys = "token_keys" if gets_token(a, store) else "no_keys"
         lines.append(f"        added_{i}: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {a['id']}, agent_type: :worker, "
                      f"initial_state: {{ next: 1, keys: {keys} }}, behavior: {behavior_ref(a, hosted)}, restart: :permanent, shutdown: 0, "
                      f"flavor: :plain, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")

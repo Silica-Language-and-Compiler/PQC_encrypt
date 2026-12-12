@@ -11,6 +11,11 @@ FIRST = [
     (6, "pqc_handshake_start_kk", "pqc_unknown_key", 0, 0),
     (7, "pqc_handshake_start_kk", "pqc_bad_key_length", 0, 0),
     (8, "pqc_handshake_start_kk", "pqc_done", 4, 3152),
+    (9, "pqc_mldsa_keygen", "pqc_done", 1, 2592),
+    (10, "pqc_mldsa_keygen", "pqc_done", 2, 2592),
+    (11, "pqc_forget_key", "pqc_done", 1, 0),
+    (12, "pqc_mldsa_sign", "pqc_done", 2, 4627),
+    (13, "pqc_mldsa_sign", "pqc_unknown_key", 0, 0),
 ]
 SECOND = [
     (1, "pqc_handshake_start_kk", "pqc_bad_key_length", 0, 0),
@@ -21,7 +26,14 @@ SECOND = [
     (106, "pqc_forget_key", "pqc_done", 3, 0),
     (107, "pqc_forget_key", "pqc_done", 4, 0),
     (108, "pqc_handshake_start_kk", "pqc_unknown_key", 0, 0),
+    (109, "pqc_mldsa_sign", "pqc_unknown_key", 0, 0),
+    (110, "pqc_mldsa_sign", "pqc_done", 2, 4627),
+    (111, "pqc_mldsa_keygen", "pqc_done", 3, 2592),
+    (112, "pqc_forget_key", "pqc_done", 2, 0),
+    (113, "pqc_forget_key", "pqc_done", 3, 0),
+    (114, "pqc_mldsa_sign", "pqc_unknown_key", 0, 0),
 ]
 
 for request, op, answer, handle, data in FIRST + SECOND:
-    print(f"{request} {op} from pqc_session: {answer} handle={handle} data={data} bytes")
+    actor = "pqc_signer" if 9 <= request % 100 <= 14 else "pqc_session"
+    print(f"{request} {op} from {actor}: {answer} handle={handle} data={data} bytes")

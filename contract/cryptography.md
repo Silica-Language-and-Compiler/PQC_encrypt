@@ -56,9 +56,10 @@ key-encryption keys; it does no cryptography there.
 Every secret is made inside the extension and kept there. No request brings a secret in or gives one out: a
 program holds only handles, public keys and answers. Silica clears a message's memory when it is released, and a
 secret's when it leaves an actor's state. The key store (`:pqc_key_store`, docs/key-store.md) keeps
-`:pqc_session`'s identities as their seeds: on macOS wrapped with AES-256-GCM under a key-encryption key the
-platform holds, in a file; on Linux and the boards in the store's memory, unwrapped. The other actors' keys are
-lost when the actor is restarted.
+`:pqc_session`'s identities and `:pqc_signer`'s ML-DSA-87 key pairs as their seeds: on macOS wrapped with
+AES-256-GCM under a key-encryption key the platform holds, in a file; on Linux in the store's memory, unwrapped.
+On the boards it keeps only the identities, and the signer keeps its keys itself. The other actors' keys are lost
+when the actor is restarted.
 
 | Item | Type and size | Kept by | Source |
 |---|---|---|---|
@@ -68,7 +69,7 @@ lost when the actor is restarted.
 | Key deriver secret | Secret keys: shared secrets, pseudorandom keys and the keys derived from them | `:pqc_key_deriver`, under handles | `lib/actors/pqc_key_deriver.silica` |
 | AES-256-GCM key | Secret key, 32 bytes; at most 2^32 - 1 messages | `:pqc_cipher`, under a handle | `lib/actors/pqc_cipher.silica` |
 | AES-256-GCM nonce | 12 bytes: 8 random bytes chosen with the key, then a 4-byte count; issued by the actor, never by a requester | Sent with each sealed message | `lib/actors/pqc_cipher.silica` |
-| ML-DSA-87 private key | Private key, 4,896 bytes | `:pqc_signer`, under a handle | `lib/actors/pqc_signer.silica` |
+| ML-DSA-87 private key | Private key, 4,896 bytes, made from a 32-byte seed (FIPS 204 `ξ`) where the key store keeps it | `:pqc_signer`, under a handle, and on macOS and Linux the key store, as its seed | `lib/actors/pqc_signer.silica` |
 | ML-DSA-87 public key | Public key, 2,592 bytes | Answered to the program | `lib/actors/pqc_signer.silica` |
 | Session identity | A long-term ML-KEM-1024 key pair, made from a 64-byte seed (FIPS 203 `d ‖ z`) | `:pqc_session`, under a handle, and the key store, as its seed; the public key goes to peers | `lib/actors/pqc_session.silica` |
 | SEEC key | Secret key, 32 bytes, made with each identity and used for nothing else | `:pqc_session` | `lib/actors/pqc_session.silica` |

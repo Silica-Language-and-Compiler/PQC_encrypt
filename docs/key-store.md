@@ -3,8 +3,8 @@
 The key store keeps the extension's long-term secrets so that they outlive the actor that holds them. It is request
 P1 of the plan, built before BEES moves its identities into the extension (decided 2026-12-10).
 
-Today it keeps the identities of `:pqc_session`. An identity is a party's ML-KEM-1024 key pair and its SEEC key.
-The same store is meant to keep the ML-DSA-87 keys of `:pqc_signer` next (see "Not yet").
+It keeps the identities of `:pqc_session` and the ML-DSA-87 key pairs of `:pqc_signer`. An identity is a party's
+ML-KEM-1024 key pair and its SEEC key. On the boards it keeps only the identities (see "The boards").
 
 ## The rules it follows
 
@@ -30,12 +30,17 @@ PQC_encrypt has that. Following these rules makes the design compatible with it.
 | Kind | Secret (plaintext, before wrapping) | Owner |
 |---|---|---|
 | 1, an identity | The ML-KEM-1024 seed `d ‖ z` (64 bytes, FIPS 203 `ML-KEM.KeyGen_internal`), then the SEEC key (32 bytes) | `:pqc_session` |
+| 2, an ML-DSA-87 key pair | The seed `ξ` (32 bytes, FIPS 204 `ML-DSA.KeyGen_internal`) | `:pqc_signer` |
+
+Each owner numbers its handles from 1, so the store tells two secrets apart by kind and handle together. A record's
+header holds both.
 
 **Seeds, not keys.** A key is stored as its seed, never as the expanded key. FIPS 203 (section 3.3) allows the
 seed as the stored form of a decapsulation key. It is 64 bytes instead of 3,168, and the key made from it again is
 always consistent with its encapsulation key. `:pqc_session` now makes an identity from a seed drawn from the
 system's random source, with `keygen_from_seed`. When the identity comes back from the store, it makes the key
-again from the seed.
+again from the seed. `:pqc_signer` does the same with ML-DSA-87's 32-byte seed, which FIPS 204 (section 3.6.3)
+allows as the stored form of a private key of 4,896 bytes.
 
 ### A wrapped record (`lib/store/pqc_key_wrap.silica`)
 
@@ -200,13 +205,17 @@ The boards take the memory form until Silica has a storage carrier in flash (`:f
 docs/needed-silica-changes.md item 24). Then the boards take the log form, with wrapping. On the ESP32-S3 that
 also needs flash encryption under an eFuse key.
 
+On the boards the store keeps only `:pqc_session`'s identities. `:pqc_signer` keeps its key pairs in its own state,
+as before the store: its pack's store does not list it as an owner, so the package gives it no token, and without
+one it does not use the store. On the Nucleo the signer has no heap to spare: with the token's entry in its table it
+ran out of memory at its second verification (docs/needed-silica-changes.md, item 13). A memory store would give
+the signer's keys nothing more than its own state does, except surviving a restart of the signer alone.
+
 **On the Nucleo.** `session_actor_kat` didn't fit before the store (217,520 bytes too large). The store's memory
 form adds 27 KB; with the test's script made a table, the image is 201,744 bytes too large (2026-12-11).
 
 ## Not yet
 
-- **`:pqc_signer`'s ML-DSA-87 keys.** They are to be stored as their 32-byte seed `ξ` (FIPS 204), kind 2, the same
-  way as identities. The signer must then take the group's token.
 - **Linux:** a TPM 2.0 wrapper.
 - **Boards:** `:flash_region`, and the eFuse key on the ESP32-S3.
 - **What Silica would need** is in docs/needed-silica-changes.md:

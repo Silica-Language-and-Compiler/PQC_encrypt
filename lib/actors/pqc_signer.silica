@@ -26,6 +26,13 @@
 // under a handle, and a request to sign names it by that handle. What the program gets is public: a public key,
 // a signature, or a verdict.
 //
+// Where the package has the key store and makes this actor one of its owners (on macOS and Linux), a private key
+// is made from a 32-byte seed, xi of FIPS 204's ML-DSA.KeyGen_internal, and the store keeps that seed, kind 2,
+// as it keeps :pqc_session's identities (docs/key-store.md): a key pair survives a restart, a new one is answered
+// only once its seed is durable, and a forgotten one is forgotten in the store too. Such a package starts this
+// actor with the group's hand-over token under handle 0. A package without the store (on the boards) gives it no
+// token, and then it keeps its keys in its state alone, as before.
+//
 // The extension's one message record, for requests and answers:
 //   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // and the one state record every actor of the extension has, a table of keys under handles:
@@ -39,7 +46,7 @@
 //                         Answer data: the signature (4627 bytes).
 //   :pqc_mldsa_verify     key: the signer's public key; info: the context; data: the signature followed by the
 //                         message. Answer :pqc_mldsa_valid or :pqc_mldsa_invalid. This uses no key kept here.
-//   :pqc_forget_key       key_id: a handle. Removes that private key from this actor.
+//   :pqc_forget_key       key_id: a handle. Removes that private key from this actor, and from the key store.
 //
 // Signing is the hedged form of FIPS 204: each signature mixes in fresh bytes from the system's random source,
 // so two signatures of one message differ, and both verify.
@@ -51,6 +58,10 @@
 //   :pqc_mldsa_context_too_long     the context is longer than 255 bytes (answered for a request to sign; a
 //                                   request to verify with such a context is answered :pqc_mldsa_invalid)
 //   :pqc_unknown_operation          op is none of the above
+//   :pqc_key_store_not_ready        the key store has not given this actor its keys back yet: send the request
+//                                   again (verification is always served)
+//   :pqc_key_store_unavailable, :pqc_key_store_damaged, :pqc_key_store_no_platform_key, :pqc_key_store_full
+//                                   from the key store, for a new key pair or a forgotten one (docs/key-store.md)
 
 use pqc_mldsa87, pqc_strings;
 
@@ -58,8 +69,21 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.answer == :pqc_handoff and same_token(request.nonce, token_of(state.keys)) of {
+        true -> from_store(request, state);
+        false -> case request.op == :pqc_mldsa_verify or ready(state.keys) of {
+            false -> not_ready(request, state);
+            true -> served(request, state)
+        }
+    }
+}
+
+fn served(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
-        :pqc_mldsa_keygen -> generated(request, state, new_pair());
+        :pqc_mldsa_keygen -> case stored(state.keys) of {
+            true -> kept_new(request, state, new_seeded_pair());
+            false -> generated(request, state, new_pair())
+        };
         :pqc_mldsa_sign -> with_key_of(request, state, :pqc_sign);
         :pqc_mldsa_verify -> verify(request, state);
         :pqc_forget_key -> with_key_of(request, state, :pqc_forget);
@@ -89,11 +113,11 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
 
-// Handle 0 is not a key. In the actors that pass secrets it holds the group's hand-over token (see the group's
-// source); this actor takes no hand-overs and starts with an empty table, but a request that names handle 0
-// finds nothing here either.
+// Handles 0 and below are not keys, and no request reaches them. Handle 0 holds the group's hand-over token when
+// the key store keeps this actor's keys; handle -1 is there once the store has given them back (restored), and
+// -2 once this actor has asked the store for them.
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
-    case id == 0 of {
+    case id <= 0 of {
         true -> { found: false, key: "" };
         false -> find_in(keys, id)
     }
@@ -147,7 +171,10 @@ fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, dat
         false -> refuse(request, state, :pqc_unknown_key);
         true -> case work of {
             :pqc_sign -> answered(request, state, signed(held.key, request.data, request.info));
-            :pqc_forget -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, { answer: :pqc_done, data: "" })
+            :pqc_forget -> case stored(state.keys) of {
+                true -> forgotten_in_store(request, { next: state.next, keys: without(state.keys, request.key_id) });
+                false -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, { answer: :pqc_done, data: "" })
+            }
         }
     }
 }
@@ -170,6 +197,119 @@ fn verify(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
     }
 }
 
+// --- the key store -------------------------------------------------------------------------------------------------
+// With the store (handle 0 holds the group's token), this actor's keys are kept by :pqc_key_store as their seeds,
+// kind 2 (docs/key-store.md). It starts with none. The group's helper asks the store to give them back; until
+// they are back (handle -1), every request but :pqc_mldsa_verify is answered :pqc_key_store_not_ready, and this
+// actor asks the store itself, once. The store gives keys back as hand-overs: messages whose answer field is
+// :pqc_handoff and whose nonce field is the group's token, which a program does not have.
+
+fn stored(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    length_bytes(token_of(keys)) == 32
+}
+
+fn ready(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    case stored(keys) of {
+        false -> true;
+        true -> restored(keys)
+    }
+}
+
+fn restored(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    held: { found: boolean, key: string } <- find_in(keys, 0 - 1);
+    held.found
+}
+
+fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
+    held: { found: boolean, key: string } <- find_in(keys, 0);
+    held.key
+}
+
+// Asked once: handle -2 marks that the store has been asked. The store always answers a restore, with
+// :pqc_restore_done, even when it cannot be read.
+fn not_ready(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    refuse(request, asked_once(state), :pqc_key_store_not_ready)
+}
+
+fn asked_once(state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] } {
+    held: { found: boolean, key: string } <- find_in(state.keys, 0 - 2);
+    case held.found of {
+        true -> state;
+        false -> {
+            _: boolean <- ask_store(state);
+            { next: state.next, keys: with_key(state.keys, 0 - 2, "") }
+        }
+    }
+}
+
+fn ask_store(state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_signer, answer: :none, data: "", key: "", info: "", nonce: token_of(state.keys), length: 2, key_id: 0 }) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+// A hand-over from the store: the seed of a key pair to keep under its handle, or the end of a restore.
+fn from_store(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case request.op of {
+        :pqc_restore_key -> case request.key_id > 0 and length_bytes(request.data) == 32 of {
+            true -> (:no_reply, { next: case request.key_id >= state.next of { true -> request.key_id + 1; false -> state.next }, keys: with_key(without(state.keys, request.key_id), request.key_id, private_key_of(request.data)) });
+            false -> (:no_reply, state)
+        };
+        :pqc_restore_done -> case restored(state.keys) of {
+            true -> (:no_reply, state);
+            false -> (:no_reply, { next: state.next, keys: with_key(state.keys, 0 - 1, "") })
+        };
+        _: atom -> (:no_reply, state)
+    }
+}
+
+// A new key pair's seed goes to the store under the next handle. The store wraps and writes it, and only when it
+// is durable hands it back (:pqc_restore_key, which keeps the private key here) and answers the program for this
+// actor, with the public key and the handle.
+fn kept_new(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { seed: string, pk: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_keep, id: request.id, reply_to: request.reply_to, answer: request.op, data: made.seed, key: made.pk, info: "", nonce: token_of(state.keys), length: 2, key_id: state.next }) impl ActorMessage {})
+    produces
+        pure (:no_reply, { next: state.next + 1, keys: state.keys })
+    end
+}
+
+// A key is forgotten here at once (its memory is cleared when it is released) and in the store, which answers
+// the program when the seed can no longer be read from the medium either.
+fn forgotten_in_store(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence proc[concurrency]
+        _: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_forget, id: request.id, reply_to: request.reply_to, answer: request.op, data: "", key: "", info: "", nonce: token_of(state.keys), length: 2, key_id: request.key_id }) impl ActorMessage {})
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// Compares every byte whatever the two hold. A token is 32 bytes: with none, there is no hand-over.
+fn same_token(given: string, token: string) -> boolean {
+    case length_bytes(token) == 32 and length_bytes(given) == 32 of {
+        false -> false;
+        true -> token_difference(given, token, 0, 0) == 0
+    }
+}
+
+fn token_difference(given: string, token: string, i: int64, sum: int64) -> int64 {
+    case i >= 32 of {
+        true -> sum;
+        false -> token_difference(given, token, i + 1, sum + byte_difference(given, token, i))
+    }
+}
+
+fn byte_difference(given: string, token: string, i: int64) -> int64 {
+    sequence proc[transport]
+        a: int64 <- byte_at(given, i);
+        b: int64 <- byte_at(token, i)
+    produces
+        pure case a == b of { true -> 0; false -> 1 }
+    end
+}
+
 // --- strings in, pqc_mldsa87 underneath, strings out --------------------------------------------------------------
 
 fn new_pair() -> { pk: string, sk: string } {
@@ -186,6 +326,59 @@ fn new_pair() -> { pk: string, sk: string } {
         _: atom <- zeroize(rk, sk)
     produces
         pure { pk: pk_text, sk: sk_text }
+    end
+}
+
+// A new key pair from a seed, for the key store: 32 bytes from the system's random source, xi of FIPS 204's
+// ML-DSA.KeyGen_internal. The answer is the seed, which goes to the store and comes back from it
+// (private_key_of), and the public key made from it.
+fn new_seeded_pair() -> { seed: string, pk: string } {
+    sequence proc[mem(normal), entropy]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        seed: buf(LD, normal, uint8, 32) <- alloc_buf(rd, 32);
+        _: atom <- random_bytes(rd, seed, 32);
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        seed_copy: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- copy_buf(seed_copy, seed);
+        seed_text: string <- pqc_strings@text_of_key32(rk, seed_copy);
+        _: atom <- zeroize(rk, seed_copy);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
+        sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
+        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
+        pk_text: string <- pqc_strings@text_of_pk2592(rp, pk);
+        _: atom <- zeroize(rk, sk);
+        _: atom <- zeroize(rd, seed)
+    produces
+        pure { seed: seed_text, pk: pk_text }
+    end
+}
+
+// The private key of a key pair, from its 32-byte seed (new_seeded_pair).
+fn private_key_of(seed_text: string) -> string {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        given: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
+        _: atom <- pqc_strings@load_key32(rk, given, seed_text, 0);
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        seed: buf(LD, normal, uint8, 32) <- alloc_buf(rd, 32);
+        _: atom <- copy_buf(seed, given);
+        _: atom <- zeroize(rk, given);
+        LP: lifetime <- fresh_lifetime();
+        rp: region(LP, normal) <- alloc_region(normal);
+        pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
+        sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
+        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
+        sk_text: string <- pqc_strings@text_of_sk4896(rk, sk);
+        _: atom <- zeroize(rk, sk);
+        _: atom <- zeroize(rd, seed)
+    produces
+        pure sk_text
     end
 }
 

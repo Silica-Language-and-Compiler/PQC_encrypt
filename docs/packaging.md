@@ -106,7 +106,7 @@ The tool writes:
 - `PqcReady.silica`.
 - `silica.config.lines` and `stdlib.lines`.
 
-A package with `:pqc_session` also has the key store. On macOS that means the store
+A package with `:pqc_session`, or on macOS and Linux with `:pqc_signer`, also has the key store. On macOS that means the store
 (`dangerous_pqc_key_store.silica`, merged with the functions it needs) and its foreign bindings
 (`dangerous_pqc_platform_key.silica`).
 
@@ -189,8 +189,9 @@ where other platforms have `PqcKeys` and `PqcEncrypt`. The program's own module 
 3. **Send requests** to the actors by their registered names. The README describes the message record, and each
    actor's module header lists its operations and answers. An actor that asks the extension for work has that
    record as its message type, because the answers are cast back to it. Its state type is its own.
-   - **Retry on not-ready.** `:pqc_session` answers `:pqc_key_store_not_ready` until the key store has given back
-     its identities, usually before the first request. Send such a request again.
+   - **Retry on not-ready.** `:pqc_session`, and `:pqc_signer` where the store keeps its keys, answer
+     `:pqc_key_store_not_ready` until the key store has given back their secrets, usually before the first
+     request. Send such a request again.
 
 ### Two things to know about starting and restarting
 
@@ -238,7 +239,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 |---|---|
 | `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension's root and waits with `PqcReady`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
-| `key_store_kat` | macOS: identities kept in the key store survive the program, and a forgotten one stays forgotten (one program run twice on one store). |
+| `key_store_kat` | macOS: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run twice on one store). |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |
 
