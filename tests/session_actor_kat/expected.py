@@ -27,6 +27,7 @@ NEW, START_KK, START_IK = "pqc_session_new_identity", "pqc_handshake_start_kk", 
 ACCEPT_KK, ACCEPT_IK, ANSWER, FINISH = "pqc_handshake_accept_kk", "pqc_handshake_accept_ik", "pqc_handshake_answer", "pqc_handshake_finish"
 SEAL, OPEN, FORGET = "pqc_session_seal", "pqc_session_open", "pqc_forget_key"
 CHECK = "pqc_session_check_peer_key"
+IDENTITY = "pqc_session_identity"
 
 
 def refused(op, why):
@@ -118,6 +119,11 @@ LINES = [
     refused(CHECK, "pqc_done"),
     refused(CHECK, "pqc_mlkem_bad_encapsulation_key"),
     refused(CHECK, "pqc_bad_key_length"),
+    # an identity found again by its handle
+    (IDENTITY, "pqc_done", 2, size(1568), 0, 0, " is B's key true"),
+    refused(IDENTITY, "pqc_unknown_key"),  # A, forgotten
+    refused(IDENTITY, "pqc_unknown_key"),  # a session
+    refused(IDENTITY, "pqc_unknown_key"),  # nothing
 ]
 
 

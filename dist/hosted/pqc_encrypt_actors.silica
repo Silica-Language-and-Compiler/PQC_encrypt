@@ -8431,6 +8431,13 @@ fn pqc_pqnoise_cs_to_b64_1(rz: region(LA, normal), cs: buf(LA, normal, uint8, 15
 //                               encapsulation key (1568 bytes, public: what peers must be given in advance);
 //                               key_id: the handle of the identity. The answer comes from the key store, for
 //                               this actor, once the identity is durable.
+//   :pqc_session_identity       key_id: the handle of an identity, as :pqc_session_new_identity answered it, in
+//                               this run or an earlier one. Answer data: its encapsulation key (1568 bytes);
+//                               key_id: the same handle. :pqc_unknown_key when no identity has that handle. Before
+//                               the key store has given the identities back this is answered
+//                               :pqc_key_store_not_ready, like every request but the check below: so it is also
+//                               how a program asks whether this actor is ready, and finds its identity again
+//                               after a restart, by the handle it kept.
 //   :pqc_session_check_peer_key key: an encapsulation key. Answers whether it may be used: the check of FIPS 203
 //                               section 7.2, which a handshake makes anyway before it encapsulates to a key.
 //                               It is offered alone so that a program can refuse a peer's key when it first
@@ -8463,6 +8470,25 @@ fn pqc_pqnoise_cs_to_b64_1(rz: region(LA, normal), cs: buf(LA, normal, uint8, 15
 //                               failed one is removed when it fails. An identity is forgotten in the key store
 //                               too; that answer comes from the store, once the identity cannot be read from
 //                               its medium either.
+//
+// Ending a connection. A program that ends a connection on any path (an orderly close, a timeout, a refusal,
+// a message that fails to open) sends :pqc_forget_key for its session, or for its handshake if one is still
+// under way, and can rely on three things. A request refused with an error keeps nothing for it: a handshake
+// that cannot begin makes no entry, and one that fails is removed when it fails. Forgetting a handle that was
+// already forgotten is harmless: it is answered :pqc_unknown_key and changes nothing. And when the answer to a
+// forget is cast, the entry is already out of the table, so no later request can reach its keys; its bytes are
+// cleared when this actor releases its old state, at the end of the same message (spec section 12.4.4).
+//
+// How much is held. The table has no fixed limit: identities, handshakes and sessions are held while memory
+// lasts. An entry is 1 byte plus its state: about 3.2 KB for an identity, about 8 KB for a handshake, 152 bytes
+// for a session. A handle is found by a walk of the table, so each request costs time in proportion to what is
+// held. Nothing is answered "full": a program that accepts connections from others limits how many it begins
+// and accepts at once.
+//
+// pqIK and strangers. :pqc_handshake_accept_ik reads message 1, which costs one decapsulation with the
+// responder's key, and answers with the key and payload message 1 carried. Nothing more is done until the
+// program asks for :pqc_handshake_answer, the encapsulations of message 2: a program that will not talk to
+// that key forgets the handshake instead, and so spends nothing more on it.
 //
 // When the peer is authenticated (table 2 of the PQNoise paper; the same for both patterns)
 //   The initiator: when :pqc_handshake_finish answers :pqc_done, the other side holds the long-term key the
@@ -8538,6 +8564,7 @@ fn pqc_session_served(request: { op: atom, id: int64, reply_to: atom, answer: at
     case request.op of {
         :pqc_session_new_identity -> pqc_session_kept_new(request, state, pqc_session_new_identity());
         :pqc_session_check_peer_key -> pqc_session_refuse(request, state, pqc_session_peer_key_checked(request.key));
+        :pqc_session_identity -> pqc_session_identity_answered(request, state);
         :pqc_handshake_start_kk -> pqc_session_with_entry(request, state, :pqc_start_kk);
         :pqc_handshake_start_ik -> pqc_session_with_entry(request, state, :pqc_start_ik);
         :pqc_handshake_accept_kk -> pqc_session_with_entry(request, state, :pqc_accept_kk);
@@ -8557,6 +8584,34 @@ fn pqc_session_reply(request: { op: atom, id: int64, reply_to: atom, answer: ato
         _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_session, answer: answer, data: out.data, key: out.key, info: out.info, nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
     produces
         pure :pqc_done
+    end
+}
+
+// The answer to :pqc_session_identity: the encapsulation key of the identity under key_id. An identity's entry is
+// 1 and then the decapsulation key of FIPS 203, whose bytes 1536 .. 3103 are the encapsulation key, so the key is
+// read from the entry and nothing secret is touched. A handle that names no identity (nothing, a handshake or a
+// session) is answered :pqc_unknown_key.
+fn pqc_session_identity_answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- pqc_session_find(state.keys, request.key_id);
+    case held.found and pqc_session_kind_of(held.key) == 1 of {
+        false -> pqc_session_refuse(request, state, :pqc_unknown_key);
+        true -> pqc_session_given(request, state, pqc_session_public_key_of(held.key))
+    }
+}
+
+fn pqc_session_given(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, ek: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    sequence
+        _: atom <- pqc_session_reply(request, :pqc_done, request.key_id, { data: ek, key: "", info: "" })
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn pqc_session_public_key_of(entry: string) -> string {
+    sequence proc[mem(normal), transport]
+        ek: string <- byte_slice(entry, 1537, 3105)
+    produces
+        pure ek
     end
 }
 

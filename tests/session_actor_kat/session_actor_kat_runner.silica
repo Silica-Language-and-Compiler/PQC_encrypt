@@ -17,7 +17,7 @@
 
 // The actor that runs the test of :pqc_session: two parties in one program, A and B, run the PQNoise handshakes
 // pqKK and pqIK by messages only and exchange transport messages both ways, and every refusal is asked for. It
-// works through a script of 76 requests, one after another: each answer is printed and then brings the next
+// works through a script of 80 requests, one after another: each answer is printed and then brings the next
 // request. tests/session_actor_kat/expected.py prints the lines the script must give.
 //
 // A line is
@@ -59,6 +59,8 @@
 //              opened, now or ever; then B's side is forgotten too
 //   72, 73     a handshake abandoned before its second message: forgotten, and nothing of it is left
 //   74 to 76   a peer's key checked on its own: a good one, one that fails ML-KEM's check, one too short
+//   77 to 80   an identity found again by its handle: B's gives B's encapsulation key; A's, forgotten, a
+//              session's and a handle that names nothing give :pqc_unknown_key
 //
 // Pattern (n, m, a) is the n bytes (m * i + a) mod 256.
 
@@ -240,12 +242,16 @@ fn row(id: int64) -> string {
         74 -> "11 00 0 00000 0000 000 3 00002 0000 000 0";
         75 -> "11 00 0 00000 0000 000 2 01568 0000 255 0";
         76 -> "11 00 0 00000 0000 000 2 01567 0001 000 0";
+        77 -> "12 02 0 00000 0000 000 0 00000 0000 000 0";
+        78 -> "12 01 0 00000 0000 000 0 00000 0000 000 0";
+        79 -> "12 06 0 00000 0000 000 0 00000 0000 000 0";
+        80 -> "12 99 0 00000 0000 000 0 00000 0000 000 0";
         _: int64 -> ""
     }
 }
 
 fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
-    case answer.id >= 76 of {
+    case answer.id >= 80 of {
         true -> ended();
         false -> asked_row(state, answer, answer.id + 1, row(answer.id + 1))
     }
@@ -290,7 +296,8 @@ fn op_of(code: int64) -> atom {
         8 -> :pqc_handshake_accept_ik;
         9 -> :pqc_forget_key;
         10 -> :pqc_not_an_operation;
-        _: int64 -> :pqc_session_check_peer_key
+        11 -> :pqc_session_check_peer_key;
+        _: int64 -> :pqc_session_identity
     }
 }
 
@@ -466,12 +473,14 @@ fn show(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)
 }
 
 // What the test checks itself: after the initiator finishes (7, 46), that its handshake hash is the one the
-// responder was given; after a responder reads a pqIK message 1 (44, 56), whose key it was told.
+// responder was given; after a responder reads a pqIK message 1 (44, 56), whose key it was told; for B's identity (77), that its
+// key is the one it was made with.
 fn show_checks(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id of {
         7 -> show_check(" same handshake hash ", same(answer.info, find(state.kept, 9)));
         46 -> show_check(" same handshake hash ", same(answer.info, find(state.kept, 9)));
         44 -> show_check(" is A's key ", same(answer.key, find(state.kept, 1)));
+        77 -> show_check(" is B's key ", same(answer.data, find(state.kept, 2)));
         56 -> show_two_checks(same(answer.key, find(state.kept, 1)), same(answer.key, find(state.kept, 3)));
         _: int64 -> :pqc_done
     }
