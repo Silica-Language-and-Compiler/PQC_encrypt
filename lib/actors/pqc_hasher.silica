@@ -27,7 +27,7 @@
 // pqc-actor-does SHA-384 and SHA-512, the hashes of CNSA 2.0
 //
 // A request is cast to it and the answer is cast back, both as the extension's one message record:
-//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+//   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 //
 // Request fields
 //   op        the hash: :pqc_sha384 or :pqc_sha512
@@ -53,10 +53,10 @@ use pqc_sha512, pqc_strings;
 export serve/2;
 
 // The behavior: one request in, one answer cast back.
-fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, served: int64) -> (:no_reply, int64) {
-    sequence proc[concurrency]
+fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, served: int64) -> (:no_reply, int64) {
+    sequence
         result: { answer: atom, data: string } <- digest(request.op, request.data);
-        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_hasher, answer: result.answer, data: result.data, key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+        _: boolean <- answered_to(request.reply_to, request.reply, { op: request.op, id: request.id, reply_to: :pqc_hasher, reply: request.reply, answer: result.answer, data: result.data, key: "", info: "", nonce: "", length: 0, key_id: 0 })
     produces
         pure (:no_reply, served + 1)
     end
@@ -101,5 +101,31 @@ fn sha512_of(message: string) -> { answer: atom, data: string } {
         _: atom <- pqc_sha512@sha512(rm, msg_n, msg, 0, msg_n, ro, out)
     produces
         pure { answer: :pqc_done, data: pqc_strings@text_of_out64(ro, out) }
+    end
+}
+
+// An answer goes to the actor named in reply_to or, when reply_to is :none, to the reference in reply. A cast to
+// a reference whose actor has ended returns false and changes nothing here, so a program whose asking actor
+// has gone does not stop this actor.
+fn answered_to(name: atom, back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    case name == :none of {
+        true -> answered_by_ref(back, message);
+        false -> answered_by_name(name, message)
+    }
+}
+
+fn answered_by_ref(back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast(back, message impl ActorMessage {})
+    produces
+        pure sent
+    end
+}
+
+fn answered_by_name(name: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast_registered(name, message impl ActorMessage {})
+    produces
+        pure sent
     end
 }

@@ -34,7 +34,7 @@ module dangerous_PqcKeys;
 //   :pqc_signer        ML-DSA-87 key generation, signing and verification; keeps private keys by handle (pqc_signer.silica)
 //
 // Every actor of the extension takes and answers with the extension's one message record:
-//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+//   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // These actors keep keys in their state, a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 // Each starts with 1 as its next handle. An actor that passes secrets to another of the group (its module uses
@@ -74,7 +74,7 @@ fn init(initial_state: int64) -> (
             id: atom,
             agent_type: :worker | :supervisor,
             initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -98,14 +98,14 @@ fn init(initial_state: int64) -> (
             id: atom,
             agent_type: :worker | :supervisor,
             initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
             state_policy: state_policy
         },
         mem(normal)
-    ] <- empty[{ id: atom, agent_type: :worker | :supervisor, initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)]()
+    ] <- empty[{ id: atom, agent_type: :worker | :supervisor, initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)]()
     produces
         pure (flags, children)
     end
@@ -124,20 +124,21 @@ fn attach_children(supervisor: actor_ref, token: string) -> (:no_reply, string) 
         token_keys: List[{ id: int64, key: string }, mem(normal)] <- [{ id: 0, key: token }];
         no_keys: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
         nothing: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
-        waiting: List[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]();
+        waiting: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]();
+        idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } <- { op: :none, id: 0, reply_to: :none, reply: self(), answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 };
         carriers: List[dangerous_actor_ref, mem(normal)] <- empty[dangerous_actor_ref, mem(normal)]();
         added_0: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_cipher, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_cipher_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
         added_1: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_kem, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_kem_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
         added_2: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_key_deriver, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_key_deriver_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
         added_3: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_session, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_session_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
         added_4: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_signer, agent_type: :worker, initial_state: { next: 1, keys: token_keys }, behavior: pqc_encrypt_actors@pqc_signer_serve, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
-        added_store: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_key_store, agent_type: :worker, initial_state: { token: token, id: "", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing }, behavior: dangerous_pqc_key_store@dangerous_pqc_key_store_store, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
+        added_store: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(supervisor, { op: :add_child, child: { id: :pqc_key_store, agent_type: :worker, initial_state: { token: token, id: "", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing, idle: idle }, behavior: dangerous_pqc_key_store@dangerous_pqc_key_store_store, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) } } impl SupervisorMessage {});;
         _: atom <- case added_0.tag == :child_started and added_1.tag == :child_started and added_2.tag == :child_started and added_3.tag == :child_started and added_4.tag == :child_started and added_store.tag == :child_started of {
             true -> :pqc_done;
             false -> fail_self(:pqc_group_not_attached)
         };
-        _: boolean <- cast(added_store.child, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_session, answer: :none, data: "", key: "", info: "", nonce: token, length: 1, key_id: 0 }) impl ActorMessage {});
-        _: boolean <- cast(added_store.child, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_signer, answer: :none, data: "", key: "", info: "", nonce: token, length: 2, key_id: 0 }) impl ActorMessage {})
+        _: boolean <- cast(added_store.child, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_session, reply: self(), answer: :none, data: "", key: "", info: "", nonce: token, length: 1, key_id: 0 }) impl ActorMessage {});
+        _: boolean <- cast(added_store.child, (:pqc, { op: :pqc_store_restore, id: 0, reply_to: :pqc_signer, reply: self(), answer: :none, data: "", key: "", info: "", nonce: token, length: 2, key_id: 0 }) impl ActorMessage {})
     produces
         pure (:no_reply, token)
     end
@@ -186,7 +187,7 @@ fn dangerous_PqcKeys_child_start(initial_state: int64) -> (
             id: atom,
             agent_type: :worker | :supervisor,
             initial_state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] },
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,

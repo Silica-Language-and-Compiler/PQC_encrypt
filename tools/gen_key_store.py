@@ -31,7 +31,7 @@ HOSTED_OWNERS = "session:1,signer:2"
 MEMORY_OWNERS = {"STM32-L476RG_raw": "session:1", "ESP32-S3_raw": "session:1", "linux-aarch64": "session:1,signer:2"}
 MEMORY_PACKS = [ROOT / "boards" / "STM32-L476RG_raw", ROOT / "boards" / "ESP32-S3_raw", ROOT / "platforms" / "linux-aarch64"]
 
-REQ = ("{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, "
+REQ = ("{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, "
        "nonce: string, length: int64, key_id: int64 }")
 TBL = "List[{ id: int64, key: string }, mem(normal)]"
 QUEUE = f"List[{REQ}, mem(normal)]"
@@ -47,7 +47,7 @@ KEKS = ("{ answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, 
 
 def state(ref):
     return ("{ token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, "
-            f"live: {TBL}, found: {TBL}, queue: {QUEUE}, car: List[{ref}, mem(normal)], keks: {TBL} }}")
+            f"live: {TBL}, found: {TBL}, queue: {QUEUE}, car: List[{ref}, mem(normal)], keks: {TBL}, idle: {REQ} }}")
 
 
 HOSTED = {
@@ -116,7 +116,7 @@ def header(form):
 // Requests (a tuple (:pqc, record) cast to :pqc_key_store, the record the extension's one message record)
 //   :pqc_store_keep      from an owner after it made a secret. key_id: its handle; length: its kind
 //                        (1 an identity, 2 an ML-DSA-87 key pair); data: the secret; key: the public key to answer with; answer: the
-//                        program's request op; id and reply_to: the program's. The record is written and made
+//                        program's request op; id, reply_to and reply: the program's. The record is written and made
 //                        durable first; then the secret is handed back to its owner, which keeps it from
 //                        then on, and only then is the program answered (:pqc_done, the public key, the handle).
 //   :pqc_store_forget    from an owner when a program forgets a secret. key_id: its handle. Every other
@@ -179,7 +179,7 @@ def memory_header(form):
 // same as the hosted form's:
 //   :pqc_store_keep      from an owner after it made a secret. key_id: its handle; length: its kind
 //                        (1 an identity, 2 an ML-DSA-87 key pair); data: the secret; key: the public key to answer with; answer: the
-//                        program's request op; id and reply_to: the program's. The secret is kept, handed back
+//                        program's request op; id, reply_to and reply: the program's. The secret is kept, handed back
 //                        to its owner, and the program is answered (:pqc_done, the public key, the handle).
 //   :pqc_store_forget    from an owner when a program forgets a secret. key_id: its handle. The secret is
 //                        dropped, and the program is answered :pqc_done.
@@ -220,7 +220,7 @@ fn plan_step(st: @STATE@) -> {PLAN} {{
         :init -> {{ op: :create, a: 0, b: 1 }};
         :verify -> {{ op: :load, a: st.gen, b: 0 }};
         :tidy -> {{ op: :destroy, a: st.gen - 1, b: st.gen + 1 }};
-        :ready -> plan_request(st, first_request(st.queue));
+        :ready -> plan_request(st, first_request(st.queue, st.idle));
         _: atom -> {{ op: :none, a: 0, b: 0 }}
     }}
 }}
@@ -256,11 +256,11 @@ fn stepped(msg: {MSG}, st0: @STATE@, k: {KEKS}) -> (:no_reply, @STATE@) {{
 }}
 
 fn with_held(st: @STATE@, held: {TBL}) -> @STATE@ {{
-    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: held }}
+    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: held, idle: st.idle }}
 }}
 
 fn in_phase(st: @STATE@, phase: atom) -> @STATE@ {{
-    {{ token: st.token, id: st.id, phase: phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }}
+    {{ token: st.token, id: st.id, phase: phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
 }}
 
 // A request: one without the group's token is dropped. A good one waits its turn; if the actor is idle it
@@ -273,7 +273,7 @@ fn on_request(st: @STATE@, req: {REQ}) -> @STATE@ {{
 }}
 
 fn queued(st0: @STATE@, req: {REQ}) -> @STATE@ {{
-    st: @STATE@ <- {{ token: st0.token, id: st0.id, phase: st0.phase, gen: st0.gen, next_seq: st0.next_seq, mark: st0.mark, live: st0.live, found: st0.found, queue: appended(st0.queue, req), car: st0.car, keks: st0.keks }};
+    st: @STATE@ <- {{ token: st0.token, id: st0.id, phase: st0.phase, gen: st0.gen, next_seq: st0.next_seq, mark: st0.mark, live: st0.live, found: st0.found, queue: appended(st0.queue, req), car: st0.car, keks: st0.keks, idle: st0.idle }};
     case st.phase of {{
         :closed -> opened(st);
         :ready -> kicked(st, length_of_queue(st.queue) == 1);
@@ -321,19 +321,19 @@ fn begun_new(st: @STATE@, nx: int64) -> @STATE@ {{
         id: string <- text_of_16(ri, drawn);
         _: boolean <- step_self()
     produces
-        pure {{ token: st.token, id: id, phase: :init, gen: 0, next_seq: nx, mark: nx, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }}
+        pure {{ token: st.token, id: id, phase: :init, gen: 0, next_seq: nx, mark: nx, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
     end
 }}
 
 fn replay(st: @STATE@, oldest: int64, nx: int64) -> @STATE@ {{
     _: boolean <- to_carrier_read(st.car, oldest, nx - oldest);
-    {{ token: st.token, id: st.id, phase: :replaying, gen: 0, next_seq: nx, mark: nx - oldest, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }}
+    {{ token: st.token, id: st.id, phase: :replaying, gen: 0, next_seq: nx, mark: nx - oldest, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
 }}
 
 fn on_rx(st: @STATE@, record: string) -> @STATE@ {{
     case st.phase == :replaying of {{
         false -> st;
-        true -> {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: with_key(st.found, length_of_table(st.found), record), queue: st.queue, car: st.car, keks: st.keks }}
+        true -> {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: with_key(st.found, length_of_table(st.found), record), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
     }}
 }}
 
@@ -355,7 +355,7 @@ fn read_back(st: @STATE@, top: {{ gen: int64, id: string }}) -> @STATE@ {{
         true -> failed(st, :pqc_key_store_damaged);
         false -> {{
             _: boolean <- step_self();
-            {{ token: st.token, id: top.id, phase: :verify, gen: top.gen, next_seq: st.next_seq, mark: 0, live: records_of(st.found, top.gen, empty_table()), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks }}
+            {{ token: st.token, id: top.id, phase: :verify, gen: top.gen, next_seq: st.next_seq, mark: 0, live: records_of(st.found, top.gen, empty_table()), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -366,7 +366,7 @@ fn on_step(st: @STATE@, k: {KEKS}) -> @STATE@ {{
         :init -> init_written(st, k);
         :verify -> verified(st, k);
         :tidy -> tidied(st, k);
-        :ready -> begun_request(st, k, first_request(st.queue));
+        :ready -> begun_request(st, k, first_request(st.queue, st.idle));
         _: atom -> st
     }}
 }}
@@ -378,7 +378,7 @@ fn init_written(st: @STATE@, k: {KEKS}) -> @STATE@ {{
         true -> {{
             _: boolean <- to_carrier_tx(st.car, commit_record(1, st.id));
             _: boolean <- to_carrier_sync(st.car);
-            {{ token: st.token, id: st.id, phase: :init_sync, gen: 0, next_seq: st.next_seq + 1, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }}
+            {{ token: st.token, id: st.id, phase: :init_sync, gen: 0, next_seq: st.next_seq + 1, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -421,7 +421,7 @@ fn keep_written(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
             record: string <- sealed_a(k, pqc_key_wrap@header_of(req.length, st.gen, req.key_id, 0), req.data);
             _: boolean <- to_carrier_tx(st.car, record);
             _: boolean <- to_carrier_sync(st.car);
-            {{ token: st.token, id: st.id, phase: :keeping, gen: st.gen, next_seq: st.next_seq + 1, mark: st.mark, live: st.live, found: with_key(empty_table(), req.key_id, record), queue: st.queue, car: st.car, keks: st.keks }}
+            {{ token: st.token, id: st.id, phase: :keeping, gen: st.gen, next_seq: st.next_seq + 1, mark: st.mark, live: st.live, found: with_key(empty_table(), req.key_id, record), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -450,7 +450,7 @@ fn rekey_written(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
             _: boolean <- tx_all(st.car, moved);
             _: boolean <- to_carrier_tx(st.car, commit_record(st.gen + 1, st.id));
             _: boolean <- to_carrier_sync(st.car);
-            {{ token: st.token, id: st.id, phase: :rekeying, gen: st.gen, next_seq: st.next_seq + length_of_table(moved) + 1, mark: st.next_seq, live: st.live, found: moved, queue: st.queue, car: st.car, keks: st.keks }}
+            {{ token: st.token, id: st.id, phase: :rekeying, gen: st.gen, next_seq: st.next_seq + length_of_table(moved) + 1, mark: st.next_seq, live: st.live, found: moved, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -458,11 +458,11 @@ fn rekey_written(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
 // The records written are durable.
 fn on_synced(st: @STATE@, k: {KEKS}) -> @STATE@ {{
     case st.phase of {{
-        :init_sync -> ready_next({{ token: st.token, id: st.id, phase: :ready, gen: 1, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }});
-        :keeping -> kept(st, first_request(st.queue));
-        :keep_failed -> answered_and_next(in_phase(st, :ready), first_request(st.queue), :pqc_key_store_full);
-        :rekeying -> rekeyed(st, k, first_request(st.queue));
-        :rekey_failed -> answered_and_next(in_phase(st, :ready), first_request(st.queue), :pqc_key_store_full);
+        :init_sync -> ready_next({{ token: st.token, id: st.id, phase: :ready, gen: 1, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }});
+        :keeping -> kept(st, first_request(st.queue, st.idle));
+        :keep_failed -> answered_and_next(in_phase(st, :ready), first_request(st.queue, st.idle), :pqc_key_store_full);
+        :rekeying -> rekeyed(st, k, first_request(st.queue, st.idle));
+        :rekey_failed -> answered_and_next(in_phase(st, :ready), first_request(st.queue, st.idle), :pqc_key_store_full);
         _: atom -> st
     }}
 }}
@@ -470,14 +470,14 @@ fn on_synced(st: @STATE@, k: {KEKS}) -> @STATE@ {{
 // A kept secret is durable: its owner gets it back and keeps it, and then the program is answered.
 fn kept(st: @STATE@, req: {REQ}) -> @STATE@ {{
     _: boolean <- hand_over(st, req.length, req.key_id, req.data);
-    answered_and_next({{ token: st.token, id: st.id, phase: :ready, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), first_key(st.found)), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks }}, req, :pqc_done)
+    answered_and_next({{ token: st.token, id: st.id, phase: :ready, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), first_key(st.found)), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}, req, :pqc_done)
 }}
 
 // The new generation is durable and the old KEK destroyed (plan asked for it with this :synced): the blocks
 // of the old generation are released.
 fn rekeyed(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
     _: boolean <- to_carrier_trim(st.car, st.mark);
-    answered_and_next({{ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks }}, req, :pqc_done)
+    answered_and_next({{ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}, req, :pqc_done)
 }}
 
 fn on_tx_failed(st: @STATE@) -> @STATE@ {{
@@ -490,13 +490,13 @@ fn on_tx_failed(st: @STATE@) -> @STATE@ {{
 
 // The store cannot be used: every request waiting is refused, and every later one.
 fn failed(st: @STATE@, why: atom) -> @STATE@ {{
-    refused_all({{ token: st.token, id: st.id, phase: :failed, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: empty_table(), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks }})
+    refused_all({{ token: st.token, id: st.id, phase: :failed, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: empty_table(), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }})
 }}
 
 fn refused_all(st: @STATE@) -> @STATE@ {{
     case length_of_queue(st.queue) == 0 of {{
         true -> st;
-        false -> refused_all(refused_head(st, first_request(st.queue)))
+        false -> refused_all(refused_head(st, first_request(st.queue, st.idle)))
     }}
 }}
 
@@ -520,7 +520,7 @@ fn answered_and_next(st: @STATE@, req: {REQ}, answer: atom) -> @STATE@ {{
 }}
 
 fn done_with_head(st: @STATE@) -> @STATE@ {{
-    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: rest_of(st.queue), car: st.car, keks: st.keks }}
+    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: rest_of(st.queue), car: st.car, keks: st.keks, idle: st.idle }}
 }}
 
 // ---- answers and hand-overs ----
@@ -528,8 +528,8 @@ fn done_with_head(st: @STATE@) -> @STATE@ {{
 // The answer the owner would have given: from the owner, the program's op and id, the public key and the
 // handle when the answer is :pqc_done.
 fn answer_program(req: {REQ}, answer: atom) -> boolean {{
-    sequence proc[concurrency]
-        r: boolean <- cast_registered(req.reply_to, {{ op: req.answer, id: req.id, reply_to: owner_of(req.length), answer: answer, data: case answer == :pqc_done of {{ true -> req.key; false -> "" }}, key: "", info: "", nonce: "", length: 0, key_id: case answer == :pqc_done of {{ true -> req.key_id; false -> 0 }} }} impl ActorMessage {{}})
+    sequence
+        r: boolean <- answered_to(req.reply_to, req.reply, {{ op: req.answer, id: req.id, reply_to: owner_of(req.length), reply: req.reply, answer: answer, data: case answer == :pqc_done of {{ true -> req.key; false -> "" }}, key: "", info: "", nonce: "", length: 0, key_id: case answer == :pqc_done of {{ true -> req.key_id; false -> 0 }} }})
     produces
         pure r
     end
@@ -537,7 +537,7 @@ fn answer_program(req: {REQ}, answer: atom) -> boolean {{
 
 fn hand_over(st: @STATE@, kind: int64, handle: int64, secret: string) -> boolean {{
     sequence proc[concurrency]
-        r: boolean <- cast_registered(owner_of(kind), {{ op: :pqc_restore_key, id: 0, reply_to: :pqc_key_store, answer: :pqc_handoff, data: secret, key: "", info: "", nonce: st.token, length: kind, key_id: handle }} impl ActorMessage {{}})
+        r: boolean <- cast_registered(owner_of(kind), {{ op: :pqc_restore_key, id: 0, reply_to: :pqc_key_store, reply: st.idle.reply, answer: :pqc_handoff, data: secret, key: "", info: "", nonce: st.token, length: kind, key_id: handle }} impl ActorMessage {{}})
     produces
         pure r
     end
@@ -545,7 +545,7 @@ fn hand_over(st: @STATE@, kind: int64, handle: int64, secret: string) -> boolean
 
 fn restore_done(st: @STATE@, kind: int64, status: int64) -> boolean {{
     sequence proc[concurrency]
-        r: boolean <- cast_registered(owner_of(kind), {{ op: :pqc_restore_done, id: 0, reply_to: :pqc_key_store, answer: :pqc_handoff, data: "", key: "", info: "", nonce: st.token, length: status, key_id: 0 }} impl ActorMessage {{}})
+        r: boolean <- cast_registered(owner_of(kind), {{ op: :pqc_restore_done, id: 0, reply_to: :pqc_key_store, reply: st.idle.reply, answer: :pqc_handoff, data: "", key: "", info: "", nonce: st.token, length: status, key_id: 0 }} impl ActorMessage {{}})
     produces
         pure r
     end
@@ -562,6 +562,32 @@ fn handed_back(st: @STATE@, k: {KEKS}, kind: int64, live: {TBL}) -> boolean {{
             handed_back(st, k, kind, rest)
         }}
     }}
+}}
+
+// An answer goes to the actor named in reply_to or, when reply_to is :none, to the reference in reply. A cast to
+// a reference whose actor has ended returns false and changes nothing here, so a program whose asking actor
+// has gone does not stop this actor.
+fn answered_to(name: atom, back: actor_ref, message: {REQ}) -> boolean {{
+    case name == :none of {{
+        true -> answered_by_ref(back, message);
+        false -> answered_by_name(name, message)
+    }}
+}}
+
+fn answered_by_ref(back: actor_ref, message: {REQ}) -> boolean {{
+    sequence proc[concurrency]
+        sent: boolean <- cast(back, message impl ActorMessage {{}})
+    produces
+        pure sent
+    end
+}}
+
+fn answered_by_name(name: atom, message: {REQ}) -> boolean {{
+    sequence proc[concurrency]
+        sent: boolean <- cast_registered(name, message impl ActorMessage {{}})
+    produces
+        pure sent
+    end
 }}
 
 // Where a secret is in the table: its kind and its handle, as one number, since each owner numbers its own
@@ -896,13 +922,13 @@ fn length_of_table(keys: {TBL}) -> int64 {{
     }}
 }}
 
-fn no_request() -> {REQ} {{
-    {{ op: :none, id: 0, reply_to: :none, answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 }}
+fn no_request(idle: {REQ}) -> {REQ} {{
+    {{ op: :none, id: 0, reply_to: :none, reply: idle.reply, answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 }}
 }}
 
-fn first_request(queue: {QUEUE}) -> {REQ} {{
+fn first_request(queue: {QUEUE}, idle: {REQ}) -> {REQ} {{
     case queue of {{
-        []: {QUEUE} -> no_request();
+        []: {QUEUE} -> no_request(idle);
         [r: {REQ}, rest: {QUEUE}] -> r
     }}
 }}
@@ -995,7 +1021,7 @@ fn given_back(st: @STATE@, kind: int64, live: {TBL}) -> boolean {{
 }}
 
 fn with_live(st: @STATE@, live: {TBL}) -> @STATE@ {{
-    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: live, found: st.found, queue: st.queue, car: st.car, keks: st.keks }}
+    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
 }}
 
 // A kept secret: its kind (one byte), then the secret.
@@ -1165,7 +1191,7 @@ fn opened(st: @STATE@) -> @STATE@ {{
         _: boolean <- cast(c, (:open, me, \"\") impl ActorMessage {{}});
         cs: List[@REF@, mem(normal)] <- [c]
     produces
-        pure {{ token: st.token, id: st.id, phase: :opening, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: cs, keks: st.keks }}
+        pure {{ token: st.token, id: st.id, phase: :opening, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: cs, keks: st.keks, idle: st.idle }}
     end
 }}
 
@@ -1183,8 +1209,8 @@ def render(form, behavior):
     if form.get("memory"):
         # The answers and hand-overs (without handed_back, which opens wrapped records) and the token and table.
         answers = section(SHARED, "// ---- answers and hand-overs ----", "// ---- records ----")
-        answers = answers[:answers.index("fn handed_back(")] + answers[answers.index("// Where a secret is in the table"):]
-        common = answers + section(SHARED, "// ---- the token, the table and the queue ----", "fn no_request()")
+        answers = answers[:answers.index("fn handed_back(")] + answers[answers.index("// An answer goes to the actor named in reply_to"):]
+        common = answers + section(SHARED, "// ---- the token, the table and the queue ----", "fn no_request(")
         text = header(form) + MEMORY_BEHAVIOR + "\n" + common
     else:
         text = header(form) + behavior + SHARED + HOSTED_CARRIER.replace("{{", "{").replace("}}", "}")

@@ -30,11 +30,11 @@
 // one that tries is answered :pqc_unknown_operation.
 //
 // The extension's one message record, for requests and answers:
-//   { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
+//   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // and the state record of the actors that keep keys (the group PqcKeys), a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
-// Requests (a request is cast; the answer is cast back to the actor named in reply_to, with op and id echoed)
+// Requests (a request is cast; the answer is cast back to the actor named in reply_to or, when reply_to is :none, to the reference in reply, with op and id echoed)
 //   :pqc_aes256_gcm_seal     key_id: the key; info: additional data, authenticated but not encrypted (may
 //                            be empty); data: the plaintext; nonce: must be empty, because the actor issues it.
 //                            Answer data: the ciphertext followed by the 16-byte tag; nonce: the 12-byte nonce
@@ -76,7 +76,7 @@ use pqc_aes256_gcm, pqc_strings;
 export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
-fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
         :pqc_cipher_keep_key -> keep_key(request, state);
         :pqc_aes256_gcm_seal -> with_key_of(request, state, :pqc_seal);
@@ -87,20 +87,20 @@ fn serve(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: str
 }
 
 // Casts the answer to a request back to the actor it names.
-fn reply(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
+fn reply(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64) -> atom {
     reply_with_nonce(request, answer, data, key_id, "")
 }
 
-fn reply_with_nonce(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64, nonce: string) -> atom {
-    sequence proc[concurrency]
-        _: boolean <- cast_registered(request.reply_to, { op: request.op, id: request.id, reply_to: :pqc_cipher, answer: answer, data: data, key: "", info: "", nonce: nonce, length: 0, key_id: key_id } impl ActorMessage {})
+fn reply_with_nonce(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, answer: atom, data: string, key_id: int64, nonce: string) -> atom {
+    sequence
+        _: boolean <- answered_to(request.reply_to, request.reply, { op: request.op, id: request.id, reply_to: :pqc_cipher, reply: request.reply, answer: answer, data: data, key: "", info: "", nonce: nonce, length: 0, key_id: key_id })
     produces
         pure :pqc_done
     end
 }
 
 // Answers a request that is not done, with the reason. The state does not change.
-fn refuse(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn refuse(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, why: atom) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, why, "", 0)
     produces
@@ -168,7 +168,7 @@ fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
 }
 
 // Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
-fn is_handover(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+fn is_handover(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
     case request.answer == :pqc_handoff of {
         false -> false;
         true -> same_token(request.nonce, token_of(keys))
@@ -202,7 +202,7 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
 // Keeps the key that :pqc_key_deriver hands over, under the handle it names. Nothing is answered: the deriver
 // answers its requester itself. The same message without the hand-over mark and the group's token is a program
 // asking this actor to take a key from outside the extension, which it does not do.
-fn keep_key(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn keep_key(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case is_handover(request, state.keys) and length_bytes(request.key) == 32 of {
         false -> refuse(request, state, :pqc_unknown_operation);
         true -> (:no_reply, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, new_entry(request.key)) })
@@ -235,7 +235,7 @@ fn used_up(entry: string) -> boolean {
     end
 }
 
-fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_seal | :pqc_open | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn with_key_of(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_seal | :pqc_open | :pqc_forget) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     held: { found: boolean, key: string } <- find(state.keys, request.key_id);
     case held.found of {
         false -> refuse(request, state, :pqc_unknown_key);
@@ -247,7 +247,7 @@ fn with_key_of(request: { op: atom, id: int64, reply_to: atom, answer: atom, dat
     }
 }
 
-fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn answered(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, result.answer, result.data, request.key_id)
     produces
@@ -256,7 +256,7 @@ fn answered(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: 
 }
 
 // Seals with the entry's key and nonce, answers with the nonce, and keeps the entry with the next nonce.
-fn sealed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn sealed(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, entry: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length_bytes(request.nonce) == 0 of {
         false -> refuse(request, state, :pqc_seal_takes_no_nonce);
         true -> case used_up(entry) of {
@@ -269,7 +269,7 @@ fn sealed(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: st
     }
 }
 
-fn sealed_and_kept(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { data: string, nonce: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn sealed_and_kept(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, result: { data: string, nonce: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply_with_nonce(request, :pqc_done, result.data, request.key_id, result.nonce)
     produces
@@ -277,7 +277,7 @@ fn sealed_and_kept(request: { op: atom, id: int64, reply_to: atom, answer: atom,
     end
 }
 
-fn opened(request: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn opened(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length_bytes(request.nonce) == 12 of {
         false -> refuse(request, state, :pqc_bad_nonce_length);
         true -> case length_bytes(request.data) < 16 of {
@@ -385,4 +385,30 @@ fn plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too
         :pqc_gcm_tag_mismatch -> "";
         :pqc_gcm_message_too_long -> ""
     }
+}
+
+// An answer goes to the actor named in reply_to or, when reply_to is :none, to the reference in reply. A cast to
+// a reference whose actor has ended returns false and changes nothing here, so a program whose asking actor
+// has gone does not stop this actor.
+fn answered_to(name: atom, back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    case name == :none of {
+        true -> answered_by_ref(back, message);
+        false -> answered_by_name(name, message)
+    }
+}
+
+fn answered_by_ref(back: actor_ref, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast(back, message impl ActorMessage {})
+    produces
+        pure sent
+    end
+}
+
+fn answered_by_name(name: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> boolean {
+    sequence proc[concurrency]
+        sent: boolean <- cast_registered(name, message impl ActorMessage {})
+    produces
+        pure sent
+    end
 }

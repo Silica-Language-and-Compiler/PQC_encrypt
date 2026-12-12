@@ -36,7 +36,7 @@
 
 export run/2;
 
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }) {
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> (:no_reply, { pk: string, sig: string }) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, after(message, state));
         false -> case message.answer == :pqc_key_store_not_ready of {
@@ -49,7 +49,7 @@ fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
 // Where the key store keeps the signer's keys (macOS, Linux), :pqc_signer answers :pqc_key_store_not_ready until
 // they are back, which is usually done before the first request; the same request is sent again, and the answer
 // is not shown.
-fn asked_again(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+fn asked_again(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
     sequence
         _: atom <- next_request(answer.id - 1, state)
     produces
@@ -58,7 +58,7 @@ fn asked_again(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data
 }
 
 // The state with what this answer brought: the public key from the key pair, a signature from a signing.
-fn remembered(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+fn remembered(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
     case answer.op == :pqc_mldsa_keygen and answer.answer == :pqc_done of {
         true -> { pk: answer.data, sig: state.sig };
         false -> case answer.op == :pqc_mldsa_sign and answer.answer == :pqc_done of {
@@ -68,7 +68,7 @@ fn remembered(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data:
     }
 }
 
-fn shown(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+fn shown(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
     sequence
         _: atom <- show(answer)
     produces
@@ -77,7 +77,7 @@ fn shown(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: stri
 }
 
 // Sends the request that follows this answer; after the last answer, ends the program.
-fn after(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
+fn after(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { pk: string, sig: string }) -> { pk: string, sig: string } {
     sequence
         _: atom <- next_request(answer.id, state)
     produces
@@ -115,11 +115,15 @@ fn joined(first: string, second: string) -> string {
     end
 }
 
-fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
-    { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce: string, length: int64, key: string) -> { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } {
+    sequence proc[concurrency]
+        message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } <- { op: op, id: id, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: data, key: key, info: info, nonce: nonce, length: length, key_id: key_id }
+    produces
+        pure message
+    end
 }
 
-fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[concurrency]
         _: boolean <- cast_registered(to, message impl ActorMessage {})
     produces
@@ -188,7 +192,7 @@ fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(
     end
 }
 
-fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[device_io]
         _: atom <- print_int64(answer.id);
         print(" ");

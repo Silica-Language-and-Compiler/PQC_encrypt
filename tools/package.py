@@ -299,7 +299,7 @@ def rename_module(text, old, new):
 def store_helper(store, members, hosted):
     """The helper that adds the group's actors and then the key store, with the group's token, and asks the store
     to give the actors whose secrets it keeps their secrets back."""
-    req = ("{ op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, "
+    req = ("{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, "
            "nonce: string, length: int64, key_id: int64 }")
     tbl = "List[{ id: int64, key: string }, mem(normal)]"
     ref = "dangerous_actor_ref" if store["dangerous"] else "actor_ref"
@@ -314,7 +314,7 @@ def store_helper(store, members, hosted):
                      f"flavor: :plain, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")
     flavor = ":dangerous" if store["dangerous"] else ":plain"
     lines.append(f"        added_store: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {store['id']}, agent_type: :worker, "
-                 f"initial_state: {{ token: token, id: \"\", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing }}, "
+                 f"initial_state: {{ token: token, id: \"\", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing, idle: idle }}, "
                  f"behavior: {store['module']}@{store['behavior']}, restart: :permanent, shutdown: 0, flavor: {flavor}, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")
     started = " and ".join([f"added_{i}.tag == :child_started" for i in range(len(members))] + ["added_store.tag == :child_started"])
     lines.append(f"        _: atom <- case {started} of {{\n"
@@ -327,7 +327,7 @@ def store_helper(store, members, hosted):
     # names, which were added before it.
     for i, a in enumerate(members):
         if a["short"] in store["owners"]:
-            lines.append(f"        _: boolean <- cast(added_store.child, (:pqc, {{ op: :pqc_store_restore, id: 0, reply_to: {a['id']}, answer: :none, data: \"\", key: \"\", info: \"\", nonce: token, length: {store['kinds'][a['short']]}, key_id: 0 }}) impl ActorMessage {{}})")
+            lines.append(f"        _: boolean <- cast(added_store.child, (:pqc, {{ op: :pqc_store_restore, id: 0, reply_to: {a['id']}, reply: self(), answer: :none, data: \"\", key: \"\", info: \"\", nonce: token, length: {store['kinds'][a['short']]}, key_id: 0 }}) impl ActorMessage {{}})")
     body = ";\n".join(lines)
     return f"""// The group's actors and its key store, {store['id']} ({store['module']}.silica), which keeps the long-term secrets
 // of some of them (docs/key-store.md). The store's state is not a key table, so it cannot be a row of init's list;
@@ -343,6 +343,7 @@ fn attach_children(supervisor: actor_ref, token: string) -> (:no_reply, string) 
         no_keys: {tbl} <- empty[{{ id: int64, key: string }}, mem(normal)]();
         nothing: {tbl} <- empty[{{ id: int64, key: string }}, mem(normal)]();
         waiting: List[{req}, mem(normal)] <- empty[{req}, mem(normal)]();
+        idle: {req} <- {{ op: :none, id: 0, reply_to: :none, reply: self(), answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 }};
         carriers: List[{ref}, mem(normal)] <- empty[{ref}, mem(normal)]();
 {body}
     produces

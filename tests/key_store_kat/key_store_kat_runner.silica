@@ -47,7 +47,7 @@
 
 export run/2;
 
-fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, asked(state, 0, message));
         false -> case message.answer == :pqc_key_store_not_ready of {
@@ -57,14 +57,14 @@ fn run(message: { op: atom, id: int64, reply_to: atom, answer: atom, data: strin
     }
 }
 
-fn kept_from(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn kept_from(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     case answer.id == 4 of {
         true -> { last: state.last, kept: with_kept(state.kept, 3, answer.data) };
         false -> state
     }
 }
 
-fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
         _: atom <- show(answer)
     produces
@@ -73,7 +73,7 @@ fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string },
 }
 
 // The request after an answer: after request 1, the first run's script or the second's.
-fn following(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn following(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     case answer.id == 1 of {
         true -> case answer.answer == :pqc_done of {
             true -> 101;
@@ -83,7 +83,7 @@ fn following(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: 
     }
 }
 
-fn asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, after: int64, answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+fn asked(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, after: int64, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
         _: atom <- next_request(state, after)
     produces
@@ -129,7 +129,7 @@ fn probe(id: int64, handle: int64) -> atom {
 
 fn start_kk(id: int64, handle: int64, peer: string) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_session, { op: :pqc_handshake_start_kk, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "", key: peer, info: "", nonce: "", length: 0, key_id: handle } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_session, { op: :pqc_handshake_start_kk, id: id, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: "", key: peer, info: "", nonce: "", length: 0, key_id: handle } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -137,7 +137,7 @@ fn start_kk(id: int64, handle: int64, peer: string) -> atom {
 
 fn ask(id: int64, op: atom, key_id: int64, data: string) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_session, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_session, { op: op, id: id, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: data, key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -146,7 +146,7 @@ fn ask(id: int64, op: atom, key_id: int64, data: string) -> atom {
 // A request to :pqc_signer; a signing signs the 3 bytes "abc".
 fn to_signer(id: int64, op: atom, key_id: int64) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_signer, { op: op, id: id, reply_to: :pqc_kat_runner, answer: :pqc_request, data: "abc", key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_signer, { op: op, id: id, reply_to: :pqc_kat_runner, reply: self(), answer: :pqc_request, data: "abc", key: "", info: "", nonce: "", length: 0, key_id: key_id } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -178,7 +178,7 @@ fn with_kept(kept: List[{ id: int64, key: string }, mem(normal)], id: int64, val
     end
 }
 
-fn show(answer: { op: atom, id: int64, reply_to: atom, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[device_io]
         _: atom <- print_int64(answer.id);
         print(" ");
