@@ -44,7 +44,7 @@ case "$(uname -s)" in
         CC=cc
         LDFLAGS=(-no-pie -rdynamic -lpthread)
         PLATFORM=linux   # one pack for Linux on AArch64 and on x86-64
-        PLATFORM_LIBS=()
+        PLATFORM_LIBS=(-ltss2-esys -ltss2-tctildr)
         ;;
     *)
         echo "unsupported host: $(uname -s)" >&2
@@ -93,6 +93,18 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         cp "$src"/*.meta "$des/platform_key/"
         "$CC" -O2 -Wall -c "$src"/silica_pqc_platform_key.c -o "$des/lib/silica_pqc_platform_key.o"
         ar rcs "$des/lib/libsilica_pqc_platform_key.a" "$des/lib/silica_pqc_platform_key.o"
+        if [ "$PLATFORM" = linux ]; then
+            # Linux keeps the store's KEKs in a TPM 2.0. A machine without one gets no key store: the build
+            # stops here. Where there is no TPM, a software one (tools/swtpm.sh) named by PQC_TPM_TCTI stands in
+            # (docs/key-store.md). build/pqc_kek is also what tools/forget_test_store.py removes a test's KEKs with.
+            "$CC" -O2 -Wall -DPQC_KEK_TOOL "$src"/silica_pqc_platform_key.c -o "$ROOT/build/pqc_kek" "${PLATFORM_LIBS[@]}"
+            "$ROOT/build/pqc_kek" check || {
+                echo "FAIL: this machine has no TPM 2.0 that answers at ${PQC_TPM_TCTI:-device:/dev/tpmrm0}, and the key store on Linux keeps its keys in one." >&2
+                echo "      Use a machine with a TPM 2.0 (and a user in the group tss), or run a software TPM and name it in PQC_TPM_TCTI:" >&2
+                echo "      PQC_TPM_TCTI=\"\$(tools/swtpm.sh start build/swtpm)\" ... (docs/key-store.md)" >&2
+                exit 1
+            }
+        fi
     fi
     # The package's modules write their build output beside their sources (docs/needed-silica-changes.md, item
     # 16), and dist/hosted/ may hold a dangerous_exposure_source of its own for the compiler to resolve the

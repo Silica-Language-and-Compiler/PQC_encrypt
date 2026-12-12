@@ -96,8 +96,8 @@ nothing in it depends on the processor:
 Today the only difference is the key store (docs/key-store.md):
 - **macOS:** the store keeps identities in a file, under key-encryption keys held in the Keychain. It reaches the
   Keychain through foreign functions, so it is a `dangerous_` module.
-- **Linux:** the store keeps them in memory, unwrapped, until Linux has a TPM 2.0 wrapper; no standard library
-  module is needed for it.
+- **Linux:** the same file, with the key-encryption keys in a TPM 2.0 (a software TPM on a machine that has none),
+  reached through foreign functions too. So on both hosts the store, the group and the root are `dangerous_`.
 
 ### What the package holds
 
@@ -111,9 +111,9 @@ A package with `:pqc_session`, or on macOS and Linux with `:pqc_signer`, also ha
 (`dangerous_pqc_key_store.silica`, merged with the functions it needs) and its foreign bindings
 (`dangerous_pqc_platform_key.silica`).
 
-**Why the root is `dangerous_` on macOS.** Silica's rule E4021 makes every module that uses a `dangerous_` module
-`dangerous_` too. On macOS, a package with the store therefore has `dangerous_PqcKeys` and `dangerous_PqcEncrypt`
-where other platforms have `PqcKeys` and `PqcEncrypt`. The program's own module that uses the root must be
+**Why the root is `dangerous_` on the hosts.** Silica's rule E4021 makes every module that uses a `dangerous_` module
+`dangerous_` too. On macOS and Linux, a package with the store therefore has `dangerous_PqcKeys` and
+`dangerous_PqcEncrypt` where the boards have `PqcKeys` and `PqcEncrypt`. The program's own module that uses the root must be
 `dangerous_` as well: name its file `dangerous_main.silica`, and write `dangerous_PqcEncrypt` where this page writes
 `PqcEncrypt`. `tools/build_app.sh` does that for this repository's tests, from their `main.silica`.
 
@@ -126,18 +126,23 @@ where other platforms have `PqcKeys` and `PqcEncrypt`. The program's own module 
    - the lines of `silica.config.lines`, with the directory in front of each;
    - the program's own modules.
 
-   On Linux, for example, where `stdlib.lines` is empty:
+   On macOS and Linux, for example:
 
    ```
    Supervisor.silica
+   Carrier.silica
+   storelog.silica
+   dangerous_store.silica
+   dangerous_store_backing_carrier.silica
    pqc/pqc_encrypt_actors.silica
-   pqc/pqc_key_store.silica
+   pqc/dangerous_pqc_platform_key.silica
+   pqc/dangerous_pqc_key_store.silica
    pqc/PqcDigests.silica
-   pqc/PqcKeys.silica
-   pqc/PqcEncrypt.silica
+   pqc/dangerous_PqcKeys.silica
+   pqc/dangerous_PqcEncrypt.silica
    pqc/PqcReady.silica
    my_actor.silica
-   main.silica
+   dangerous_main.silica
    ```
 
    `Supervisor.silica` is the supervisor trait from Silica's standard library (`compiler/stdlib/Supervisor.silica`).
@@ -153,6 +158,11 @@ where other platforms have `PqcKeys` and `PqcEncrypt`. The program's own module 
    Link with `-framework Security -framework CoreFoundation`. `tools/build_app.sh` builds and links all of it. The
    program must be signed with a stable identity for a new build of it to open the store an older build wrote
    (docs/key-store.md).
+
+   **Linking on Linux.** The same two archives, the platform pack's from
+   `platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c` (it needs the tpm2-tss
+   headers: `libtss2-dev`), and `-ltss2-esys -ltss2-tctildr`. `tools/build_app.sh` stops with an error on a machine
+   where no TPM 2.0 answers; such a machine runs a software TPM and names it in `PQC_TPM_TCTI` (docs/key-store.md).
 
 2. **Start the extension, then wait for it.** Register the failure reporter first, whichever way you start it.
 
@@ -232,7 +242,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 
 ## The default package in this repository
 
-`make package` writes a hosted package with every actor for each host: `dist/hosted/` for macOS (its root is `dangerous_PqcEncrypt`) and `dist/linux/` for Linux on AArch64 and x86-64 (its root is `PqcEncrypt`). Both are kept in the repository, and so are in a release, so that the tests have a package to build against, a program can use one without running Python, and a reader can see what the tool produces. `tools/build_app.sh` builds against the one for the host it runs on. It is not a substitute for a program's own package: build one with the actors that program uses.
+`make package` writes a hosted package with every actor for each host: `dist/hosted/` for macOS and `dist/linux/` for Linux on AArch64 and x86-64 (both with the root `dangerous_PqcEncrypt`; they differ in the C of the platform key). Both are kept in the repository, and so are in a release, so that the tests have a package to build against, a program can use one without running Python, and a reader can see what the tool produces. `tools/build_app.sh` builds against the one for the host it runs on. It is not a substitute for a program's own package: build one with the actors that program uses.
 
 ## What `make` checks about packaging
 
@@ -240,7 +250,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 |---|---|
 | `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension's root and waits with `PqcReady`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
-| `key_store_kat` | macOS: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run twice on one store). |
+| `key_store_kat` | macOS and Linux: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run twice on one store). |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |
 

@@ -1969,8 +1969,8 @@ fn pqc_key_wrap_secret_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_m
 // file readable and writable by its owner alone (mode 0600) and holds an exclusive lock on it while the store
 // is open. The key-encryption key of each generation is held by the platform, reached through
 // dangerous_pqc_platform_key, whose C is in the platform pack: on macOS a Keychain item usable on this device
-// only (platforms/macos-applesilicon). Linux has no platform key the extension can reach yet, so its pack takes
-// the (:memory) form instead, and writes nothing to disk (docs/key-store.md).
+// only (platforms/macos-applesilicon); on Linux an NV index of a TPM 2.0 (platforms/linux), a software TPM
+// where the machine has none (docs/key-store.md).
 //
 // This module starts a (:backing) carrier and calls foreign functions, so it is a dangerous module, and so is
 // every module that uses it, up to the program's own (Silica's rule E4021): on a host the extension's group

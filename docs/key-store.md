@@ -14,7 +14,7 @@ These are the owner's rules (2026-12-11):
   platform holds. (A store that is only memory keeps nothing on a medium; see "Each target".)
 - **The platform holds the key.** The key-encryption key (KEK) is kept by the platform:
   - macOS: the Keychain (or the Secure Enclave).
-  - Linux: a TPM 2.0.
+  - Linux: a TPM 2.0 (a software TPM on a machine that has none).
   - ESP32-S3: flash encryption under an eFuse key.
 
   Most of this hardware cannot do ML-KEM itself, so wrapping is the practical pattern.
@@ -147,10 +147,10 @@ and the program sends the request again. A program keeps only the handle of its 
 | Target | Medium | KEK | Survives |
 |---|---|---|---|
 | macOS (`platforms/macos-applesilicon`) | `(:backing, "pqc_keys.sildat", 65536, :trim)`: the file in the program's working directory, mode 0600, locked while open | Login Keychain: a generic-password item per generation, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, reached through FFI | A program restart |
-| Linux, AArch64 and x86-64 (`platforms/linux`) | The store's own state, in memory | None: the seeds are kept unwrapped | A restart of `:pqc_session` |
+| Linux, AArch64 and x86-64 (`platforms/linux`) | The same file as on macOS | A TPM 2.0: an NV index per generation, in the owner's range, reached through FFI (tpm2-tss); a software TPM where the machine has none | A program restart |
 | NUCLEO-L476RG, ESP32-S3 (`boards/…`) | The store's own state, in memory | None: the seeds are kept unwrapped | A restart of `:pqc_session` |
 
-**Why the memory form wraps nothing.** On Linux and the boards the store is memory: the actor's own state, with no
+**Why the memory form wraps nothing.** On the boards the store is memory: the actor's own state, with no
 log, no generations and no wrapping. A key-encryption key held in the same memory as what it wraps would protect
 nothing. The rule "wrap, don't store" is about what leaves memory for a medium. A forget drops the secret from the
 state, and Silica clears memory when it is released, so it is overwritten.
@@ -197,9 +197,52 @@ while the first holds the lock.
 
 ### Linux
 
-pix has no TPM, and no TPM 2.0 library is installed, so the TPM wrapper could not be built or tested. Linux's pack
-therefore takes the memory form. Nothing goes to disk, and identities survive a restart of `:pqc_session` but not
-of the program, as before the store. The TPM 2.0 wrapper is the next step for Linux.
+Linux uses the store of macOS, the file `pqc_keys.sildat` with its records wrapped, and keeps the KEKs in a TPM 2.0
+(the owner's decisions, 2026-12-12: an NV index per KEK; a TPM is required, and a machine without one runs a
+software TPM). The same pack, `platforms/linux`, serves AArch64 and x86-64.
+
+**The KEK's path.** The C wrapper (`platforms/linux/dangerous_exposure_source/platform_key/`) makes each KEK from
+`getrandom` and writes it into an NV index that it defines in the owner's range of the TCG registry (0x01800000 to
+0x01BFFFFF; *Registry of Reserved TPM 2.0 Handles and Localities*, version 1.1, table 2). The index holds 128 bytes:
+a tag, the KEK's name (`PQC_encrypt/<store identifier>/<generation>`) and the KEK. Its handle comes from a hash of
+the name, with the 31 handles after it tried in turn; an index there that is another program's (another size or
+other attributes) or holds another name is passed over. Silica reads a KEK as four 64-bit words, as on macOS, and
+the wrapper wipes its copies. A forget writes zeros over the old generation's index and then undefines it, so the
+TPM no longer holds that KEK. It uses the tpm2-tss libraries `libtss2-esys` and `libtss2-tctildr` (Debian and
+Ubuntu: `libtss2-dev` to build).
+
+**Which TPM.** The TCTI that `PQC_TPM_TCTI` names (for example `swtpm:host=127.0.0.1,port=2321`), and otherwise
+`device:/dev/tpmrm0`, the kernel's resource manager. The program's user must be able to open it: on most systems,
+be in the group `tss`. The owner hierarchy's authorization must be empty, as it is by default; nothing else falls
+back.
+
+**What the TPM protects, and what it does not.** The store's file alone, copied to another machine, opens nothing,
+and a destroyed KEK cannot be brought back. The index is not bound to PCRs, so an update of the firmware or the
+kernel does not lock the store out; and it is read with the owner's empty authorization, so **any process that may
+open the TPM can read the KEKs**. That is a weaker boundary than the macOS Keychain, which refuses another program:
+on Linux the boundary is who may open the TPM device. Commands go to the TPM without parameter encryption, which
+matters only for a discrete TPM whose bus an attacker can probe.
+
+**No TPM.** A program for Linux is built only where a TPM 2.0 answers: `tools/build_app.sh` stops with an error
+otherwise. A machine without one, such as a Raspberry Pi, runs a software TPM, swtpm (Debian and Ubuntu:
+`apt install swtpm swtpm-tools libtss2-dev`), and names it in `PQC_TPM_TCTI`:
+
+```
+PQC_TPM_TCTI="$(tools/swtpm.sh start /var/lib/my_app/swtpm)"   # before the program starts, after each boot
+export PQC_TPM_TCTI
+```
+
+`tools/swtpm.sh` starts swtpm on two free local ports with its state in the folder (made on the first start, kept
+after), and prints the value to use; `tools/swtpm.sh stop` stops it and keeps the state.
+A software TPM's state is a file, so it protects nothing a real TPM would: the KEKs are as safe as that folder. It
+makes the program run, and it is how `make` tests the store on pix. Keep the folder for as long as the store: if it
+is lost, the store's KEKs are lost with it, and the store answers `:pqc_key_store_no_platform_key`.
+
+**Tests.** On Linux `make` builds and runs each test that uses the store against a fresh software TPM, which it
+removes afterwards (`tools/swtpm.sh run`). `PQC_TPM_TCTI=device:/dev/tpmrm0 make key_store_kat` runs the store's
+test against the machine's own TPM; `tools/forget_test_store.py` then removes the KEKs the test left there.
+
+**Linking.** As on macOS, with `-ltss2-esys -ltss2-tctildr` in place of the frameworks. `tools/build_app.sh` does it.
 
 ### The boards
 
@@ -218,7 +261,6 @@ form adds 27 KB; with the test's script made a table, the image is 201,744 bytes
 
 ## Not yet
 
-- **Linux:** a TPM 2.0 wrapper.
 - **Boards:** `:flash_region`, and the eFuse key on the ESP32-S3.
 - **What Silica would need** is in docs/needed-silica-changes.md:
   - item 27: the compiler links a storage medium's foreign wrappers itself;

@@ -1,0 +1,37 @@
+link_library: "silica_pqc_platform_key"
+
+wrapper silica_pqc_kek_load {
+    symbol: "silica_pqc_kek_load"
+    result: "tagged_result"
+    error_domain: "dangerous_pqc_platform_key"
+    arguments: [
+        { name: "name_ptr", lifetime: "borrowed", retain: false },
+        { name: "name_len", role: "length", length_of: "name_ptr" }
+    ]
+}
+
+wrapper silica_pqc_kek_create {
+    symbol: "silica_pqc_kek_create"
+    result: "tagged_result"
+    error_domain: "dangerous_pqc_platform_key"
+    arguments: [
+        { name: "name_ptr", lifetime: "borrowed", retain: false },
+        { name: "name_len", role: "length", length_of: "name_ptr" }
+    ]
+}
+
+wrapper silica_pqc_kek_destroy {
+    symbol: "silica_pqc_kek_destroy"
+    result: "tagged_result"
+    error_domain: "dangerous_pqc_platform_key"
+    arguments: [
+        { name: "name_ptr", lifetime: "borrowed", retain: false },
+        { name: "name_len", role: "length", length_of: "name_ptr" }
+    ]
+}
+
+wrapper silica_pqc_kek_word {
+    symbol: "silica_pqc_kek_word"
+    result: "tagged_result"
+    error_domain: "dangerous_pqc_platform_key"
+}

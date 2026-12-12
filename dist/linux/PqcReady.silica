@@ -25,9 +25,9 @@
 // platform through foreign functions), and Silica lets no program call a function of a dangerous_ module except
 // from an FFI worker (rule E4042). So a program starts the root itself and waits here, which is the same on every
 // target:
-//   root: supervisor_ref <- spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+//   root: supervisor_ref <- spawn_registered_supervisor(dangerous_PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
 //   _: atom <- PqcReady@root_ready(root)
-// or, with the extension a child of the program's own supervisor (its behavior PqcEncrypt@PqcEncrypt_child_start),
+// or, with the extension a child of the program's own supervisor (its behavior dangerous_PqcEncrypt@dangerous_PqcEncrypt_child_start),
 //   _: atom <- PqcReady@child_ready(child)
 // where `child` is the reference that add_child or get_child answered.
 

@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Remove a key store that a test made: its file, and on macOS its KEKs in the Keychain.
+"""Remove a key store that a test made: its file, and its KEKs: on macOS in the Keychain, on Linux in the TPM that
+PQC_TPM_TCTI names (a test that runs against a fresh software TPM, as make runs them, leaves none behind).
 
     python3 tools/forget_test_store.py tests/key_store_kat/pqc_keys.sildat
 
 A test program is built afresh by every `make`, and a Keychain item belongs to the program that made it
 (docs/key-store.md): a new build cannot open the store an older one left. So a test begins from no store. This
-reads the store's identifier from its commit records, deletes every KEK of that store from the Keychain (one per
-generation, "PQC_encrypt/<identifier>/<generation>"), and removes the file. Only this store's items are touched.
+reads the store's identifier from its commit records, deletes every KEK of that store (one per generation,
+"PQC_encrypt/<identifier>/<generation>"; on Linux with build/pqc_kek, which tools/build_app.sh builds), and removes
+the file. Only this store's KEKs are touched.
 
 The file is the carrier's log (Silica spec §16.4.11): 4096-byte blocks, each a 16-byte header and then records of
 length (4 bytes), sequence number (8), CRC-32C (4) and payload, all big-endian. A commit's payload is 34 bytes:
 version 1, kind 17, the generation (8), handle 0 (8), the store's identifier (16).
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 BLOCK = 4096
 SERVICE = "PQC_encrypt key store"
+TOOL = Path(__file__).resolve().parent.parent / "build" / "pqc_kek"
 
 
 def commits(data):
@@ -42,12 +46,16 @@ def main():
     if not path.is_file():
         return
     found = list(commits(path.read_bytes()))
+    names = []
+    for ident in {i for _, i in found}:
+        top = max(g for g, i in found if i == ident)
+        names += [f"PQC_encrypt/{ident.hex()}/{gen}" for gen in range(0, top + 2)]
     if sys.platform == "darwin":
-        for ident in {i for _, i in found}:
-            top = max(g for g, i in found if i == ident)
-            for gen in range(0, top + 2):
-                subprocess.run(["security", "delete-generic-password", "-s", SERVICE, "-a", f"PQC_encrypt/{ident.hex()}/{gen}"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        for name in names:
+            subprocess.run(["security", "delete-generic-password", "-s", SERVICE, "-a", name],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    elif names and os.environ.get("PQC_TPM_TCTI") and TOOL.is_file():
+        subprocess.run([str(TOOL), "destroy", *names], timeout=120)
     path.unlink()
 
 
