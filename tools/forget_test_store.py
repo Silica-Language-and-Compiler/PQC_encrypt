@@ -2,7 +2,7 @@
 """Remove a key store that a test made: its file, and its KEKs: on macOS in the Keychain, on Linux in the TPM that
 PQC_TPM_TCTI names (a test that runs against a fresh software TPM, as make runs them, leaves none behind).
 
-    python3 tools/forget_test_store.py tests/key_store_kat/pqc_keys.sildat
+    python3 tools/forget_test_store.py tests/key_store_kat/pqc_keys.sildat [more stores ...]
 
 A test program is built afresh by every `make`, and a Keychain item belongs to the program that made it
 (docs/key-store.md): a new build cannot open the store an older one left. So a test begins from no store. This
@@ -42,7 +42,11 @@ def commits(data):
 
 
 def main():
-    path = Path(sys.argv[1])
+    for name in sys.argv[1:]:
+        forget(Path(name))
+
+
+def forget(path):
     if not path.is_file():
         return
     found = list(commits(path.read_bytes()))

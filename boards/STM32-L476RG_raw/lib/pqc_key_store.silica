@@ -164,7 +164,7 @@ fn hand_over(st: { token: string, id: string, phase: atom, gen: int64, next_seq:
 
 fn restore_done(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, kind: int64, status: int64) -> boolean {
     sequence proc[concurrency]
-        r: boolean <- cast_registered(owner_of(kind), { op: :pqc_restore_done, id: 0, reply_to: :pqc_key_store, reply: st.idle.reply, answer: :pqc_handoff, data: "", key: "", info: "", nonce: st.token, length: status, key_id: 0 } impl ActorMessage {})
+        r: boolean <- cast_registered(owner_of(kind), { op: :pqc_restore_done, id: 0, reply_to: :pqc_key_store, reply: st.idle.reply, answer: :pqc_handoff, data: "", key: "", info: "", nonce: st.token, length: status, key_id: kind } impl ActorMessage {})
     produces
         pure r
     end
@@ -206,7 +206,7 @@ fn handle_of(at: int64) -> int64 {
     at % 4294967296
 }
 
-// The registered name of the actor that owns the secrets of a kind.
+// The registered name of the actor that owns the records of a kind.
 fn owner_of(kind: int64) -> atom {
     case kind of {
         2 -> :pqc_signer;

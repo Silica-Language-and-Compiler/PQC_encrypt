@@ -1,6 +1,7 @@
 pqc_encrypt_actors.silica
 dangerous_pqc_platform_key.silica
 dangerous_pqc_key_store.silica
+dangerous_pqc_partner_store.silica
 PqcDigests.silica
 dangerous_PqcKeys.silica
 dangerous_PqcEncrypt.silica

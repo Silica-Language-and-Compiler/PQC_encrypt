@@ -1,6 +1,6 @@
 # Boards as full, subservient partners
 
-Status: design, 2026-12-09. Implemented since, on 2026-12-10: the handshake (pqKK, and pqIK beside it) and the session, as the module `lib/noise/pqc_pqnoise.silica` and the actor `:pqc_session` (see "The handshake as built"). Nothing else here is implemented yet: no link, no enrollment, no trust list, no controller.
+Status: design, 2026-12-09. Implemented since, on 2026-12-10: the handshake (pqKK, and pqIK beside it) and the session, as the module `lib/noise/pqc_pqnoise.silica` and the actor `:pqc_session` (see "The handshake as built"). On 2026-12-12 the partner protocol: frames, enrollment, trust lists, temporary peers and the controller (see "The partner protocol as built"). Not yet: a link (step 3).
 
 ## Goal
 
@@ -47,7 +47,7 @@ Each pack and variant has a `pack.json` that says what it offers. `tools/package
 
 ## The link interface
 
-The protocol never knows what carries its messages. It casts whole frames to an actor registered as `:pqc_link`, and the link actor casts each received frame back. A frame is at most 4,096 bytes.
+The protocol never knows what carries its messages. It casts whole frames to a link actor, and the link actor casts each received frame back. A frame is at most 65,597 bytes (see "Frames" under "The partner protocol as built").
 
 The link actor handles everything below a whole frame:
 
@@ -198,7 +198,7 @@ These calls are the ones of the PQNoise authors' own implementation (the Go pack
 - **The earlier description of encryption was wrong.** This document said that public keys and ciphertexts after the first shared secret are encrypted. The ephemeral public key (in message 1) and the ciphertext for it (in message 2) are sent in the clear. It is corrected above. The design's message sizes were right.
 - **The prologue is offered.** Noise's prologue is part of its symmetric state, so `begin` takes one (it may be empty). Two programs that use different prologues cannot complete a handshake, which keeps two uses of one key pair apart.
 - **PRP-SEEC, as read.** The paper defines `GenRand(sk, r) = PRP.enc(sk, r)` and leaves the permutation and its width open. Built here: `r` is 96 bytes from `random_bytes`, and the coins are AES-256 under the SEEC key applied to each of its six 16-byte blocks. That is a permutation of the whole string, so random bytes that are good stay uniformly random; and with a secret SEEC key the coins cannot be told from random as long as no 16-byte block of `r` repeats. It is not a pseudorandom permutation of the whole string. The authors' code uses the wide-block mode EME over AES for that; EME would be one more algorithm to write and test, and is no NIST mode. The difference shows only when the random source repeats 16-byte blocks. **For the owner to decide** whether that is enough. The first 32 coins go to the first encapsulation of a message; the next 64 to the ephemeral key pair (message 1) or the next 32 to the second encapsulation (message 2). The long-term key pair and the SEEC key themselves are made from plain `random_bytes`, as the paper says.
-- **Long-term secrets are generated in the extension, are held only there, and cannot be loaded or read by an application** (the owner's rule, 2026-12-10). A party's own key pair, with its SEEC key, is an *identity*: `:pqc_session_new_identity` makes both from `random_bytes`, keeps them, and answers with the public key and a handle. No request takes a long-term secret in or gives one out, as a seed, a key or in any wrapping. The peer's long-term key is public bytes in a request. The key pairs of `:pqc_kem` are not used: a long-term key should serve one purpose, and the handshake needs the key and the SEEC key together in one actor. **The key store keeps them** (docs/key-store.md, 2026-12-11). An identity is made from a 64-byte seed (FIPS 203 `d ‖ z`) and a SEEC key. Both go to `:pqc_key_store` as a hand-over with the group's token, are wrapped with AES-256-GCM under a key-encryption key the platform holds, and come back to `:pqc_session` the same way when it starts. On macOS the store is a file and the key-encryption keys are Keychain items, so identities survive the program. On Linux and the boards the store is in memory for now, so identities survive a restart of `:pqc_session` but not of the program, and there the application must still treat a restarted program as a new identity.
+- **Long-term secrets are generated in the extension, are held only there, and cannot be loaded or read by an application** (the owner's rule, 2026-12-10). A party's own key pair, with its SEEC key, is an *identity*: `:pqc_session_new_identity` makes both from `random_bytes`, keeps them, and answers with the public key and a handle. No request takes a long-term secret in or gives one out, as a seed, a key or in any wrapping. The peer's long-term key is public bytes in a request. The key pairs of `:pqc_kem` are not used: a long-term key should serve one purpose, and the handshake needs the key and the SEEC key together in one actor. **The key store keeps them** (docs/key-store.md, 2026-12-11). An identity is made from a 64-byte seed (FIPS 203 `d ‖ z`) and a SEEC key. Both go to `:pqc_key_store` as a hand-over with the group's token, are wrapped with AES-256-GCM under a key-encryption key the platform holds, and come back to `:pqc_session` the same way when it starts. On macOS the store is a file and the key-encryption keys are Keychain items, so identities survive the program. On Linux too (since 2026-12-12) the KEKs are kept by the platform, in a TPM 2.0. On the boards the store is in memory for now, so identities survive a restart of `:pqc_session` but not of the program, and there the application must still treat a restarted program as a new identity.
 - **When the responder may trust the initiator** is visible in every answer: `:pqc_session` answers a responder `:pqc_done_initiator_unauthenticated` in place of `:pqc_done` until the responder has opened a transport message. A replayed message 1 is read and answered like a fresh one, as Noise and PQNoise intend; whoever replayed it cannot produce a transport message.
 - **A transport message that fails does not end the session by itself** (decided 2026-12-10: follow Noise). The actor follows the Noise specification: the message is refused, nothing is decrypted, and the counter stays, so the message that is due still opens. Ending the session is the program's choice (`:pqc_forget_key`), because on some links a damaged frame is not an attack.
 - **A direction's key is used for at most 2^32 messages** (decided 2026-12-10). That is the bound of NIST SP 800-38D for an AES-GCM key, and `:pqc_session` enforces it: after 4,294,967,296 messages sealed, or opened, under one key it answers `:pqc_noise_session_used_up`, and the program starts a new session. The buffer functions of `pqc_pqnoise` keep only Noise's own limit, the counter 2^64 - 1. No test reaches 2^32 messages, so the actor's refusal is not exercised.
@@ -257,6 +257,234 @@ The controller sends its commands over its own authenticated session with each d
 | `wipe` | Erases the device's keys and pins. The device must then be enrolled again |
 
 The controller also sends trust lists to both sides of any pair it approves, so each knows the other's public key before their first handshake.
+
+## The partner protocol as built (step 2)
+
+Decided 2026-12-11 and 2026-12-12; this section is what is built, and where it differs from the sections above, it
+is the one that holds. Hosts first: the boards take the same code once it fits (docs/needed-silica-changes.md,
+items 20 and 21). The protocol is optional. A program that decides trust itself, as BEES does, uses
+`:pqc_session` alone and never starts any of this.
+
+### Who does what
+
+| Actor | Holds | Does |
+|---|---|---|
+| `:pqc_session` (exists) | identities, handshakes, sessions | pqKK and pqIK, sealing and opening |
+| `:pqc_partner` | the device's identity handle, the controller pin, the epoch, the trust list, the sessions with peers and what waits for them | turns frames into requests to `:pqc_session` and back; obeys the controller |
+| `:pqc_controller` | the registry of enrolled devices and the controller's epoch | enrolls devices, sends commands, issues tokens for temporary peers |
+| `:pqc_partner_store` | kinds 3, 4 and 5 of "What is kept" | the key store's code over a second file, `pqc_partner.sildat` |
+| the link | nothing secret | carries whole frames; the program's or the platform pack's (TCP on hosts is step 3) |
+
+All four are in the group PqcKeys. `:pqc_partner` and `:pqc_controller` hold no secret: they name the device's
+identity by its handle in `:pqc_session` and the controller's signing key by its handle in `:pqc_signer`, as a
+program does. They are in the group because they use its hand-over token to talk to the partner store and to
+each other, so that a program cannot imitate those messages. Their state is not a key table: like the key store,
+the group's helper adds them as children of their own kind.
+
+**Why a second store.** A store's file has a fixed size, and the store refuses a file of another size
+(`:link_down, :mismatch`), so making `pqc_keys.sildat` larger would lose every identity kept in it. The records
+of the partner protocol need more room than 64 KB: a trust list holds one ML-KEM key of 1,568 bytes for each
+peer, and a change rewrites every record (see "Rollback"). `pqc_partner.sildat` is 1 MiB, which holds about 240
+trust-list entries or registry entries. The identity store stays as it is.
+
+### A device's name: its fingerprint
+
+A device is named by **SHA-384 of its ML-KEM-1024 encapsulation key** (48 bytes). The name is public and needs no
+secret. Frames, trust lists and the registry use it. In pqKK a peer's whole key is still needed, so a trust list
+holds keys, and the fingerprint only names them (unlike "Fingerprints in place of keys").
+
+### Frames
+
+A frame is what a link carries. Every integer is big-endian.
+
+| Bytes | Field |
+|---|---|
+| 1 | version, 1 |
+| 1 | type: 1 pqKK message 1, 2 message 2, 3 transport message, 4 enrollment offer, 5 enrollment answer, 6 refusal, 7 pqIK message 1 (a temporary peer) |
+| 48 | the sender's fingerprint |
+| 8 | the session number, which the initiator draws at random (0 in frames 4 and 5) |
+| 4 | the length of the body |
+| n | the body: a PQNoise message, an enrollment record, or one byte for a refusal |
+
+A body is at most 65,535 bytes, Noise's limit, so a frame is at most **65,597 bytes**. That replaces the 4,096
+of "The link interface", which is too small for one handshake message (3,152 to 4,736 bytes, and more with a
+token). A link that needs smaller pieces cuts a frame and joins it again itself, as BLE must.
+
+A refusal's byte says why: 1 the sender is not trusted, 2 the device is busy with another handshake, 3 the device
+is already enrolled, 4 there is no such session, 5 the token is not good. A refusal is not authenticated: anyone
+can send one. It ends only a handshake that has not finished, which anyone on the path could stop anyway.
+
+**The header is bound to the handshake.** The prologue of every handshake is
+`"PQC_encrypt partner v1" ‖ initiator fingerprint ‖ responder fingerprint ‖ session number`, so a handshake whose
+frames had their fingerprints or session number changed on the way does not complete. A transport frame's header
+is not authenticated by itself: changing it only sends the message to a session that cannot open it.
+
+**The link.** It attaches itself with `:pqc_link_attach` and gives the partner every frame it receives as
+`:pqc_link_frame`. The partner casts `:pqc_link_send` to it with the frame and the fingerprint it is for (empty
+for "whoever is on the cable", in enrollment). Which connection a fingerprint is on is the link's business; it
+learns that from the sender field of the frames it carries. When it loses a peer it says `:pqc_link_down`.
+
+### What a transport message carries
+
+Its plaintext begins with one byte, the channel: 0 a program's data, 1 a controller command, 2 the answer to a
+command, 3 the initiator's confirmation. So a program's message is at most 65,518 bytes.
+
+The initiator sends a **confirmation**, an empty message on channel 3, as soon as its handshake is finished. That
+is the responder's stage 3 (see "Security properties"), so the responder knows who called at once and does not
+wait for the initiator to have something to say. Before the confirmation opens, the responder delivers nothing
+and obeys nothing from that session, and messages waiting for that peer stay waiting.
+
+### Sessions between partners
+
+- **pqKK** between devices whose trust lists hold each other, and between a device and its controller. Message
+  1 and message 2 carry empty payloads.
+- **One session per peer.** If two devices begin at once, the handshake begun by the device whose fingerprint is
+  lower, byte by byte, goes on, and the other is abandoned.
+- **A responder takes one handshake at a time.** It refuses message 1 from a fingerprint that is neither its
+  controller's nor in its trust list before any ML-KEM work (refusal 1), and message 1 while another handshake is
+  under way (refusal 2). A forged message 1 from a listed fingerprint still costs a decapsulation and two
+  encapsulations, but only one at a time.
+- A transport message that does not open is dropped, and the session goes on (as `:pqc_session` does).
+- A session ends when the program ends it, when the link loses the peer, on `rekey` or `revoke`, when a trust list
+  no longer holds the peer, on `wipe`, and when either side restarts. Nothing of a session is kept.
+- There is no limit on how many sessions are held, as in `:pqc_session`; the link or the program limits
+  connections.
+
+### Temporary peers (pqIK and tokens)
+
+A device can also be called by a peer that is not in its trust list, if that peer has a **token** from the
+device's controller.
+
+```
+token = version 1 (1) ‖ controller fingerprint (48) ‖ the peer's encapsulation key (1,568)
+        ‖ permissions (8) ‖ last epoch (8) ‖ ML-DSA-87 signature of the 1,633 bytes before it (4,627)
+```
+
+The signature is pure ML-DSA-87 (FIPS 204) with the context `PQC_encrypt token v1`, under the controller's
+ML-DSA-87 key, which the device was given with its pin. A token is 6,260 bytes.
+
+- **The handshake is pqIK** (frame type 7), with the token as the payload of message 1. The token is thus
+  encrypted, so an eavesdropper does not learn the temporary peer's key, which is what pqIK is for.
+- **The device checks**, after reading message 1 (one decapsulation) and before any other ML-KEM work: that the
+  key message 1 carried hashes to the frame's sender fingerprint; that the token names its controller and that
+  same key; that its epoch is not past the token's last epoch; and the signature (through `:pqc_signer`). A device
+  whose pin came without an ML-DSA key refuses every token (refusal 5). One that fails is refused the same way,
+  and the handshake is forgotten.
+- **How long it lasts.** Silica has no clock, and neither board has one, so a token ends **by the controller's
+  epoch**: it is good while the device's epoch is not past its last epoch. Every command raises the device's
+  epoch, so the controller ends a token at a device by sending that device any command. When a device's epoch
+  passes a token's, its session with that peer ends at once. Nothing about a temporary peer is kept across a
+  restart.
+- **What it may do** is what the token's permissions say. The partner does not read them: it hands them to the
+  program with every message from that peer, as it does a trusted peer's.
+- **The temporary peer's side.** It has an identity and a partner set up, needs no pin, and calls with
+  `:pqc_partner_call`, giving the device's encapsulation key and its token. It must have the device's key from
+  somewhere it trusts, such as its controller.
+
+### Enrollment
+
+On the bench, over a cable, as "Identities and enrollment" says. Frames 4 and 5 travel in the clear, and their
+safety is the cable's.
+
+1. The controller sends an **offer**: its encapsulation key, the length of its ML-DSA-87 public key (2 bytes,
+   0 or 2,592) and the key, and a random 8-byte enrollment number.
+2. A device that is set up and has no pin keeps the controller's keys as its **pin**, its epoch at 0, and only
+   when that is durable answers with its encapsulation key, the same number, and its manifest (at most 2,048
+   bytes, given by the program at setup). A device that has a pin refuses an offer (refusal 3). Only `wipe` and
+   `new_controller` change the pin.
+3. The controller checks the number, records the device in its registry, and tells its program the device's
+   fingerprint and manifest.
+
+### Commands from the controller
+
+A command is the plaintext of a transport message on channel 1 in a session with the pinned key: one byte for
+the command, 8 for the epoch, then its body. The controller has **one epoch counter for all its devices**, kept in
+its registry, and every command takes the next value. A device obeys a command only if its epoch is higher than
+the device's own, and keeps the new epoch before it answers.
+
+| Command | Body | Effect |
+|---|---|---|
+| 1 `trust_list` | a count (4 bytes), then for each peer its encapsulation key (1,568) and its permissions (8) | replaces the trust list; sessions with peers no longer listed end |
+| 2 `rekey` | empty for all, or a fingerprint | those sessions end; new ones begin when there is something to send |
+| 3 `revoke` | a fingerprint | removed from the list; its session ends |
+| 4 `new_controller` | the new controller's encapsulation key, then the length of its ML-DSA-87 key (2 bytes) and the key | the new pin; the epoch starts again from 0; the session with the old controller ends after the answer |
+| 5 `wipe` | empty | the device's identity is forgotten in `:pqc_session` and in the store, and its pin, epoch and trust list in the partner store; every session ends. It must be set up and enrolled again |
+
+The device answers each command on channel 2 of the same session: the command, its epoch, and one byte, 0 done,
+1 the epoch is old, 2 the command is malformed, 3 the store failed. The answer to `wipe` is sealed before the
+identity is forgotten.
+
+### What is kept, and where
+
+The pin, the epoch and the trust list must survive a restart, or a device that restarts could not talk to anyone
+until its controller called again. They are public, but their integrity matters: whoever could write the trust
+list could make the device talk to them. So they are kept as the key store keeps secrets, wrapped with
+AES-256-GCM under a key the platform holds, which gives them integrity, in the partner store:
+
+| Kind | Handle | Record |
+|---|---|---|
+| 3 | 1 | the identity's handle (8), the epoch (8), the manifest's length (4) and the manifest, the pin's encapsulation key (0 or 1,568) |
+| 3 | 2 | the pin's ML-DSA-87 public key, when there is one |
+| 4 | one per peer | its encapsulation key (1,568) and its permissions (8) |
+| 5 | 1 | the controller's identity handle (8), its signing key's handle (8, 0 for none), the epoch (8) |
+| 5 | 2 | the controller's ML-DSA-87 public key, when there is one |
+| 5 | one per device | its encapsulation key (1,568) and its manifest |
+
+**Rollback.** Every change replaces all the records of a kind at once, and moves the store to a new generation as
+a forget does: everything is wrapped again under a new KEK and the old KEK is destroyed. An older copy of the file
+can then no longer be opened, so a device cannot be put back to an older trust list or epoch.
+
+### Requests
+
+To `:pqc_partner`, from the device's program:
+
+| Request | Fields | Answer |
+|---|---|---|
+| `:pqc_partner_setup` | `key_id`: the identity in `:pqc_session`; `info`: the manifest | `data`: the device's fingerprint. Refused `:pqc_partner_enrolled` when the device has a pin and another identity |
+| `:pqc_partner_listen` | the answer route (`reply_to`, or `reply`) | `:pqc_done`; from then on messages and events go there |
+| `:pqc_partner_send` | `key`: a peer's fingerprint; `data`: the message | `:pqc_done` once the frame is with the link, after a handshake if one was needed |
+| `:pqc_partner_call` | `key`: the device's encapsulation key; `info`: a token; `data`: the message | as `:pqc_partner_send`, as a temporary peer |
+| `:pqc_partner_end` | `key`: a peer's fingerprint | `:pqc_done`; the session is forgotten |
+| `:pqc_partner_status` | | `data`: the device's fingerprint; `key`: the pin's; `length`: the epoch; `info`: the listed fingerprints |
+
+What the listener is sent: `:pqc_partner_received` (`key` the sender, `data` the message, `length` the
+permissions; `answer` `:pqc_done` from a listed peer or the controller, `:pqc_partner_temporary` from a temporary
+one), and `:pqc_partner_event` (`answer` `:pqc_partner_enrolled`, `:pqc_partner_obeyed` with the command in
+`length`, or `:pqc_partner_wiped`).
+
+To `:pqc_controller`, from the controller's program:
+
+| Request | Fields | Answer |
+|---|---|---|
+| `:pqc_controller_setup` | `key_id`: the controller's identity; `length`: its ML-DSA-87 key's handle in `:pqc_signer` (0: none); `key`: that key's public half | `data`: the controller's fingerprint. Sets up `:pqc_partner` with the same identity |
+| `:pqc_controller_enroll` | | `key`: the new device's fingerprint; `data`: its manifest |
+| `:pqc_controller_devices` | | `data`: the enrolled fingerprints; `length`: the epoch |
+| `:pqc_controller_trust` | `key`: a device; `data`: the fingerprints of the enrolled devices it may talk to; `length`: their permissions | the device's answer |
+| `:pqc_controller_rekey` | `key`: a device; `data`: empty or a fingerprint | the device's answer |
+| `:pqc_controller_revoke` | `key`: a device; `data`: a fingerprint | the device's answer |
+| `:pqc_controller_move` | `key`: a device; `data`: the new controller's encapsulation key; `info`: its ML-DSA-87 key | the device's answer |
+| `:pqc_controller_wipe` | `key`: a device | the device's answer; on `:pqc_done` the device leaves the registry |
+| `:pqc_controller_drop` | `key`: a device | `:pqc_done`; the device leaves the registry without being told (a lost device) |
+| `:pqc_controller_token` | `key`: the temporary peer's encapsulation key; `length`: permissions; `key_id`: how many more commands it survives (0: it ends at a device with the next command there) | `data`: the token |
+
+### Tests
+
+`tests/partner_actor_kat` (`make partner_actor_kat`): one program, the extension behind a link on standard input and
+output, and `driver.py`, which plays everything outside it with the Python references of the other tests (PQNoise,
+checked against Clatter; ML-KEM-1024; ML-DSA-87) and nothing from `lib/`. So frames, prologues, commands and tokens are
+checked against a second implementation written from this document. Two scenarios, 57 checks, each scenario with a
+restart of the program:
+
+- **A device.** Setup; enrollment and a second offer refused; the controller's session and every command, with an
+  old epoch and a malformed one; a session each way with a listed peer, the confirmation first; a stranger, a busy
+  responder, crossed handshakes; a temporary peer with a good token and with each kind of bad one; a token ended by a
+  command; revoke; after a restart, the pin, the epoch and the trust list back and a peer's session working;
+  new_controller; wipe, after which the identity is gone.
+- **A controller.** Setup; two enrollments; a trust list, rekey and revoke sent in a session with the right epochs,
+  and the devices' answers back; an unknown device refused; a token checked field by field and its signature
+  verified; after a restart, the registry and the epoch back; move, wipe and drop.
+
+Two programs over TCP are step 3.
 
 ## Firmware (not part of this design)
 
@@ -383,7 +611,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 ## Order of work
 
 1. ~~Choose the handshake.~~ Done: PQNoise pqKK (see "The handshake"), tested against Clatter, with the raw AES-256 block function that SEEC needs.
-2. ~~The handshake and the session actor.~~ Done: `pqc_pqnoise` and `:pqc_session` (see "The handshake as built"). Still to write in `lib/`: the frame formats, enrollment, trust lists and the controller role. The key store is written (docs/key-store.md). Test them between two programs on pix and the Mac over TCP.
+2. ~~The handshake and the session actor.~~ Done: `pqc_pqnoise` and `:pqc_session` (see "The handshake as built"). Then the partner protocol (2026-12-12): frames, enrollment, trust lists, temporary peers and the controller role (see "The partner protocol as built"), tested in one program.
 3. Write `boards/hosted/` with its TCP and USB-serial links.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
 5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.

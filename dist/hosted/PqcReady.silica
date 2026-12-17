@@ -45,7 +45,7 @@ fn root_ready(root: supervisor_ref) -> atom {
 
 fn members_ready(root: supervisor_ref) -> atom {
     case members_of(root, :pqc_digests) >= 1 of {
-        true -> case members_of(root, :pqc_keys) >= 6 of {
+        true -> case members_of(root, :pqc_keys) >= 9 of {
             true -> :pqc_done;
             false -> members_ready(root)
         };
@@ -55,7 +55,7 @@ fn members_ready(root: supervisor_ref) -> atom {
 
 fn child_members_ready(extension: actor_ref) -> atom {
     case child_members_of(extension, :pqc_digests) >= 1 of {
-        true -> case child_members_of(extension, :pqc_keys) >= 6 of {
+        true -> case child_members_of(extension, :pqc_keys) >= 9 of {
             true -> :pqc_done;
             false -> child_members_ready(extension)
         };
