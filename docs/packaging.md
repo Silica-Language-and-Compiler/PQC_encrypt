@@ -37,9 +37,11 @@ prints the actors and the function modules. At the time of writing:
 ```
 Actors (--actors):
   cipher         :pqc_cipher        PqcKeys     AES-256-GCM encryption and decryption under keys it keeps by handle
+  controller     :pqc_controller    PqcKeys     the controller of the partner protocol: enrollment, the registry, commands to devices, tokens for temporary peers [brings partner]
   hasher         :pqc_hasher        PqcDigests  SHA-384 and SHA-512, the hashes of CNSA 2.0
   kem            :pqc_kem           PqcKeys     ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver [brings key_deriver]
   key_deriver    :pqc_key_deriver   PqcKeys     keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher [brings cipher]
+  partner        :pqc_partner       PqcKeys     the partner protocol: frames, sessions with listed and temporary peers, enrollment, the controller's commands [brings session, signer]
   session        :pqc_session       PqcKeys     PQNoise handshakes pqKK and pqIK (ML-KEM-1024, AES-256-GCM, SHA-512) and the sessions they establish; keeps identities, handshakes and sessions by handle
   signer         :pqc_signer        PqcKeys     ML-DSA-87 key generation, signing and verification; keeps private keys by handle
 Function modules (--functions, nucleo only):
@@ -54,6 +56,11 @@ Function modules (--functions, nucleo only):
   pqc_sha512         needs nothing else
   pqc_strings        needs nothing else
 ```
+
+`partner` and `controller` are offered for macOS and Linux only (their `pqc-actor` line says `targets=hosted`): the
+partner protocol does not fit on the boards yet (docs/partner-protocol.md, "Will it fit?"). Their state is their own,
+not a key table, so the group's helper adds them with the initial state their module's `initial(token)` makes
+(`state=own`), as it adds the stores.
 
 You name what your program uses. The tool adds whatever those modules need, in the right order, and any actor that a chosen actor cannot work without (`kem` brings `key_deriver`, and `key_deriver` brings `cipher`, because each hands secrets to the next).
 
@@ -109,7 +116,10 @@ The tool writes:
 
 A package with `:pqc_session`, or on macOS and Linux with `:pqc_signer`, also has the key store. On macOS that means the store
 (`dangerous_pqc_key_store.silica`, merged with the functions it needs) and its foreign bindings
-(`dangerous_pqc_platform_key.silica`).
+(`dangerous_pqc_platform_key.silica`). A package with `:pqc_partner` or `:pqc_controller` also has the partner store,
+`dangerous_pqc_partner_store.silica`: the same code over a second file, `pqc_partner.sildat` (1 MiB), which keeps the
+partner protocol's pins, epochs, trust lists and registry (docs/partner-protocol.md, "What is kept, and where"). The
+group's helper asks each store to give each of its owners their records back, kind by kind.
 
 **Why the root is `dangerous_` on the hosts.** Silica's rule E4021 makes every module that uses a `dangerous_` module
 `dangerous_` too. On macOS and Linux, a package with the store therefore has `dangerous_PqcKeys` and

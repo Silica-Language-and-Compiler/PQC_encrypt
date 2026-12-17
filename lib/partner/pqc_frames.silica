@@ -1,0 +1,340 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_frames: the byte formats of the partner protocol (docs/partner-protocol.md, "The partner protocol as
+// built"), as functions over strings, for :pqc_partner and :pqc_controller. Nothing here is secret: frames,
+// fingerprints, prologues, tokens and the records of the partner store are all public bytes.
+//
+//   a frame     version 1 (1) | type (1) | the sender's fingerprint (48) | session number (8) | body length (4) | body
+//   a token     version 1 (1) | controller fingerprint (48) | encapsulation key (1568) | permissions (8)
+//               | last epoch (8) | ML-DSA-87 signature of the 1633 bytes before it (4627)
+// Every integer is big-endian. A session number, an epoch and permissions are read as int64: the protocol draws
+// session numbers below 2^63, and the controller's epochs and permissions are its own numbers.
+
+
+use pqc_sha512, pqc_strings;
+
+export frame/4, frame_ok/1, frame_type/1, frame_sender/1, frame_session/1, frame_body/1, max_body/0;
+export fingerprint/1, prologue/3, same_bytes/2, lower/2, be/2, be_at/3, piece/3, joined/1, random_number/0;
+export cat2/2, cat3/3, cat4/4, cat5/5, cat6/6, cat7/7, cat8/8;
+export token_body/4, token_ok/1, token_signed/1, token_signature/1, token_controller/1, token_key/1;
+export token_permissions/1, token_last_epoch/1, token_context/0, refusal/1;
+
+// --- frames ----------------------------------------------------------------------------------------------------
+
+fn header_length() -> int64 {
+    62
+}
+
+fn max_body() -> int64 {
+    65535
+}
+
+fn frame(kind: int64, sender: string, session: int64, body: string) -> string {
+    sequence proc[mem(normal), transport]
+        head: List[int64, mem(normal)] <- [1, kind];
+        parts: List[string, mem(normal)] <- [bytes_of(head), sender, be(session, 8), be(length_bytes(body), 4), body];
+        f: string <- join_bytes(parts)
+    produces
+        pure f
+    end
+}
+
+// Whether bytes are a whole frame of this version: a known type, a 48-byte sender, a body as long as it says
+// and no longer than Noise allows.
+fn frame_ok(f: string) -> boolean {
+    case length_bytes(f) >= header_length() of {
+        false -> false;
+        true -> be_at(f, 0, 1) == 1 and frame_type(f) >= 1 and frame_type(f) <= 7 and be_at(f, 58, 4) == length_bytes(f) - header_length() and be_at(f, 58, 4) <= max_body()
+    }
+}
+
+fn frame_type(f: string) -> int64 {
+    be_at(f, 1, 1)
+}
+
+fn frame_sender(f: string) -> string {
+    piece(f, 2, 50)
+}
+
+fn frame_session(f: string) -> int64 {
+    be_at(f, 50, 8)
+}
+
+fn frame_body(f: string) -> string {
+    piece(f, header_length(), length_bytes(f))
+}
+
+// A refusal's body: the one byte that says why.
+fn refusal(why: int64) -> string {
+    be(why, 1)
+}
+
+// --- names and prologues ---------------------------------------------------------------------------------------
+
+// A device's name: SHA-384 of its ML-KEM-1024 encapsulation key.
+fn fingerprint(ek: string) -> string {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(ek);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, ek, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
+        _: atom <- pqc_sha512@sha384(rm, msg_n, msg, 0, msg_n, ro, out)
+    produces
+        pure pqc_strings@text_of_out48(ro, out)
+    end
+}
+
+// The prologue of every handshake of the protocol: it binds the frames' fingerprints and session number.
+fn prologue(initiator: string, responder: string, session: int64) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- ["PQC_encrypt partner v1", initiator, responder, be(session, 8)];
+        p: string <- join_bytes(parts)
+    produces
+        pure p
+    end
+}
+
+// --- tokens ----------------------------------------------------------------------------------------------------
+
+fn token_context() -> string {
+    "PQC_encrypt token v1"
+}
+
+// The part of a token that is signed.
+fn token_body(controller: string, ek: string, permissions: int64, last_epoch: int64) -> string {
+    sequence proc[mem(normal), transport]
+        v: List[int64, mem(normal)] <- [1];
+        parts: List[string, mem(normal)] <- [bytes_of(v), controller, ek, be(permissions, 8), be(last_epoch, 8)];
+        t: string <- join_bytes(parts)
+    produces
+        pure t
+    end
+}
+
+fn token_ok(t: string) -> boolean {
+    case length_bytes(t) == 6260 of {
+        false -> false;
+        true -> be_at(t, 0, 1) == 1
+    }
+}
+
+fn token_signed(t: string) -> string {
+    piece(t, 0, 1633)
+}
+
+fn token_signature(t: string) -> string {
+    piece(t, 1633, 6260)
+}
+
+fn token_controller(t: string) -> string {
+    piece(t, 1, 49)
+}
+
+fn token_key(t: string) -> string {
+    piece(t, 49, 1617)
+}
+
+fn token_permissions(t: string) -> int64 {
+    be_at(t, 1617, 8)
+}
+
+fn token_last_epoch(t: string) -> int64 {
+    be_at(t, 1625, 8)
+}
+
+// --- bytes -----------------------------------------------------------------------------------------------------
+
+// v as n big-endian bytes (n at most 8).
+fn be(v: int64, n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        all: string <- be8(v);
+        out: string <- byte_slice(all, 8 - n, 8)
+    produces
+        pure out
+    end
+}
+
+fn be8(v: int64) -> string {
+    sequence proc[mem(normal), transport]
+        u: uint64 <- to_uint64(v);
+        octets: List[int64, mem(normal)] <- [to_int64((u shr 56) band 255), to_int64((u shr 48) band 255), to_int64((u shr 40) band 255), to_int64((u shr 32) band 255), to_int64((u shr 24) band 255), to_int64((u shr 16) band 255), to_int64((u shr 8) band 255), to_int64(u band 255)];
+        text: string <- bytes_of(octets)
+    produces
+        pure text
+    end
+}
+
+// The n bytes of s from at, big-endian, as a number; 0 where s is too short.
+fn be_at(s: string, at: int64, n: int64) -> int64 {
+    case at + n <= length_bytes(s) and at >= 0 of {
+        false -> 0;
+        true -> be_from(s, at, n, 0)
+    }
+}
+
+fn be_from(s: string, at: int64, n: int64, v: int64) -> int64 {
+    case n <= 0 of {
+        true -> v;
+        false -> be_from(s, at + 1, n - 1, v * 256 + byte_of(s, at))
+    }
+}
+
+fn byte_of(s: string, at: int64) -> int64 {
+    sequence proc[transport]
+        b: int64 <- byte_at(s, at)
+    produces
+        pure b
+    end
+}
+
+// Bytes start .. stop - 1 of s; empty where s is too short.
+fn piece(s: string, start: int64, stop: int64) -> string {
+    case start >= 0 and start <= stop and stop <= length_bytes(s) of {
+        false -> "";
+        true -> {
+            sequence proc[mem(normal), transport]
+                p: string <- byte_slice(s, start, stop)
+            produces
+                pure p
+            end
+        }
+    }
+}
+
+fn joined(parts: List[string, mem(normal)]) -> string {
+    sequence proc[mem(normal), transport]
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+// Strings joined, two to eight of them.
+fn cat2(a0: string, a1: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn cat3(a0: string, a1: string, a2: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1, a2];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn cat4(a0: string, a1: string, a2: string, a3: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1, a2, a3];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn cat5(a0: string, a1: string, a2: string, a3: string, a4: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1, a2, a3, a4];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn cat6(a0: string, a1: string, a2: string, a3: string, a4: string, a5: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1, a2, a3, a4, a5];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn cat7(a0: string, a1: string, a2: string, a3: string, a4: string, a5: string, a6: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1, a2, a3, a4, a5, a6];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn cat8(a0: string, a1: string, a2: string, a3: string, a4: string, a5: string, a6: string, a7: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a0, a1, a2, a3, a4, a5, a6, a7];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+// Whether two strings hold the same bytes. Only public bytes are compared here, so it may stop early.
+fn same_bytes(a: string, b: string) -> boolean {
+    case length_bytes(a) == length_bytes(b) of {
+        false -> false;
+        true -> same_from(a, b, 0)
+    }
+}
+
+fn same_from(a: string, b: string, i: int64) -> boolean {
+    case i >= length_bytes(a) of {
+        true -> true;
+        false -> case byte_of(a, i) == byte_of(b, i) of {
+            true -> same_from(a, b, i + 1);
+            false -> false
+        }
+    }
+}
+
+// Whether a comes before b, byte by byte (two fingerprints, which have the same length).
+fn lower(a: string, b: string) -> boolean {
+    lower_from(a, b, 0)
+}
+
+fn lower_from(a: string, b: string, i: int64) -> boolean {
+    case i >= length_bytes(a) or i >= length_bytes(b) of {
+        true -> length_bytes(a) < length_bytes(b);
+        false -> case byte_of(a, i) == byte_of(b, i) of {
+            true -> lower_from(a, b, i + 1);
+            false -> byte_of(a, i) < byte_of(b, i)
+        }
+    }
+}
+
+// A number from the system's random source, below 2^62: a session number, an enrollment number, or the start of
+// an actor's request numbers.
+fn random_number() -> int64 {
+    sequence proc[mem(normal), entropy]
+        LR: lifetime <- fresh_lifetime();
+        rr: region(LR, normal) <- alloc_region(normal);
+        drawn: buf(LR, normal, uint8, 8) <- alloc_buf(rr, 8);
+        _: atom <- random_bytes(rr, drawn, 8);
+        w: uint64 <- read_buf_be64(drawn, 0)
+    produces
+        pure to_int64(w shr 2)
+    end
+}

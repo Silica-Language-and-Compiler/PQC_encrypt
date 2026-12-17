@@ -15,7 +15,7 @@ The design behind it, for people implementing it, is in [partner-protocol.md](pa
 | HMAC, HKDF | Tested 2026-12-10 (from flash) | Tested 2026-12-10 (from RAM, both boards) | Tested on macOS and Linux AArch64 |
 | ML-DSA-87 | Tested 2026-12-10 (from flash; signing and verification) | Does not fit in RAM; needs code in flash | Tested on macOS and Linux AArch64 |
 | The actors | Tested 2026-12-10 (from flash): `:pqc_kem`, `:pqc_key_deriver` and `:pqc_cipher` (`kem_actor_kat`, `key_actor_kat`), `:pqc_signer`, and `:pqc_hasher` with a long message of 10,000 bytes (`actor_board_kat`). The image of `session_actor_kat` (`:pqc_session`) is 201,744 bytes too large for the flash (2026-12-11); its library alone is about 122 KB too large (docs/needed-silica-changes.md, item 20) | `:pqc_hasher` tested 2026-12-10 (from RAM, both boards); the others do not fit in RAM and need code in flash | Tested on macOS and Linux AArch64 |
-| Partner protocol: sessions, controller, bridge | Planned | Planned | Planned |
+| Partner protocol: sessions, controller, bridge | Does not fit yet | Does not fit yet | Built 2026-12-12 (sessions, enrollment, trust lists, temporary peers, controller); tested on macOS; links and bridge planned |
 | Links | UART (planned) | UART, Bluetooth LE, Wi-Fi (planned) | TCP, USB serial (planned) |
 | Signing its own data (ML-DSA-87) | No: does not fit | Planned | Planned |
 | Checking a hardware maker's signed firmware (LMS; offered, not part of the partner plan) | Verification tested 2026-12-10 (from flash; too large beside the partner modules until smaller) | Does not fit in RAM; needs code in flash | Verification tested on macOS and Linux AArch64 |

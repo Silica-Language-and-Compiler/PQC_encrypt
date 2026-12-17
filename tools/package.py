@@ -63,7 +63,7 @@ USE_LINE = re.compile(r"^use\s+([^;]+);\s*\n", re.M)
 EXPORT_LINE = re.compile(r"^export\s+[^;]+;\s*\n", re.M)
 LICENSE = re.compile(r"\A\{-.*?-\}\n+", re.S)
 FN_DEF = re.compile(r"^(?:fn|inline_fn|con_time_fn)\s+([A-Za-z_][A-Za-z0-9_]*)\(", re.M)
-ACTOR_LINE = re.compile(r"^// pqc-actor id=(:\w+) behavior=(\w+) group=(\w+)(?: needs=([\w,]+))?\s*$", re.M)
+ACTOR_LINE = re.compile(r"^// pqc-actor id=(:\w+) behavior=(\w+) group=(\w+)(?: needs=([\w,]+))?(?: state=(own))?(?: targets=(\w+))?\s*$", re.M)
 ACTOR_DOES = re.compile(r"^// pqc-actor-does (.+)$", re.M)
 GROUP_LINE = re.compile(r"^// pqc-group id=(:\w+)\s*$", re.M)
 ROW_BLOCK = re.compile(r"//@ROW_BEGIN@\n(.*?)//@ROW_END@\n", re.S)
@@ -126,15 +126,19 @@ def find_modules(target="hosted"):
     return files
 
 
-def find_store(files):
-    """The key store module for this target, or None: its module, registered name, behavior, group and owners."""
+def find_stores(files):
+    """The stores for this target (the key store, and on hosts the partner store): for each its module, registered
+    name, behavior, group, owners and the kinds each owner's records have."""
+    stores = []
     for name, path in sorted(files.items()):
         declared = STORE_LINE.search(path.read_text())
         if declared:
-            owners = dict(o.split(":") for o in declared.group(4).split(","))
-            return {"module": name, "id": declared.group(1), "behavior": declared.group(2), "group": declared.group(3),
-                    "owners": list(owners), "kinds": owners, "dangerous": name.startswith(DANGEROUS)}
-    return None
+            kinds = {}
+            for owner, kind in (o.split(":") for o in declared.group(4).split(",")):
+                kinds.setdefault(owner, []).append(kind)
+            stores.append({"module": name, "id": declared.group(1), "behavior": declared.group(2), "group": declared.group(3),
+                           "owners": list(kinds), "kinds": kinds, "dangerous": name.startswith(DANGEROUS)})
+    return stores
 
 
 def dangerous_name(name, dangerous):
@@ -156,6 +160,11 @@ def find_actors(files):
                 "behavior": declared.group(2),
                 "group": declared.group(3),
                 "needs": declared.group(4).split(",") if declared.group(4) else [],
+                # An actor whose state is its own, not a key table: the group's helper adds it with add_child and
+                # the initial state its module's initial(token) makes.
+                "own_state": declared.group(5) == "own",
+                # An actor for some targets only (hosted: not the boards').
+                "targets": declared.group(6) or "all",
                 "does": does.group(1).strip() if does else "",
                 # An actor that passes secrets to another of its group starts with the group's hand-over token.
                 "handover": "token_of(" in text,
@@ -232,18 +241,18 @@ def behavior_ref(actor, hosted):
     return f"{MERGED}@{actor['module']}_{actor['behavior']}" if hosted else f"{actor['module']}@{actor['behavior']}"
 
 
-def gets_token(actor, store):
+def gets_token(actor, stores):
     """Whether an actor starts with the group's hand-over token. One that passes secrets to another of the group
     always does. One that keeps its secrets in the key store does only in a package whose store lists it as an
     owner; without the token it keeps its secrets itself."""
     if not actor["handover"]:
         return False
     if actor["store_client"]:
-        return store is not None and actor["short"] in store["owners"]
+        return any(actor["short"] in st["owners"] for st in stores or [])
     return True
 
 
-def group_text(name, group, members, hosted, store=None):
+def group_text(name, group, members, hosted, stores=None):
     """The supervisor of one group, with a row for each of its chosen actors."""
     text = group["text"]
     row = ROW_BLOCK.search(text)
@@ -251,7 +260,7 @@ def group_text(name, group, members, hosted, store=None):
         fail(f"{group['path'].name} has no //@ROW_BEGIN@ ... //@ROW_END@ block")
     rows = ",\n".join(
         row.group(1).rstrip("\n").replace("@ID@", a["id"]).replace("@BEHAVIOR@", behavior_ref(a, hosted))
-        .replace("@KEYS@", "token_keys" if gets_token(a, store) else "no_keys") for a in members
+        .replace("@KEYS@", "token_keys" if gets_token(a, stores) else "no_keys") for a in members if not a["own_state"]
     )
     text = text[:row.start()] + rows + "\n" + text[row.end():]
     width = max(len(a["id"]) for a in members)
@@ -259,13 +268,13 @@ def group_text(name, group, members, hosted, store=None):
     uses = f"use {MERGED};" if hosted else "\n".join(f"use {a['module']};" for a in members)
     table = "List[{ id: int64, key: string }, mem(normal)]"
     tables = []
-    if any(gets_token(a, store) for a in members):
+    if any(gets_token(a, stores) for a in members):
         tables.append(f"        token_keys: {table} <- [{{ id: 0, key: handover_token() }}];")
-    if not all(gets_token(a, store) for a in members):
+    if not all(gets_token(a, stores) for a in members):
         tables.append(f"        no_keys: {table} <- empty[{{ id: int64, key: string }}, mem(normal)]();")
     values = {"//@CHILDREN_DOC@": doc, "//@USES@": uses}
     if "//@KEY_TABLES@" in text:
-        if store:
+        if stores:
             # With the key store, init lists no actor: a helper adds every actor with add_child and then the store.
             # Silica's runtime damages a supervisor's table, about two times in three, when a :dangerous child is
             # added with add_child to a supervisor that has children listed in init; with every child added
@@ -279,14 +288,14 @@ def group_text(name, group, members, hosted, store=None):
                       f"        attacher: actor_ref <- spawn(token, attach_children, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));\n"
                       f"        _: boolean <- cast(attacher, me impl ActorMessage {{}});"]
             values["//@INIT_EFFECTS@"] = "mem(normal), concurrency"
-            values["//@STORE_HELPER@"] = store_helper(store, members, hosted)
-            values["//@USES@"] = uses + f"\nuse {store['module']};"
+            values["//@STORE_HELPER@"] = store_helper(stores, members, hosted)
+            values["//@USES@"] = uses + "".join(f"\nuse {st['module']};" for st in stores)
         else:
             values["//@INIT_EFFECTS@"] = "mem(normal)"
             values["//@STORE_HELPER@"] = ""
         values["//@KEY_TABLES@"] = "\n".join(tables)
     text = fill(text, group["path"].name, values)
-    if store and store["dangerous"]:
+    if stores and any(st["dangerous"] for st in stores):
         text = rename_module(text, name, dangerous_name(name, True))
     return text
 
@@ -300,41 +309,52 @@ def rename_module(text, old, new):
     return text[:at] + f"module {new};\n\n" + text[at:]
 
 
-def store_helper(store, members, hosted):
-    """The helper that adds the group's actors and then the key store, with the group's token, and asks the store
-    to give the actors whose secrets it keeps their secrets back."""
+def initial_ref(actor, hosted):
+    return f"{MERGED}@{actor['module']}_initial" if hosted else f"{actor['module']}@initial"
+
+
+def store_helper(stores, members, hosted):
+    """The helper that adds the group's actors and then its stores, with the group's token, and asks each store to
+    give the actors whose records it keeps their records back."""
     req = ("{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, "
            "nonce: string, length: int64, key_id: int64 }")
     tbl = "List[{ id: int64, key: string }, mem(normal)]"
-    ref = "dangerous_actor_ref" if store["dangerous"] else "actor_ref"
+    ref = "dangerous_actor_ref" if any(st["dangerous"] for st in stores) else "actor_ref"
     reply = ("{ tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, "
              "children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], "
              "count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom }")
     lines = []
     for i, a in enumerate(members):
-        keys = "token_keys" if gets_token(a, store) else "no_keys"
+        if a["own_state"]:
+            initial = f"{initial_ref(a, hosted)}(token)"
+        else:
+            initial = f"{{ next: 1, keys: {'token_keys' if gets_token(a, stores) else 'no_keys'} }}"
         lines.append(f"        added_{i}: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {a['id']}, agent_type: :worker, "
-                     f"initial_state: {{ next: 1, keys: {keys} }}, behavior: {behavior_ref(a, hosted)}, restart: :permanent, shutdown: 0, "
+                     f"initial_state: {initial}, behavior: {behavior_ref(a, hosted)}, restart: :permanent, shutdown: 0, "
                      f"flavor: :plain, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")
-    flavor = ":dangerous" if store["dangerous"] else ":plain"
-    lines.append(f"        added_store: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {store['id']}, agent_type: :worker, "
-                 f"initial_state: {{ token: token, id: \"\", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing, idle: idle }}, "
-                 f"behavior: {store['module']}@{store['behavior']}, restart: :permanent, shutdown: 0, flavor: {flavor}, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")
-    started = " and ".join([f"added_{i}.tag == :child_started" for i in range(len(members))] + ["added_store.tag == :child_started"])
+    for j, store in enumerate(stores):
+        flavor = ":dangerous" if store["dangerous"] else ":plain"
+        lines.append(f"        added_store_{j}: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {store['id']}, agent_type: :worker, "
+                     f"initial_state: {{ token: token, id: \"\", phase: :closed, gen: 0, next_seq: 0, mark: 0, live: nothing, found: nothing, queue: waiting, car: carriers, keks: nothing, idle: idle }}, "
+                     f"behavior: {store['module']}@{store['behavior']}, restart: :permanent, shutdown: 0, flavor: {flavor}, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")
+    started = " and ".join([f"added_{i}.tag == :child_started" for i in range(len(members))] +
+                           [f"added_store_{j}.tag == :child_started" for j in range(len(stores))])
     lines.append(f"        _: atom <- case {started} of {{\n"
                  "            true -> :pqc_done;\n"
                  "            false -> fail_self(:pqc_group_not_attached)\n"
                  "        }")
-    # The store is asked to give each owner its secrets back, with a plain cast to the reference add_child answered:
-    # a registered name of a :dangerous child may not be usable yet when add_child answers, and a registered cast
-    # to a name nobody holds fails the actor that cast it. The store hands the secrets to the owners by their
-    # names, which were added before it.
-    for i, a in enumerate(members):
-        if a["short"] in store["owners"]:
-            lines.append(f"        _: boolean <- cast(added_store.child, (:pqc, {{ op: :pqc_store_restore, id: 0, reply_to: {a['id']}, reply: self(), answer: :none, data: \"\", key: \"\", info: \"\", nonce: token, length: {store['kinds'][a['short']]}, key_id: 0 }}) impl ActorMessage {{}})")
+    # Each store is asked to give each owner its records back, kind by kind, with a plain cast to the reference
+    # add_child answered: a registered name of a :dangerous child may not be usable yet when add_child answers,
+    # and a registered cast to a name nobody holds fails the actor that cast it. The store hands the records to
+    # the owners by their names, which were added before it.
+    for j, store in enumerate(stores):
+        for a in members:
+            for kind in store["kinds"].get(a["short"], []):
+                lines.append(f"        _: boolean <- cast(added_store_{j}.child, (:pqc, {{ op: :pqc_store_restore, id: 0, reply_to: {a['id']}, reply: self(), answer: :none, data: \"\", key: \"\", info: \"\", nonce: token, length: {kind}, key_id: 0 }}) impl ActorMessage {{}})")
+    store = {"id": " and ".join(st["id"] for st in stores), "module": ", ".join(f"{st['module']}.silica" for st in stores)}
     body = ";\n".join(lines)
-    return f"""// The group's actors and its key store, {store['id']} ({store['module']}.silica), which keeps the long-term secrets
-// of some of them (docs/key-store.md). The store's state is not a key table, so it cannot be a row of init's list;
+    return f"""// The group's actors and its stores, {store['id']} ({store['module']}), which keep the long-term secrets
+// of some of them and the partner protocol's records (docs/key-store.md). A store's state is not a key table, so it cannot be a row of init's list;
 // and on a host it is a :dangerous child, which Silica's runtime cannot yet add to a supervisor that has children
 // listed in init without damaging its table (docs/needed-silica-changes.md, item 30). So init lists none, and this
 // helper, which init starts with the group's token, adds every actor and then the store with add_child, and then
@@ -407,7 +427,8 @@ def merged_module(files, chosen):
     order = closure(files, [a["module"] for a in chosen])
     license_match = LICENSE.match(files[order[0]].read_text())
     rule = "// " + "=" * 100
-    exports = ", ".join(f"{a['module']}_{a['behavior']}/2" for a in chosen)
+    exports = ", ".join([f"{a['module']}_{a['behavior']}/2" for a in chosen] +
+                        [f"{a['module']}_initial/1" for a in chosen if a["own_state"]])
     parts = [
         license_match.group(0) if license_match else "",
         f"// {MERGED}: the actors of the PQC_encrypt extension and every function they need, as one module, for\n"
@@ -430,12 +451,12 @@ def merged_module(files, chosen):
     return "".join(parts).rstrip("\n") + "\n", order
 
 
-def members_ready(used_groups, store):
-    """PqcReady's waits for every group to have all its children: its actors, and the key store in its group."""
+def members_ready(used_groups, stores):
+    """PqcReady's waits for every group to have all its children: its actors, and the stores in its group."""
     def chain(fn, arg, lookup):
         body = ":pqc_done"
         for name, g, members in reversed(used_groups):
-            want = len(members) + (1 if store and g["path"].name == f"{store['group']}.silica.in" else 0)
+            want = len(members) + sum(1 for st in stores if g["path"].name == f"{st['group']}.silica.in")
             body = f"case {lookup}({arg}, {g['id']}) >= {want} of {{\n        true -> {indent(body)};\n        false -> {fn}({arg})\n    }}"
         return body
     root_type, child_type = "supervisor_ref", "actor_ref"
@@ -457,7 +478,7 @@ def merged_store(files, store):
     rule = "// " + "=" * 100
     parts = [
         license_match.group(0) if license_match else "",
-        f"// {store['module']}: the key store of the PQC_encrypt extension and every function it needs, as one module.\n"
+        f"// {store['module']}: the {'key' if store['id'] == ':pqc_key_store' else 'partner'} store of the PQC_encrypt extension and every function it needs, as one module.\n"
         "//\n"
         "// GENERATED by tools/package.py from the modules under lib/. Do not edit by hand: change the sources and\n"
         "// run the tool again (docs/packaging.md). Only the store's behavior is exported, for the group PqcKeys to\n"
@@ -479,24 +500,26 @@ def write_package(out, files, groups, chosen, functions, hosted, release):
     # another platform names its group and root dangerous_ or not): only those its silica.config.lines names.
     earlier = (out / "silica.config.lines").read_text().split() if (out / "silica.config.lines").is_file() else []
     written, modules = [], []
-    store = find_store(files)
-    if store and not any(a["short"] in store["owners"] for a in chosen):
-        store = None
+    stores = [st for st in find_stores(files) if any(a["short"] in st["owners"] for a in chosen)]
     if hosted:
         text, modules = merged_module(files, chosen)
         (out / f"{MERGED}.silica").write_text(text)
         written.append(f"{MERGED}.silica")
-        if store:
+        merged = []
+        for store in stores:
             store_text, foreign = merged_store(files, store)
             for name in foreign:
-                (out / f"{name}.silica").write_text(files[name].read_text())
-                written.append(f"{name}.silica")
+                if f"{name}.silica" not in written:
+                    (out / f"{name}.silica").write_text(files[name].read_text())
+                    written.append(f"{name}.silica")
+                    modules = modules + [name]
             (out / f"{store['module']}.silica").write_text(store_text)
             written.append(f"{store['module']}.silica")
-            modules = modules + foreign + [store["module"]]
-            store = dict(store, behavior=f"{store['module']}_{store['behavior']}")
+            modules = modules + [store["module"]]
+            merged.append(dict(store, behavior=f"{store['module']}_{store['behavior']}"))
+        stores = merged
     else:
-        modules = closure(files, [a["module"] for a in chosen] + functions + ([store["module"]] if store else []))
+        modules = closure(files, [a["module"] for a in chosen] + functions + [st["module"] for st in stores])
         for name in modules:
             (out / f"{name}.silica").write_text(files[name].read_text())
             written.append(f"{name}.silica")
@@ -504,13 +527,13 @@ def write_package(out, files, groups, chosen, functions, hosted, release):
     for name, group in groups.items():
         members = [a for a in chosen if a["group"] == name]
         if members:
-            group_store = store if store and store["group"] == name else None
-            used_groups.append((dangerous_name(name, bool(group_store and group_store["dangerous"])), group, members, group_store, name))
+            group_stores = [st for st in stores if st["group"] == name]
+            used_groups.append((dangerous_name(name, any(st["dangerous"] for st in group_stores)), group, members, group_stores, name))
     for a in chosen:
         if a["group"] not in groups:
             fail(f"{a['module']} names group {a['group']}, which has no template under lib/groups/")
-    for name, group, members, group_store, source_name in used_groups:
-        text = group_text(source_name, group, members, hosted, group_store)
+    for name, group, members, group_stores, source_name in used_groups:
+        text = group_text(source_name, group, members, hosted, group_stores)
         (out / f"{name}.silica").write_text(text)
         written.append(f"{name}.silica")
     used_groups = [(name, group, members) for name, group, members, _, _ in used_groups]
@@ -520,7 +543,7 @@ def write_package(out, files, groups, chosen, functions, hosted, release):
         written.append(f"{root}.silica")
         (out / f"{READY}.silica").write_text(fill(READY_TEMPLATE.read_text(), READY_TEMPLATE.name, {
             "//@GROUP_COUNT@": str(len(used_groups)), "@ACTOR_RELEASE@": release, "@ROOT@": root,
-            "//@MEMBERS_READY@": members_ready(used_groups, store)}))
+            "//@MEMBERS_READY@": members_ready(used_groups, stores)}))
         written.append(f"{READY}.silica")
     for name in earlier:
         if name not in written and "/" not in name and name.endswith(".silica") and (out / name).is_file():
@@ -529,7 +552,7 @@ def write_package(out, files, groups, chosen, functions, hosted, release):
     # The modules of Silica's standard library this package needs besides Supervisor, in dependency order: the
     # program lists them in its silica.config before the package's (tools/build_app.sh copies them from Silica).
     medium = []
-    if store and store["dangerous"]:
+    if any(st["dangerous"] for st in stores):
         # The (:backing) carrier; the memory form of the store keeps its log in an actor of its own.
         medium = ["Carrier", "storelog", "dangerous_store", "dangerous_store_backing_carrier"]
     (out / "stdlib.lines").write_text("".join(f"{m}.silica\n" for m in medium))
@@ -550,6 +573,9 @@ def main():
     platform = args.platform or this_platform()
     files = find_modules(platform if args.target == "hosted" else args.target)
     actors = find_actors(files)
+    if args.target != "hosted":
+        # Actors for the hosts only (the partner protocol, until it fits on the boards) are not offered here.
+        actors = {k: a for k, a in actors.items() if a["targets"] in ("all", args.target)}
     groups = find_groups()
     actor_modules = {a["module"] for a in actors.values()}
     function_modules = sorted(n for n in files if n not in actor_modules)

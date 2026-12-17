@@ -78,8 +78,22 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         /^\.\.\/support\// { sub(/^\.\.\/support\//, "../../../tests/support/"); print; next }
         /^main\.silica$/ { print main; next }
         { print }' "$APP/silica.config" > "$work/silica.config"
+    # A test's own units of Silica's standard library (its stdlib.lines; tests/partner_actor_kat reads standard
+    # input through the (:stdin) link), which its silica.config names by file name.
+    if [ -f "$APP/stdlib.lines" ]; then
+        while IFS= read -r unit; do
+            [ -n "$unit" ] || continue
+            cp "$SILICA_STDLIB/$unit" "$work/$unit"
+        done < "$APP/stdlib.lines"
+    fi
     # The foreign functions' C, as the archives and sidecars the compiler looks for.
     des="$work/dangerous_exposure_source"
+    if [ -f "$work/dangerous_console.silica" ]; then
+        mkdir -p "$des/lib" "$des/sockets"
+        cp "$SILICA_STDLIB/net/silica_console_wrapper.meta" "$des/sockets/"
+        "$CC" -O2 -c "$SILICA_STDLIB/net/silica_console.c" -o "$des/lib/silica_console.o"
+        ar rcs "$des/lib/libsilica_console.a" "$des/lib/silica_console.o"
+    fi
     if grep -q '^dangerous_store\.silica$' "$PKG/stdlib.lines"; then
         mkdir -p "$des/lib" "$des/sockets"
         cp "$SILICA_STDLIB/net/silica_store_wrapper.meta" "$des/sockets/"

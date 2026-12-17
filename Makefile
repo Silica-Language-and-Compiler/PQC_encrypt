@@ -11,6 +11,8 @@
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat, session_actor_kat: the actors, by message, built against the hosted package
 #                   - key_store_kat: the key store across a restart, one program run twice on one store
+#                   - partner_actor_kat: the partner protocol, a device and a controller, against a driver in Python
+#                     that plays the other side with the references of the other tests
 #                   - actor_board_kat: actor_kat with a long message of 10,000 bytes, not 1,000,000, so that it fits on a board
 #                     (written by tests/actor_board_kat/make.py)
 #                   - acvp_aes, acvp_hash, acvp_mlkem, acvp_mldsa, acvp_lms: NIST's published test vectors (make acvp runs only these)
@@ -33,9 +35,9 @@ ACVP_TESTS := acvp_aes acvp_hash acvp_mlkem acvp_mldsa acvp_lms
 
 TESTS := hash_kat mac_kdf_kat aes_gcm_kat aes_block_kat mlkem_kat mldsa_kat lms_kat pqnoise_kat actor_kat actor_board_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat $(ACVP_TESTS)
 
-.PHONY: test generate package clean hosted_private_check package_check bom_check key_store_kat acvp acvp_runners $(TESTS)
+.PHONY: test generate package clean hosted_private_check package_check bom_check key_store_kat partner_actor_kat acvp acvp_runners $(TESTS)
 
-test: $(TESTS) key_store_kat hosted_private_check package_check bom_check
+test: $(TESTS) key_store_kat partner_actor_kat hosted_private_check package_check bom_check
 
 actor_kat actor_board_kat key_actor_kat kem_actor_kat signer_actor_kat session_actor_kat hosted_private_check: package
 
@@ -80,13 +82,14 @@ hosted_private_check:
 		echo "FAIL $@: the compiler did not refuse a direct call into the hosted package"; tail -5 tests/$@/build.log; exit 1; \
 	fi
 
-# An actor test opens the key store in its directory (pqc_keys.sildat, and on macOS its KEKs in the Keychain):
+# An actor test opens the stores in its directory (pqc_keys.sildat and pqc_partner.sildat, and on macOS their KEKs in
+# the Keychain):
 # each run begins from none and leaves none (tools/forget_test_store.py).
 $(TESTS):
 	@$(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }
-	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat
-	@cd tests/$@ && python3 expected.py > want.txt && $(TPM) ./$@ < /dev/null > got.txt 2> err.txt || { echo "FAIL $@: the program exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }
-	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat
+	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat tests/$@/pqc_partner.sildat
+	@cd tests/$@ && python3 expected.py > want.txt && $(TPM) ./$@ < /dev/null > got.txt 2> err.txt || { echo "FAIL $@: the program exited with status $$?"; cat err.txt; python3 ../../tools/forget_test_store.py pqc_keys.sildat pqc_partner.sildat; exit 1; }
+	@python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat tests/$@/pqc_partner.sildat
 	@if diff -q tests/$@/want.txt tests/$@/got.txt > /dev/null; then \
 		echo "PASS $@ ($$(wc -l < tests/$@/got.txt | tr -d ' ') lines)"; \
 	else \
@@ -98,18 +101,28 @@ $(TESTS):
 # store is in memory, so this is a host test.
 key_store_kat: package
 	@$(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
-	python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat; \
+	python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat tests/$@/pqc_partner.sildat; \
 	cd tests/$@ && python3 expected.py > want.txt && : > got.txt && \
-	$(TPM) sh -c 'for run in 1 2; do ./$@ < /dev/null >> got.txt 2> err.txt || { echo "FAIL $@: run $$run exited with status $$?"; cat err.txt; exit 1; }; done' || { python3 ../../tools/forget_test_store.py pqc_keys.sildat; exit 1; }; \
-	python3 ../../tools/forget_test_store.py pqc_keys.sildat; \
+	$(TPM) sh -c 'for run in 1 2; do ./$@ < /dev/null >> got.txt 2> err.txt || { echo "FAIL $@: run $$run exited with status $$?"; cat err.txt; exit 1; }; done' || { python3 ../../tools/forget_test_store.py pqc_keys.sildat pqc_partner.sildat; exit 1; }; \
+	python3 ../../tools/forget_test_store.py pqc_keys.sildat pqc_partner.sildat; \
 	if diff -q want.txt got.txt > /dev/null; then echo "PASS $@ ($$(wc -l < got.txt | tr -d ' ') lines, two runs)"; else echo "FAIL $@"; diff want.txt got.txt | head -20; exit 1; fi
+
+# The partner protocol: driver.py runs the program twice in each of two scenarios (a device, a controller) and plays
+# everything outside it with the Python references (tests/partner_actor_kat/driver.py). On Linux the program and
+# the driver's removal of the stores share one software TPM, as key_store_kat does.
+partner_actor_kat: package
+	@$(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
+	cd tests/$@ && python3 driver.py --expected > want.txt && \
+	{ $(TPM) python3 driver.py ./$@ > got.txt 2> err.txt || { echo "FAIL $@: the driver stopped"; tail -3 got.txt; cat err.txt; exit 1; }; } && \
+	if diff -q want.txt got.txt > /dev/null; then echo "PASS $@ ($$(wc -l < got.txt | tr -d ' ') checks, two programs, each run twice)"; else echo "FAIL $@"; diff want.txt got.txt | head -20; exit 1; fi
 
 clean:
 	find lib tests \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete
+	rm -f tests/partner_actor_kat/partner_actor_kat
 	rm -f tests/*/silica.config.compiler tests/*/silica.atoms tests/*/silica.shapes tests/*/silica.link
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done
 	rm -f tests/acvp_*/*.silica tests/acvp_*/silica.config
 	rm -rf build dist/hosted/dangerous_exposure_source dist/linux/dangerous_exposure_source
-	for t in $(TESTS) key_store_kat; do python3 tools/forget_test_store.py tests/$$t/pqc_keys.sildat; done
+	for t in $(TESTS) key_store_kat; do python3 tools/forget_test_store.py tests/$$t/pqc_keys.sildat tests/$$t/pqc_partner.sildat; done
 	find dist \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete

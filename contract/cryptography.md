@@ -30,18 +30,19 @@ the TPM for no cryptography either.
 | Protocol | Patterns | Where it is used | Source |
 |---|---|---|---|
 | PQNoise: the Noise Protocol Framework (revision 34) with each Diffie-Hellman exchange replaced by a KEM (Angel, Dowling, Hülsing, Schwabe, Weber; ACM CCS 2022) | `Noise_pqKK_MLKEM1024_AESGCM_SHA512`, `Noise_pqIK_MLKEM1024_AESGCM_SHA512`, each one round trip; PRP-SEEC for the handshake's random bytes | Handshakes and sessions between two parties (`:pqc_session`) | `lib/noise/pqc_pqnoise.silica`, `lib/actors/pqc_session.silica` |
+| The partner protocol (docs/partner-protocol.md, "The partner protocol as built"): frames over a link, enrollment, trust lists and commands from a controller, tokens for temporary peers | pqKK between a device and its controller or a listed peer; pqIK for a temporary peer, with an ML-DSA-87 token in message 1; the prologue binds both fingerprints and the session number | `:pqc_partner`, `:pqc_controller`; macOS and Linux | `lib/actors/pqc_partner.silica`, `lib/actors/pqc_controller.silica`, `lib/partner/pqc_frames.silica` |
 
 ## 3. Algorithms
 
 | Algorithm | Parameters | Where it is used | Source |
 |---|---|---|---|
 | ML-KEM-1024 | FIPS 203; NIST security category 5; key generation, encapsulation, decapsulation, and the check of an encapsulation key | `:pqc_kem`; PQNoise handshakes | `lib/kem/pqc_mlkem1024.silica` |
-| ML-DSA-87 | FIPS 204; category 5; hedged and deterministic signing, verification, context string | `:pqc_signer` | `lib/sig/pqc_mldsa87.silica` |
+| ML-DSA-87 | FIPS 204; category 5; hedged and deterministic signing, verification, context string | `:pqc_signer`; tokens of the partner protocol (context `PQC_encrypt token v1`) | `lib/sig/pqc_mldsa87.silica` |
 | HSS/LMS | RFC 8554, SP 800-208, RFC 9858; verification only; LMS_SHA256_M32 and M24, H5 to H25, with LMOTS_SHA256_N32 and N24, W1 to W8; one to eight levels | Firmware signature verification, by buffer function (no actor) | `lib/sig/pqc_lms.silica` |
 | AES-256-GCM | FIPS 197, SP 800-38D; 256-bit key, 96-bit nonce, 128-bit tag; constant time | `:pqc_cipher`; the Noise cipher AESGCM | `lib/cipher/pqc_aes256_gcm.silica` |
 | AES-256 | FIPS 197; one block at a time | The permutation of PRP-SEEC | `lib/cipher/pqc_aes256_gcm.silica` (`block_encrypt`) |
 | SHA-512 | FIPS 180-4 | `:pqc_hasher`; HMAC-SHA-512, HKDF-SHA-512; the Noise hash SHA512 | `lib/hash/pqc_sha512.silica` |
-| SHA-384 | FIPS 180-4 | `:pqc_hasher`; HMAC-SHA-384, HKDF-SHA-384 | `lib/hash/pqc_sha512.silica` |
+| SHA-384 | FIPS 180-4 | `:pqc_hasher`; HMAC-SHA-384, HKDF-SHA-384; a device's fingerprint in the partner protocol (of its encapsulation key; public, a name) | `lib/hash/pqc_sha512.silica` |
 | SHA-256 | FIPS 180-4 | Inside HSS/LMS verification; the release checksum. Not offered as an operation | `lib/hash/pqc_sha256.silica`, `tools/package.sh` |
 | SHA3-256 | FIPS 202 | Inside ML-KEM-1024. Not offered as an operation | `lib/hash/pqc_keccak.silica` |
 | SHA3-512 | FIPS 202 | Inside ML-KEM-1024. Not offered as an operation | `lib/hash/pqc_keccak.silica` |
@@ -52,14 +53,14 @@ the TPM for no cryptography either.
 | HKDF-SHA-384 | RFC 5869 | `:pqc_key_deriver`, including AES-256 keys for `:pqc_cipher` | `lib/kdf/pqc_hkdf.silica` |
 | HKDF-SHA-512 | RFC 5869 | `:pqc_key_deriver` | `lib/kdf/pqc_hkdf.silica` |
 | PRP-SEEC | PQNoise paper, Appendix E, with AES-256 | Every handshake's random bytes are encrypted under the SEEC key before use | `lib/noise/pqc_pqnoise.silica` (`seec_coins`) |
-| random_bytes | Silica's builtin, from the platform's random source | Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce. On the ESP32-S3 a key-grade source is still asked of Silica (`docs/needed-silica-changes.md`, item 23) | `lib/kem/pqc_mlkem1024.silica`, `lib/sig/pqc_mldsa87.silica`, `lib/noise/pqc_pqnoise.silica`, `lib/actors/pqc_cipher.silica`, `lib/actors/pqc_session.silica`, `lib/groups/PqcKeys.silica.in` |
+| random_bytes | Silica's builtin, from the platform's random source | Every secret the extension makes: key-generation seeds, encapsulation and signing randomness, handshake coins, the SEEC key, the hand-over token, the random part of each AES-GCM nonce. On the ESP32-S3 a key-grade source is still asked of Silica (`docs/needed-silica-changes.md`, item 23) | `lib/kem/pqc_mlkem1024.silica`, `lib/sig/pqc_mldsa87.silica`, `lib/noise/pqc_pqnoise.silica`, `lib/actors/pqc_cipher.silica`, `lib/actors/pqc_session.silica`, `lib/groups/PqcKeys.silica.in`. Also, for numbers that are not secret: the partner protocol's session and enrollment numbers (`lib/partner/pqc_frames.silica`) |
 
 ## 4. Keys, tokens and identities
 
 Every secret is made inside the extension and kept there. No request brings a secret in or gives one out: a
 program holds only handles, public keys and answers. Silica clears a message's memory when it is released, and a
 secret's when it leaves an actor's state. The key store (`:pqc_key_store`, docs/key-store.md) keeps
-`:pqc_session`'s identities and `:pqc_signer`'s ML-DSA-87 key pairs as their seeds: on macOS wrapped with
+`:pqc_session`'s identities and `:pqc_signer`'s ML-DSA-87 key pairs as their seeds: on macOS and Linux wrapped with
 AES-256-GCM under a key-encryption key the platform holds (the Keychain on macOS, a TPM 2.0 on Linux), in a file.
 On the boards it keeps only the identities, and the signer keeps its keys itself. The other actors' keys are lost
 when the actor is restarted.
@@ -79,6 +80,8 @@ when the actor is restarted.
 | Session transport keys | Two 32-byte keys from the handshake's Split, each with a 64-bit counter; a session stops at 2^32 messages | `:pqc_session`, under the session's handle | `lib/noise/pqc_pqnoise.silica` |
 | Hand-over token | 32 random bytes, drawn when the PqcKeys supervisor starts; given only to the actors that pass secrets to one another | `:pqc_kem`, `:pqc_key_deriver`, `:pqc_cipher`, `:pqc_session`, `:pqc_key_store` | `lib/groups/PqcKeys.silica.in` |
 | Key store key-encryption key | Secret key, 32 bytes (AES-256); one per generation, destroyed when a forget moves the store to the next; macOS and Linux | macOS: the Keychain, usable on this device only. Linux: an NV index of a TPM 2.0 in the owner's range, readable by any process that may open the TPM (a software TPM's state file where the machine has no TPM) | `platforms/macos-applesilicon/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, `platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c`, `tools/gen_key_store.py` |
+| Partner protocol token | Public, 6,260 bytes: the controller's fingerprint, the temporary peer's encapsulation key, permissions and a last epoch, signed with the controller's ML-DSA-87 key (context `PQC_encrypt token v1`); good at a device while the device's epoch is not past its last epoch | Given by the controller's program to the temporary peer, which sends it encrypted in pqIK message 1 | `lib/actors/pqc_controller.silica`, `lib/actors/pqc_partner.silica` |
+| Partner store records | Public: a device's pin (the controller's encapsulation and ML-DSA-87 keys), epoch and trust list; a controller's registry; wrapped with AES-256-GCM under the partner store's key-encryption key for integrity, a new generation on every change (no rollback) | `pqc_partner.sildat` (mode 0600), and its KEKs in the Keychain or the TPM | `lib/actors/dangerous_pqc_partner_store.silica` |
 | Key store wrapped record | An identity's seed and SEEC key, sealed with AES-256-GCM under the key-encryption key; header, nonce, ciphertext, tag; macOS and Linux (the boards keep the seeds in the store's memory, unwrapped) | `pqc_keys.sildat` (mode 0600) | `lib/store/pqc_key_wrap.silica` |
 
 ## 5. Certificates
@@ -108,5 +111,6 @@ None.
 | ML-DSA-87 signatures | Public | Authenticity of signed data | As long as signatures are checked | Post-quantum: ML-DSA-87 |
 | HSS/LMS verification | Public | Authenticity of firmware signed elsewhere | As long as the firmware is used | Post-quantum: hash-based |
 | PQNoise sessions | Handshake and transport messages cross to peers | Mutual authentication, confidentiality and integrity between two parties | The length of a session | Post-quantum: ML-KEM-1024; PRP-SEEC guards against a readable random source |
+| Partner protocol | Frames cross a link; tokens are given to temporary peers | Who a device may talk to and obey: pins, trust lists, epochs, tokens | Pins and lists until changed by the controller; a token until a command passes its epoch | Post-quantum: ML-KEM-1024 sessions, ML-DSA-87 tokens |
 | Key store | At rest on macOS and Linux: the file `pqc_keys.sildat` (mode 0600) and Keychain items or TPM NV indices; in memory on the boards | Long-term identities across restarts | Until forgotten; a forget destroys the key-encryption key (crypto-erasure) | Not applicable; never sent |
 | Release checksum | Public | Integrity of a download | Each release, indefinitely | Not applicable; no signature |

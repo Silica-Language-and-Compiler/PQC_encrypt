@@ -33,6 +33,7 @@ tests/kem_actor_kat/kem_actor_kat
 tests/signer_actor_kat/signer_actor_kat
 tests/pqnoise_kat/pqnoise_kat
 tests/session_actor_kat/session_actor_kat
+tests/partner_actor_kat/partner_actor_kat
 tests/key_store_kat/key_store_kat
 
 # Packages built by tools/check_packages.sh

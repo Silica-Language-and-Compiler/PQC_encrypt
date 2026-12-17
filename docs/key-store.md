@@ -35,6 +35,15 @@ PQC_encrypt has that. Following these rules makes the design compatible with it.
 Each owner numbers its handles from 1, so the store tells two secrets apart by kind and handle together. A record's
 header holds both.
 
+**The partner store.** The partner protocol's records (kinds 3, 4 and 5: a device's pin, epoch and trust list, and a
+controller's registry) are kept by a second store, `:pqc_partner_store`, which is this store's code
+(`tools/gen_key_store.py`) over a second file, `pqc_partner.sildat`, of 1 MiB. They are public, but kept wrapped like
+secrets for their integrity, and every change moves that store to a new generation so that an older file cannot be put
+back. They are not in this store because a store refuses a file of another size than it was made with, so this one
+could not be made larger without losing the identities in it. The request that changes them,
+`:pqc_store_set_kinds`, replaces every record of one or two kinds at once (docs/partner-protocol.md, "What is kept,
+and where").
+
 **Seeds, not keys.** A key is stored as its seed, never as the expanded key. FIPS 203 (section 3.3) allows the
 seed as the stored form of a decapsulation key. It is 64 bytes instead of 3,168, and the key made from it again is
 always consistent with its encapsulation key. `:pqc_session` now makes an identity from a seed drawn from the

@@ -25,7 +25,7 @@ module dangerous_PqcEncrypt;
 //
 // Groups
 //   :pqc_digests   PqcDigests: :pqc_hasher
-//   :pqc_keys      dangerous_PqcKeys: :pqc_cipher, :pqc_kem, :pqc_key_deriver, :pqc_session, :pqc_signer
+//   :pqc_keys      dangerous_PqcKeys: :pqc_cipher, :pqc_controller, :pqc_partner, :pqc_session, :pqc_signer, :pqc_kem, :pqc_key_deriver
 //
 // A program starts the extension in one of two ways, then waits for it with PqcReady (written beside this
 // module): a program cannot call into this module on a host, where it is dangerous_PqcEncrypt (its key store

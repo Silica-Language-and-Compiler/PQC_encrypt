@@ -25,22 +25,24 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 7 | Bitwise operators on every unsigned width | Should have | Done — merged (PR #107); spec §7.3.1 updated, trials for every width |
 | 8 | Read-only constant tables in flash | Should have | Planned (not started) |
 | 9 | Byte-order loads and stores | Should have | Done — merged (PR #113), as `read_buf_le16/32/64`, `read_buf_be16/32/64` and the matching `write_buf_*` |
-| 10 | Buffer views | Should have | Planned, next now that items 11 and 18 are merged |
+| 10 | Buffer views | Should have | Done — merged (PR #118), as `buf_view`, `view_buf` and the `*_view` built-ins (spec §22.3.8); not yet used here |
 | 11 | Bulk copy and fill | Should have | Done — merged (PR #116), as `copy_buf` and `fill_buf` |
-| 12 | Bounds-check hoisting | Should have | Planned (not started) |
+| 12 | Bounds-check hoisting | Should have | Groundwork merged (PR #122, `alloc_buf_checked`); the Nucleo's native emitter checks one word per index (PR #127) |
 | 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Tested 2026-12-10: `:pqc_kem` and `:pqc_signer` run on the Nucleo after changes in PQC; the compile-time report is still asked for |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
-| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Measured 2026-12-09 and 2026-12-10 (general to Cortex-M4 code); not fixed |
+| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Native Thumb-2 emitter merged (PR #127); PQC's images not yet measured with it |
 | 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
 | 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
 | 24 | A storage carrier on the boards (`:flash_region`) | Board | Not started (asked 2026-12-10) |
 | 25 | Buffer to string and string to buffer | Should have | Planned (not started) |
-| 26 | A buffer parameter that takes a buffer of any length | Should have | Not started (asked 2026-12-10) |
+| 26 | A buffer parameter that takes a buffer of any length | Should have | Done — merged (PR #121), spec §4.4.4; not yet used here |
 | 27 | The compiler links a storage medium's foreign wrappers itself | Should have | Not started (asked 2026-12-11) |
 | 28 | A store carrier whose owner has ended gives its medium back | Should have | Not started (asked 2026-12-11) |
 | 29 | A trim that overwrites what it releases | Should have | Not started (asked 2026-12-11) |
 | 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | Found 2026-12-11; worked around in PQC |
+| 31 | Reserved names that the keyword list does not name | Should have | Found 2026-12-12 |
+| 32 | A list literal as a call argument | Should have | Found 2026-12-12 |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -83,6 +85,8 @@ As of 2026-12-09.
 | 28 | — | — | — | — | — | — | — | — | — | — |
 | 29 | — | — | — | — | — | — | — | — | — | — |
 | 30 | — | — | — | — | — | — | — | — | — | — |
+| 31 | — | — | — | — | — | — | — | — | — | — |
+| 32 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -501,6 +505,26 @@ Waiting 200 ms before the next call to the supervisor changes nothing. With the 
 **Worked around:** A group with the key store lists no children in `init`. Its helper adds the actors and then the store with `add_child`, and `PqcReady` waits until every group has all its children (tools/package.py).
 
 **Asked for:** Find why the start of a `:dangerous` child, on its own thread, damages the table of a supervisor that has `init` children, and fix it, so that `init` can list the plain children again.
+
+---
+
+### 31. Reserved names that the keyword list does not name
+
+**Status:** Found 2026-12-12 (compiler 999889); still so in the specification of Silica main 2c25dbdbc2.
+
+**Why:** `link` as a record field name and `bytes` as a parameter name are rejected with parse errors, but neither is in the keyword list (§2.2.1), and §3.10.5 says only that a reserved word is E1058 or E1059. The partner actor had to rename them (`route`, `body`) by trial and error.
+
+**Asked for:** List every name the parser reserves in §2.2.1, or accept `link` and `bytes` as names; either way, reject a reserved name with E1058 or E1059 rather than a parse error at the next token.
+
+---
+
+### 32. A list literal as a call argument
+
+**Status:** Found 2026-12-12 (compiler 999889).
+
+**Why:** `f([a, b, c])` is E2005, "cannot infer concrete type", although the parameter's type is `List[string, mem(normal)]`. `lib/partner/pqc_frames.silica` has fixed-arity helpers `cat2` to `cat8` only to bind the list to a typed name first.
+
+**Asked for:** Infer a list literal's element type from the parameter it is passed to.
 
 ---
 
