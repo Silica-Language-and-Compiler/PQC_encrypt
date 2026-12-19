@@ -1,6 +1,6 @@
 # Boards as full, subservient partners
 
-Status: design, 2026-12-09. Implemented since, on 2026-12-10: the handshake (pqKK, and pqIK beside it) and the session, as the module `lib/noise/pqc_pqnoise.silica` and the actor `:pqc_session` (see "The handshake as built"). On 2026-12-12 the partner protocol: frames, enrollment, trust lists, temporary peers and the controller (see "The partner protocol as built"). Not yet: a link (step 3).
+Status: design, 2026-12-09. Implemented since, on 2026-12-10: the handshake (pqKK, and pqIK beside it) and the session, as the module `lib/noise/pqc_pqnoise.silica` and the actor `:pqc_session` (see "The handshake as built"). On 2026-12-12 the partner protocol: frames, enrollment, trust lists, temporary peers and the controller (see "The partner protocol as built"). On 2026-12-17 the TCP link for hosts (see "The TCP link").
 
 ## Goal
 
@@ -21,7 +21,7 @@ A **gateway** that terminates the encryption on a board's behalf is not part of 
 
 A build lays them over each other in that order: `lib/`, then the board pack, then the variant. A module with the same name in a later layer replaces the earlier one, and it must keep that module's interface. `tools/board_test.sh` already does the first overlay. Every difference between boards belongs in a pack or a variant, never in `lib/`.
 
-Hosted targets are packs too. `boards/hosted/` would hold the TCP and USB-serial links for Linux and macOS.
+Hosted targets are packs too. The TCP link is the same on macOS and Linux, so it is in `lib/links/`; a USB-serial link would be too.
 
 ### The pack manifest
 
@@ -230,9 +230,9 @@ From Table 2 of the paper, where a message's number is its stage. It is the same
 ### How it was tested
 
 - **`tests/pqnoise_kat`** (483 lines, compared byte for byte): the module against a reference in Python written from the Noise specification and the paper (`pqnoise_ref.py`, an interpreter of token lists, so it shares no structure with the module). 67 scenarios with long-term keys from seeds and fixed random bytes: for each pattern a whole handshake with and without a prologue and payloads, every message, the coins after SEEC, the handshake hash on both sides, transport messages both ways, and the longest messages Noise allows; a byte changed at every kind of place in each message; the two sides disagreeing about a key, the prologue or the pattern; keys that fail ML-KEM's check; buffers of impossible lengths; then a session's refusals (out of order, altered, replayed, too long, the counter's last value and its end), every step asked for at the wrong time, and handshakes with random bytes from the system. Run on macOS (Apple Silicon) only.
-- **`tests/session_actor_kat`** (76 lines): two parties in one program, through the hosted package, by messages only: pqKK and pqIK, payloads and transport messages both ways, every refusal of the actor, a transport message of the longest length Noise allows and one a byte longer, a session and a handshake forgotten (after which what was sealed for the session cannot be opened), and a peer's key checked on its own. The handshakes there use random bytes, so the test checks answers, lengths, plaintexts and that both sides hold the same handshake hash, not the bytes of messages.
+- **`tests/session_actor_kat`** (80 lines): two parties in one program, through the hosted package, by messages only: pqKK and pqIK, payloads and transport messages both ways, every refusal of the actor, a transport message of the longest length Noise allows and one a byte longer, a session and a handshake forgotten (after which what was sealed for the session cannot be opened), and a peer's key checked on its own. The handshakes there use random bytes, so the test checks answers, lengths, plaintexts and that both sides hold the same handshake hash, not the bytes of messages.
 - **Against Clatter.** The reference's four whole handshakes (pqKK and pqIK, each with and without a prologue and payloads) were run through Clatter 2.3.0 (with RustCrypto's `ml-kem` 0.2.3, `aes-gcm` 0.10.3 and `sha2` 0.10.9), given the same long-term keys and the same coins through a random source that hands out bytes from a file. Every message, the payloads as read, both handshake hashes and two transport messages each way are the same bytes: 44 values. The Silica module prints the same bytes as the reference, so a handshake between this extension and Clatter, in either role, exchanges exactly these messages. Clatter was built outside this repository and nothing here needs it: its output is kept as `tests/pqnoise_kat/clatter_transcript.txt`, and `python3 tests/pqnoise_kat/expected.py --self-check` compares the reference with it. Clatter has no SEEC; SEEC changes only where a side's coins come from, which the other side cannot see.
-- **Not tested:** two programs over a link (there is no link yet); Linux; any board. On the Nucleo the handshake state alone is 8,112 bytes and the actor holds it as a string as well, beside ML-KEM's working memory, so whether `:pqc_session` fits there is unknown, and `:pqc_kem` already did not (item 13 of [needed-silica-changes.md](needed-silica-changes.md)). The Nucleo package with every actor compiles (`make package_check`). The authors' Go code was read, not run: it offers Kyber, not ML-KEM, so its bytes would differ.
+- **Not tested:** two programs over a link (there is no link yet); Linux; any board. On the Nucleo `:pqc_session` makes identities and the first message of a handshake, and runs out of memory when the second party of the same program reads it (2026-12-17, `tests/session_board_kat`; [boards.md](boards.md), "The session actor on the Nucleo"). The Nucleo package with every actor compiles (`make package_check`). The authors' Go code was read, not run: it offers Kyber, not ML-KEM, so its bytes would differ.
 
 ## Sessions
 
@@ -273,7 +273,7 @@ items 20 and 21). The protocol is optional. A program that decides trust itself,
 | `:pqc_partner` | the device's identity handle, the controller pin, the epoch, the trust list, the sessions with peers and what waits for them | turns frames into requests to `:pqc_session` and back; obeys the controller |
 | `:pqc_controller` | the registry of enrolled devices and the controller's epoch | enrolls devices, sends commands, issues tokens for temporary peers |
 | `:pqc_partner_store` | kinds 3, 4 and 5 of "What is kept" | the key store's code over a second file, `pqc_partner.sildat` |
-| the link | nothing secret | carries whole frames; the program's or the platform pack's (TCP on hosts is step 3) |
+| the link | nothing secret | carries whole frames; the program's, or `lib/links/dangerous_pqc_tcp_link.silica` on hosts |
 
 All four are in the group PqcKeys. `:pqc_partner` and `:pqc_controller` hold no secret: they name the device's
 identity by its handle in `:pqc_session` and the controller's signing key by its handle in `:pqc_signer`, as a
@@ -484,7 +484,51 @@ restart of the program:
   and the devices' answers back; an unknown device refused; a token checked field by field and its signature
   verified; after a restart, the registry and the epoch back; move, wipe and drop.
 
-Two programs over TCP are step 3.
+`tests/tcp_link_kat` (`make tcp_link_kat`): three programs over TCP on 127.0.0.1, a controller and two devices, with
+nothing between them but the link. 24 checks: the controller enrolls both devices and gives each a trust list naming
+the other, in sessions over TCP; one device connects to the other and they exchange messages, each delivered from the
+right fingerprint with the right permissions; a closed connection is reported, a message with no connection is
+refused, and a new connection carries a new handshake. Then the test connects to the links' ports itself, as anyone
+on the network can: a connection that claims a connected peer's fingerprint is turned out and the peer still gets its
+messages; a short frame does not make a connection forget its fingerprint; an enrollment offer goes only where the
+controller dialed; a link keeps no more than 32 accepted connections; and neither a connection that is reset nor a
+dial that fails ends the program.
+
+### The TCP link
+
+`lib/links/dangerous_pqc_tcp_link.silica` carries frames over Silica's `(:tcp)` carrier, each behind a 4-byte
+big-endian length (Silica's `wireframe`, as Erlang's `{packet, 4}`). The program starts it and tells it where to
+listen and whom to dial (`:pqc_tcp_listen`, `:pqc_tcp_connect`, `:pqc_tcp_close`; docs/specification.md §12.4.1).
+Nothing it carries is secret to it, and a frame that is changed on the way fails PQNoise or the handshake's
+prologue; plain TCP is enough below the protocol, and the link adds no cryptography. What is left to the link is
+that peers stay reachable. A listener on `listen:any:<port>` can be reached from every network the host is on, and
+whoever connects has proved nothing: the partner refuses frames from anyone it does not trust, but the link has
+already had to decide where that connection's frames go and what is sent to it. Its rules (docs/specification.md
+§12.4.1 has them in full, with what an unauthenticated connection can and cannot do):
+
+- **A connection holds one fingerprint**, the sender of its first well-formed frame, and never another. A frame that
+  is not well formed (too short, a wrong version or type, a body length that is not the length of the rest) is
+  dropped before the partner sees it and changes nothing; a frame from another sender is dropped.
+- **First come, first kept.** An accepted connection that claims a fingerprint another connection holds is turned
+  out: its frame is dropped and it is closed. So a stranger cannot take a connected peer's frames, cannot put a
+  forged message 1 before the partner in that peer's name (which would end the peer's session), and cannot end the
+  session by leaving.
+- **The program's dials are trusted, accepted connections are not.** A dialed connection is never turned out. A
+  frame for a fingerprint goes to a connection that holds it, a dialed one first; with none, to the newest dialed
+  connection that holds no fingerprint yet. An enrollment offer (no fingerprint) goes to the newest dialed
+  connection, so a controller connects to a device and then enrolls it, and nobody who connects to the controller
+  can receive the offer and be enrolled in the device's place.
+- **At most 32 accepted connections.** One more is closed at once.
+
+What remains: a stranger can hold the fingerprint of a peer that is not connected, and cut that peer off for as long
+as it stays; it can fill the 32 connections; and it can enroll a device that has no controller yet, if it reaches
+the device's port first. The first two need the partner to tell the link which connection finished a handshake,
+which is not built. So a listening port belongs behind a firewall or on a trusted network, and enrollment on a
+network where only the controller reaches the device.
+
+A program that uses the link drops the failure reports of the link's connections (`:normal`, and the carrier's
+`(:explicit, :link_lost)`, `(:explicit, :link_timeout)`, `(:explicit, :link_unavailable)`): a program that ends on
+them can be stopped by anyone who resets a connection to its port.
 
 ## Firmware (not part of this design)
 
@@ -612,7 +656,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 
 1. ~~Choose the handshake.~~ Done: PQNoise pqKK (see "The handshake"), tested against Clatter, with the raw AES-256 block function that SEEC needs.
 2. ~~The handshake and the session actor.~~ Done: `pqc_pqnoise` and `:pqc_session` (see "The handshake as built"). Then the partner protocol (2026-12-12): frames, enrollment, trust lists, temporary peers and the controller role (see "The partner protocol as built"), tested in one program.
-3. Write `boards/hosted/` with its TCP and USB-serial links.
+3. ~~The TCP link for hosts.~~ Done (2026-12-17): `lib/links/dangerous_pqc_tcp_link.silica`, tested with three programs over TCP (see "The TCP link"). A USB-serial link is not written.
 4. Write the ESP32-S3 pack: run code from flash, the UART, BLE and Wi-Fi links, and bridging. Test ESP32-S3 to pix.
 5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.
 6. ~~Write LMS verification.~~ Done: `pqc_lms`, tested on macOS, Linux AArch64 and the Nucleo. It is offered to hardware makers and nothing else in this plan uses it: there is no firmware command (see "Firmware").

@@ -50,7 +50,7 @@
 // branches that remain are on positions and lengths, and on the public matrix A, whose rejection sampling
 // FIPS 203 defines on public bytes.
 //
-// Memory. An operation allocates one working buffer of 3328 16-bit words (6.5 KB) and 256 bytes of scratch,
+// Memory. An operation allocates one working buffer of 6662 16-bit words (6.5 KB) and 256 bytes of scratch,
 // plus what SHA-3 needs. decaps also holds two copies of a ciphertext and one of an encapsulation key (4.7 KB).
 // The matrix A is never held: each entry is sampled when it is needed and multiplied in.
 //
@@ -69,7 +69,7 @@
 // with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
 // into a jump, so the recursion runs in constant stack.
 
-use pqc_keccak;
+use pqc_numbers, pqc_keccak;
 
 export keygen/4, keygen_from_seed/6, encaps/6, encaps_from_seed/8, decaps/6, check_encapsulation_key/2;
 
@@ -134,29 +134,25 @@ con_time_fn decompress11(y: uint64) -> uint64 {
 // --- the tables ------------------------------------------------------------------------------------------------------
 
 // Writes the 128 zetas, 17^BitRev7(i) mod q, the roots of unity the NTT uses.
-fn fill_zetas(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328)) -> atom {
+fn fill_zetas(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662)) -> atom {
     fill_table(rw, w, 3072, 1, 0, 0)
 }
 
 // Writes the 128 gammas, 17^(2 BitRev7(i) + 1) mod q, which multiply two degree-one polynomials.
-fn fill_gammas(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328)) -> atom {
+fn fill_gammas(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662)) -> atom {
     fill_table(rw, w, 3200, 2, 1, 0)
 }
 
 // Writes 17^(times * BitRev7(i) + plus) mod q to w[at + i], for i = 0 .. 127. The values are public constants.
-fn fill_table(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), at: int64, times: int64, plus: int64, i: int64) -> atom {
+fn fill_table(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), at: int64, times: int64, plus: int64, i: int64) -> atom {
     case i >= 128 of {
         true -> :pqc_done;
         false -> fill_table(rw, w, at, times, plus, i + table_entry(rw, w, at, times, plus, i))
     }
 }
 
-fn table_entry(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), at: int64, times: int64, plus: int64, i: int64) -> int64 {
-    sequence proc[mem(normal)]
-        _: atom <- write_buf(w, at + i, to_uint16(power_of_17(times * bit_reversed(i, 7, 0) + plus, 1, 17)))
-    produces
-        pure 1
-    end
+fn table_entry(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), at: int64, times: int64, plus: int64, i: int64) -> int64 {
+    set(rw, w, at + i, pqc_numbers@u64_of(power_of_17(times * bit_reversed(i, 7, 0) + plus, 1, 17)))
 }
 
 // The n low bits of i in reverse order, gathered into acc.
@@ -184,25 +180,29 @@ fn odd_factor(base: int64, bit: int64) -> int64 {
 
 // --- coefficients and polynomials ----------------------------------------------------------------------------------
 
-fn coef(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64) -> uint64 {
+// Coefficient i: bytes 2i and 2i + 1 of w. Silica has no type conversions, so it is read as the low 16 bits of
+// the little-endian word at byte 2i, a uint64 from the start.
+fn coef(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), i: int64) -> uint64 {
     sequence proc[mem(normal)]
-        x: uint16 <- read_buf(w, i)
+        x: uint64 <- read_buf_le64(w, 2 * i)
     produces
-        pure to_uint64(x)
+        pure x band 65535
     end
 }
 
-// Writes one coefficient. Returns 1, the number written.
-fn set(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, v: uint64) -> int64 {
+// Writes one coefficient, v below 2^16, into the low 16 bits of the word at byte 2i; the other six bytes are
+// written back as they were. Returns 1, the number written.
+fn set(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), i: int64, v: uint64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(w, i, to_uint16(to_int64(v)))
+        x: uint64 <- read_buf_le64(w, 2 * i);
+        _: atom <- write_buf_le64(w, 2 * i, (x band 18446744073709486080) bor v)
     produces
         pure 1
     end
 }
 
 // Sets the coefficients i .. stop-1 to 0.
-fn zero(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, stop: int64) -> atom {
+fn zero(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
         false -> zero(rw, w, i + set(rw, w, i, 0), stop)
@@ -210,7 +210,7 @@ fn zero(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, stop
 }
 
 // dst = dst + src, two polynomials at those places in w.
-fn add_into(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), dst: int64, src: int64, i: int64) -> atom {
+fn add_into(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), dst: int64, src: int64, i: int64) -> atom {
     case i >= 256 of {
         true -> :pqc_done;
         false -> add_into(rw, w, dst, src, i + set(rw, w, dst + i, addq(coef(rw, w, dst + i), coef(rw, w, src + i))))
@@ -218,7 +218,7 @@ fn add_into(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), dst: int64
 }
 
 // dst = dst - src.
-fn sub_into(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), dst: int64, src: int64, i: int64) -> atom {
+fn sub_into(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), dst: int64, src: int64, i: int64) -> atom {
     case i >= 256 of {
         true -> :pqc_done;
         false -> sub_into(rw, w, dst, src, i + set(rw, w, dst + i, subq(coef(rw, w, dst + i), coef(rw, w, src + i))))
@@ -228,11 +228,11 @@ fn sub_into(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), dst: int64
 // --- the number-theoretic transform (FIPS 203 algorithms 9 and 10) -------------------------------------------------
 
 // The NTT of the polynomial at `base`, in place. Seven layers, of lengths 128 down to 2.
-fn ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64) -> atom {
+fn ntt(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64) -> atom {
     ntt_layers(rw, w, base, 128)
 }
 
-fn ntt_layers(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> atom {
+fn ntt_layers(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64) -> atom {
     case len < 2 of {
         true -> :pqc_done;
         false -> ntt_layers(rw, w, base, ntt_layer(rw, w, base, len))
@@ -240,7 +240,7 @@ fn ntt_layers(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: in
 }
 
 // One layer. Returns the length of the next one.
-fn ntt_layer(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> int64 {
+fn ntt_layer(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64) -> int64 {
     sequence
         _: atom <- ntt_blocks(rw, w, base, len, 0)
     produces
@@ -248,7 +248,7 @@ fn ntt_layer(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int
     end
 }
 
-fn ntt_blocks(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> atom {
+fn ntt_blocks(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64, start: int64) -> atom {
     case start >= 256 of {
         true -> :pqc_done;
         false -> ntt_blocks(rw, w, base, len, start + ntt_block(rw, w, base, len, start))
@@ -257,7 +257,7 @@ fn ntt_blocks(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: in
 
 // One block of 2 * len coefficients, with its zeta: the layer of length len uses zetas 128/len onward, one per
 // block. Returns the block's size.
-fn ntt_block(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> int64 {
+fn ntt_block(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64, start: int64) -> int64 {
     sequence
         _: atom <- ntt_pairs(rw, w, base + start, base + start + len, len, coef(rw, w, 3072 + 128 / len + start / (2 * len)))
     produces
@@ -265,7 +265,7 @@ fn ntt_block(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int
     end
 }
 
-fn ntt_pairs(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
+fn ntt_pairs(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
     case j >= stop of {
         true -> :pqc_done;
         false -> ntt_pairs(rw, w, j + butterfly(rw, w, j, j + len, zeta), stop, len, zeta)
@@ -273,13 +273,12 @@ fn ntt_pairs(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), j: int64,
 }
 
 // (f[i], f[k]) becomes (f[i] + zeta f[k], f[i] - zeta f[k]). Returns 1.
-fn butterfly(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, k: int64, zeta: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        x: uint16 <- read_buf(w, i);
-        y: uint16 <- read_buf(w, k);
-        t: uint64 <- mulq(zeta, to_uint64(y));
-        _: atom <- write_buf(w, k, to_uint16(to_int64(subq(to_uint64(x), t))));
-        _: atom <- write_buf(w, i, to_uint16(to_int64(addq(to_uint64(x), t))))
+fn butterfly(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), i: int64, k: int64, zeta: uint64) -> int64 {
+    sequence
+        x: uint64 <- coef(rw, w, i);
+        t: uint64 <- mulq(zeta, coef(rw, w, k));
+        _: int64 <- set(rw, w, k, subq(x, t));
+        _: int64 <- set(rw, w, i, addq(x, t))
     produces
         pure 1
     end
@@ -287,7 +286,7 @@ fn butterfly(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64,
 
 // The inverse NTT of the polynomial at `base`, in place: seven layers, of lengths 2 up to 128, then every
 // coefficient times 3303, the inverse of 128 mod q.
-fn inv_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64) -> atom {
+fn inv_ntt(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64) -> atom {
     sequence
         _: atom <- inv_layers(rw, w, base, 2);
         _: atom <- scale(rw, w, base, base + 256)
@@ -296,14 +295,14 @@ fn inv_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64
     end
 }
 
-fn inv_layers(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> atom {
+fn inv_layers(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64) -> atom {
     case len > 128 of {
         true -> :pqc_done;
         false -> inv_layers(rw, w, base, inv_layer(rw, w, base, len))
     }
 }
 
-fn inv_layer(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64) -> int64 {
+fn inv_layer(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64) -> int64 {
     sequence
         _: atom <- inv_blocks(rw, w, base, len, 0)
     produces
@@ -311,7 +310,7 @@ fn inv_layer(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int
     end
 }
 
-fn inv_blocks(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> atom {
+fn inv_blocks(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64, start: int64) -> atom {
     case start >= 256 of {
         true -> :pqc_done;
         false -> inv_blocks(rw, w, base, len, start + inv_block(rw, w, base, len, start))
@@ -319,7 +318,7 @@ fn inv_blocks(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: in
 }
 
 // The layer of length len uses the zetas from 256/len - 1 downward, one per block.
-fn inv_block(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, len: int64, start: int64) -> int64 {
+fn inv_block(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, len: int64, start: int64) -> int64 {
     sequence
         _: atom <- inv_pairs(rw, w, base + start, base + start + len, len, coef(rw, w, 3072 + 256 / len - 1 - start / (2 * len)))
     produces
@@ -327,7 +326,7 @@ fn inv_block(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int
     end
 }
 
-fn inv_pairs(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
+fn inv_pairs(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
     case j >= stop of {
         true -> :pqc_done;
         false -> inv_pairs(rw, w, j + inv_butterfly(rw, w, j, j + len, zeta), stop, len, zeta)
@@ -335,18 +334,18 @@ fn inv_pairs(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), j: int64,
 }
 
 // (f[i], f[k]) becomes (f[i] + f[k], zeta (f[k] - f[i])). Returns 1.
-fn inv_butterfly(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, k: int64, zeta: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        x: uint16 <- read_buf(w, i);
-        y: uint16 <- read_buf(w, k);
-        _: atom <- write_buf(w, i, to_uint16(to_int64(addq(to_uint64(x), to_uint64(y)))));
-        _: atom <- write_buf(w, k, to_uint16(to_int64(mulq(zeta, subq(to_uint64(y), to_uint64(x))))))
+fn inv_butterfly(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), i: int64, k: int64, zeta: uint64) -> int64 {
+    sequence
+        x: uint64 <- coef(rw, w, i);
+        y: uint64 <- coef(rw, w, k);
+        _: int64 <- set(rw, w, i, addq(x, y));
+        _: int64 <- set(rw, w, k, mulq(zeta, subq(y, x)))
     produces
         pure 1
     end
 }
 
-fn scale(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, stop: int64) -> atom {
+fn scale(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
         false -> scale(rw, w, i + set(rw, w, i, mulq(coef(rw, w, i), 3303)), stop)
@@ -355,7 +354,7 @@ fn scale(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), i: int64, sto
 
 // acc = acc + f * g for three polynomials in the NTT domain (MultiplyNTTs, algorithm 11): 128 products of
 // degree-one polynomials, the i-th modulo X^2 - gamma_i.
-fn multiply_add(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), acc: int64, f: int64, g: int64, i: int64) -> atom {
+fn multiply_add(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), acc: int64, f: int64, g: int64, i: int64) -> atom {
     case i >= 128 of {
         true -> :pqc_done;
         false -> multiply_add(rw, w, acc, f, g, i + base_case(rw, w, acc + 2 * i, f + 2 * i, g + 2 * i, coef(rw, w, 3200 + i)))
@@ -363,16 +362,12 @@ fn multiply_add(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), acc: i
 }
 
 // (a0 + a1 X)(b0 + b1 X) mod X^2 - gamma, added to the two coefficients at `to` (algorithm 12). Returns 1.
-fn base_case(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), to: int64, fa: int64, ga: int64, gamma: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, fa);
-        x1: uint16 <- read_buf(w, fa + 1);
-        y0: uint16 <- read_buf(w, ga);
-        y1: uint16 <- read_buf(w, ga + 1);
-        a0: uint64 <- to_uint64(x0);
-        a1: uint64 <- to_uint64(x1);
-        b0: uint64 <- to_uint64(y0);
-        b1: uint64 <- to_uint64(y1);
+fn base_case(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), to: int64, fa: int64, ga: int64, gamma: uint64) -> int64 {
+    sequence
+        a0: uint64 <- coef(rw, w, fa);
+        a1: uint64 <- coef(rw, w, fa + 1);
+        b0: uint64 <- coef(rw, w, ga);
+        b1: uint64 <- coef(rw, w, ga + 1);
         c0: uint64 <- addq(mulq(a0, b0), mulq(mulq(a1, b1), gamma));
         c1: uint64 <- addq(mulq(a0, b1), mulq(a1, b0));
         _: int64 <- set(rw, w, to, addq(coef(rw, w, to), c0));
@@ -437,15 +432,15 @@ fn byte_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, ou
 // SampleNTT: the matrix entry made from rho (b[0 .. 31]) and the two index bytes, written at `base`. SHAKE128
 // of rho, first, second gives a stream; every three bytes give two 12-bit numbers, and those below q are
 // taken until there are 256. All of this is public.
-fn sample_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), first: int64, second: int64) -> atom {
+fn sample_ntt(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), first: int64, second: int64) -> atom {
     sequence proc[mem(normal)]
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 34;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- b_to_msg(rb, b, 0, rm, msg_n, msg, 0, 32);
-        _: atom <- write_buf(msg, 32, to_uint8(first));
-        _: atom <- write_buf(msg, 33, to_uint8(second));
+        _: atom <- write_buf(msg, 32, pqc_numbers@u8_of(first));
+        _: atom <- write_buf(msg, 33, pqc_numbers@u8_of(second));
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
         cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
@@ -464,7 +459,7 @@ fn sample_ntt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: in
 
 // Squeezes 168 bytes and takes coefficients from them, from position `at` of w, until the polynomial that
 // `at` is in is full. A polynomial starts at a multiple of 256, and `at` is always inside one that is not full.
-fn xof_fill(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), at: int64) -> atom {
+fn xof_fill(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), at: int64) -> atom {
     sequence
         _: atom <- pqc_keccak@squeeze(rc, cx, ro, out_n, out, 0, 168);
         stop: int64 <- (at / 256 + 1) * 256;
@@ -478,44 +473,44 @@ fn xof_fill(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rc: region
 }
 
 // Takes coefficients from the 56 triples of out. Returns the position after the last one written.
-fn parse(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), pos: int64, at: int64, stop: int64) -> int64 {
+fn parse(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), pos: int64, at: int64, stop: int64) -> int64 {
     case pos >= 168 or at >= stop of {
         true -> at;
         false -> parse(rw, w, ro, out_n, out, pos + 3, triple(rw, w, ro, out_n, out, pos, at, stop), stop)
     }
 }
 
-fn triple(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), pos: int64, at: int64, stop: int64) -> int64 {
+// The three bytes at pos are read inside the little-endian word of out around them (the last whole word when
+// pos is near the end), and the two 12-bit numbers taken from it.
+fn triple(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), pos: int64, at: int64, stop: int64) -> int64 {
     sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(out, pos);
-        y1: uint8 <- read_buf(out, pos + 1);
-        y2: uint8 <- read_buf(out, pos + 2);
-        x0: int64 <- to_int64(y0);
-        x1: int64 <- to_int64(y1);
-        x2: int64 <- to_int64(y2)
+        j: int64 <- case pos + 8 <= out_n of { true -> pos; false -> out_n - 8 };
+        v: uint64 <- read_buf_le64(out, j);
+        sh: int64 <- 8 * (pos - j);
+        x: uint64 <- v shr sh
     produces
-        pure accept(rw, w, accept(rw, w, at, x0 + 256 * (x1 % 16), stop), x1 / 16 + 16 * x2, stop)
+        pure accept(rw, w, accept(rw, w, at, x band 4095, stop), (x shr 12) band 4095, stop)
     end
 }
 
 // Writes d at `at` when it is below q and the polynomial is not full. Returns the next position.
-fn accept(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), at: int64, d: int64, stop: int64) -> int64 {
+fn accept(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), at: int64, d: uint64, stop: int64) -> int64 {
     case d < 3329 and at < stop of {
-        true -> at + set(rw, w, at, to_uint64(d));
+        true -> at + set(rw, w, at, d);
         false -> at
     }
 }
 
 // SamplePolyCBD with eta = 2: the noise polynomial made from the seed at b[seed ..] and a counter byte,
 // written at `base`. SHAKE256 of seed, counter gives 128 bytes, and each half byte gives one coefficient.
-fn sample_cbd(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), seed: int64, counter: int64) -> atom {
+fn sample_cbd(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), seed: int64, counter: int64) -> atom {
     sequence proc[mem(normal)]
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 33;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- b_to_msg(rb, b, seed, rm, msg_n, msg, 0, 32);
-        _: atom <- write_buf(msg, 32, to_uint8(counter));
+        _: atom <- write_buf(msg, 32, pqc_numbers@u8_of(counter));
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out_n: int64 <- 128;
@@ -529,18 +524,30 @@ fn sample_cbd(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: in
     end
 }
 
-fn cbd_fill(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> atom {
+fn cbd_fill(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> atom {
     case i >= 128 of {
         true -> :pqc_done;
-        false -> cbd_fill(rw, w, base, ro, out_n, out, i + cbd_byte(rw, w, base + 2 * i, to_uint64(byte_out(ro, out_n, out, i))))
+        false -> cbd_fill(rw, w, base, ro, out_n, out, i + cbd_byte(rw, w, base + 2 * i, byte_out_word(ro, out_n, out, i)))
     }
 }
 
-// Two coefficients from one byte. Returns 1.
-fn cbd_byte(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), at: int64, v: uint64) -> int64 {
+// Byte i of out (secret noise) as a uint64: read inside the little-endian word of out around it, the last whole
+// word when i is near the end, and shifted out of it, the same steps whatever the byte is. out is 128 bytes here.
+fn byte_out_word(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> uint64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(w, at, to_uint16(to_int64(cbd2(v band 15))));
-        _: atom <- write_buf(w, at + 1, to_uint16(to_int64(cbd2(v shr 4))))
+        j: int64 <- case i + 8 <= out_n of { true -> i; false -> out_n - 8 };
+        v: uint64 <- read_buf_le64(out, j);
+        sh: int64 <- 8 * (i - j)
+    produces
+        pure (v shr sh) band 255
+    end
+}
+
+// Two coefficients from one byte. Returns 1.
+fn cbd_byte(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), at: int64, v: uint64) -> int64 {
+    sequence
+        _: int64 <- set(rw, w, at, cbd2(v band 15));
+        _: int64 <- set(rw, w, at + 1, cbd2(v shr 4))
     produces
         pure 1
     end
@@ -856,8 +863,80 @@ fn from_1568_to_1568_byte(ra: region(LA, normal), a1568: buf(LA, normal, uint8, 
 
 // --- ByteEncode and ByteDecode (FIPS 203 algorithms 5 and 6), with Compress and Decompress -------------------------
 
+// Up to 8 bytes at o1568[bi ..] as a uint64, the first in the low byte; the bytes beyond them are not cleared.
+fn bytes_1568(r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= 1568 of { true -> bi; false -> 1560 };
+        v: uint64 <- read_buf_le64(o1568, j);
+        sh: int64 <- 8 * (bi - j)
+    produces
+        pure v shr sh
+    end
+}
+
+// Writes the n bytes of v (n from 1 to 8; mask is 2^(8n) - 1) to o1568[bi ..]; the other bytes of the word
+// are written back as they were. Returns 1.
+fn put_bytes_1568(r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64, v: uint64, mask: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= 1568 of { true -> bi; false -> 1560 };
+        x: uint64 <- read_buf_le64(o1568, j);
+        sh: int64 <- 8 * (bi - j);
+        _: atom <- write_buf_le64(o1568, j, (x band (bnot (mask shl sh))) bor (v shl sh))
+    produces
+        pure 1
+    end
+}
+
+// Up to 8 bytes at o3168[bi ..] as a uint64, the first in the low byte; the bytes beyond them are not cleared.
+fn bytes_3168(r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= 3168 of { true -> bi; false -> 3160 };
+        v: uint64 <- read_buf_le64(o3168, j);
+        sh: int64 <- 8 * (bi - j)
+    produces
+        pure v shr sh
+    end
+}
+
+// Writes the n bytes of v (n from 1 to 8; mask is 2^(8n) - 1) to o3168[bi ..]; the other bytes of the word
+// are written back as they were. Returns 1.
+fn put_bytes_3168(r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64, v: uint64, mask: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= 3168 of { true -> bi; false -> 3160 };
+        x: uint64 <- read_buf_le64(o3168, j);
+        sh: int64 <- 8 * (bi - j);
+        _: atom <- write_buf_le64(o3168, j, (x band (bnot (mask shl sh))) bor (v shl sh))
+    produces
+        pure 1
+    end
+}
+
+// Up to 8 bytes at b[bi ..] as a uint64, the first in the low byte; the bytes beyond them are not cleared.
+fn bytes_b(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= 256 of { true -> bi; false -> 248 };
+        v: uint64 <- read_buf_le64(b, j);
+        sh: int64 <- 8 * (bi - j)
+    produces
+        pure v shr sh
+    end
+}
+
+// Writes the n bytes of v (n from 1 to 8; mask is 2^(8n) - 1) to b[bi ..]; the other bytes of the word
+// are written back as they were. Returns 1.
+fn put_bytes_b(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64, v: uint64, mask: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= 256 of { true -> bi; false -> 248 };
+        x: uint64 <- read_buf_le64(b, j);
+        sh: int64 <- 8 * (bi - j);
+        _: atom <- write_buf_le64(b, j, (x band (bnot (mask shl sh))) bor (v shl sh))
+    produces
+        pure 1
+    end
+}
+
 // ByteEncode_12 of the polynomial at `base` into 384 bytes of a 1568-byte buffer (t into the encapsulation key).
-fn pack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+fn pack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
     case g >= 128 of {
         true -> :pqc_done;
         false -> pack12_1568(rw, w, base, r1568, o1568, at, g + pack12_1568_group(rw, w, base + 2 * g, r1568, o1568, at + 3 * g))
@@ -865,22 +944,18 @@ fn pack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: i
 }
 
 // 2 coefficients into 3 bytes. Returns 1.
-fn pack12_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, ci);
-        x1: uint16 <- read_buf(w, ci + 1);
-        t0: uint64 <- to_uint64(x0);
-        t1: uint64 <- to_uint64(x1);
-        _: atom <- write_buf(o1568, bi, to_uint8(to_int64((t0 band 255))));
-        _: atom <- write_buf(o1568, bi + 1, to_uint8(to_int64(((t0 shr 8)) bor ((t1 band 15) shl 4))));
-        _: atom <- write_buf(o1568, bi + 2, to_uint8(to_int64((t1 shr 4))))
+fn pack12_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence
+        t0: uint64 <- coef(rw, w, ci);
+        t1: uint64 <- coef(rw, w, ci + 1);
+        _: int64 <- put_bytes_1568(r1568, o1568, bi, (((t0 band 255)) bor ((((t0 shr 8)) bor ((t1 band 15) shl 4)) shl 8)) bor (((t1 shr 4)) shl 16), 16777215)
     produces
         pure 1
     end
 }
 
 // ByteEncode_12 of the polynomial at `base` into 384 bytes of a 3168-byte buffer (s into the decapsulation key).
-fn pack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), at: int64, g: int64) -> atom {
+fn pack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), at: int64, g: int64) -> atom {
     case g >= 128 of {
         true -> :pqc_done;
         false -> pack12_3168(rw, w, base, r3168, o3168, at, g + pack12_3168_group(rw, w, base + 2 * g, r3168, o3168, at + 3 * g))
@@ -888,22 +963,18 @@ fn pack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: i
 }
 
 // 2 coefficients into 3 bytes. Returns 1.
-fn pack12_3168_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, ci);
-        x1: uint16 <- read_buf(w, ci + 1);
-        t0: uint64 <- to_uint64(x0);
-        t1: uint64 <- to_uint64(x1);
-        _: atom <- write_buf(o3168, bi, to_uint8(to_int64((t0 band 255))));
-        _: atom <- write_buf(o3168, bi + 1, to_uint8(to_int64(((t0 shr 8)) bor ((t1 band 15) shl 4))));
-        _: atom <- write_buf(o3168, bi + 2, to_uint8(to_int64((t1 shr 4))))
+fn pack12_3168_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> int64 {
+    sequence
+        t0: uint64 <- coef(rw, w, ci);
+        t1: uint64 <- coef(rw, w, ci + 1);
+        _: int64 <- put_bytes_3168(r3168, o3168, bi, (((t0 band 255)) bor ((((t0 shr 8)) bor ((t1 band 15) shl 4)) shl 8)) bor (((t1 shr 4)) shl 16), 16777215)
     produces
         pure 1
     end
 }
 
 // ByteDecode_12 from an encapsulation key, which has been checked: every coefficient is below q.
-fn unpack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+fn unpack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
     case g >= 128 of {
         true -> :pqc_done;
         false -> unpack12_1568(rw, w, base, r1568, o1568, at, g + unpack12_1568_group(rw, w, base + 2 * g, r1568, o1568, at + 3 * g))
@@ -911,23 +982,21 @@ fn unpack12_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base:
 }
 
 // 3 bytes into 2 coefficients. Returns 1.
-fn unpack12_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(o1568, bi);
-        y1: uint8 <- read_buf(o1568, bi + 1);
-        y2: uint8 <- read_buf(o1568, bi + 2);
-        c0: uint64 <- to_uint64(y0);
-        c1: uint64 <- to_uint64(y1);
-        c2: uint64 <- to_uint64(y2);
-        _: atom <- write_buf(w, ci, to_uint16(to_int64((c0) bor ((c1 band 15) shl 8))));
-        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(((c1 shr 4)) bor (c2 shl 4))))
+fn unpack12_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence
+        v0: uint64 <- bytes_1568(r1568, o1568, bi);
+        c0: uint64 <- v0 band 255;
+        c1: uint64 <- (v0 shr 8) band 255;
+        c2: uint64 <- (v0 shr 16) band 255;
+        _: int64 <- set(rw, w, ci, (c0) bor ((c1 band 15) shl 8));
+        _: int64 <- set(rw, w, ci + 1, ((c1 shr 4)) bor (c2 shl 4))
     produces
         pure 1
     end
 }
 
 // ByteDecode_12 from a decapsulation key, reduced mod q as FIPS 203 says.
-fn unpack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), at: int64, g: int64) -> atom {
+fn unpack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), at: int64, g: int64) -> atom {
     case g >= 128 of {
         true -> :pqc_done;
         false -> unpack12_3168(rw, w, base, r3168, o3168, at, g + unpack12_3168_group(rw, w, base + 2 * g, r3168, o3168, at + 3 * g))
@@ -935,23 +1004,21 @@ fn unpack12_3168(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base:
 }
 
 // 3 bytes into 2 coefficients. Returns 1.
-fn unpack12_3168_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(o3168, bi);
-        y1: uint8 <- read_buf(o3168, bi + 1);
-        y2: uint8 <- read_buf(o3168, bi + 2);
-        c0: uint64 <- to_uint64(y0);
-        c1: uint64 <- to_uint64(y1);
-        c2: uint64 <- to_uint64(y2);
-        _: atom <- write_buf(w, ci, to_uint16(to_int64(csubq((c0) bor ((c1 band 15) shl 8)))));
-        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(csubq(((c1 shr 4)) bor (c2 shl 4)))))
+fn unpack12_3168_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r3168: region(L3168, normal), o3168: buf(L3168, normal, uint8, 3168), bi: int64) -> int64 {
+    sequence
+        v0: uint64 <- bytes_3168(r3168, o3168, bi);
+        c0: uint64 <- v0 band 255;
+        c1: uint64 <- (v0 shr 8) band 255;
+        c2: uint64 <- (v0 shr 16) band 255;
+        _: int64 <- set(rw, w, ci, csubq((c0) bor ((c1 band 15) shl 8)));
+        _: int64 <- set(rw, w, ci + 1, csubq(((c1 shr 4)) bor (c2 shl 4)))
     produces
         pure 1
     end
 }
 
 // Compress_11 then ByteEncode_11: a polynomial of u into 352 bytes of the ciphertext.
-fn pack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+fn pack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
     case g >= 32 of {
         true -> :pqc_done;
         false -> pack11_1568(rw, w, base, r1568, o1568, at, g + pack11_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 11 * g))
@@ -959,42 +1026,25 @@ fn pack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: i
 }
 
 // 8 coefficients into 11 bytes. Returns 1.
-fn pack11_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, ci);
-        x1: uint16 <- read_buf(w, ci + 1);
-        x2: uint16 <- read_buf(w, ci + 2);
-        x3: uint16 <- read_buf(w, ci + 3);
-        x4: uint16 <- read_buf(w, ci + 4);
-        x5: uint16 <- read_buf(w, ci + 5);
-        x6: uint16 <- read_buf(w, ci + 6);
-        x7: uint16 <- read_buf(w, ci + 7);
-        t0: uint64 <- compress11(to_uint64(x0));
-        t1: uint64 <- compress11(to_uint64(x1));
-        t2: uint64 <- compress11(to_uint64(x2));
-        t3: uint64 <- compress11(to_uint64(x3));
-        t4: uint64 <- compress11(to_uint64(x4));
-        t5: uint64 <- compress11(to_uint64(x5));
-        t6: uint64 <- compress11(to_uint64(x6));
-        t7: uint64 <- compress11(to_uint64(x7));
-        _: atom <- write_buf(o1568, bi, to_uint8(to_int64((t0 band 255))));
-        _: atom <- write_buf(o1568, bi + 1, to_uint8(to_int64(((t0 shr 8)) bor ((t1 band 31) shl 3))));
-        _: atom <- write_buf(o1568, bi + 2, to_uint8(to_int64(((t1 shr 5)) bor ((t2 band 3) shl 6))));
-        _: atom <- write_buf(o1568, bi + 3, to_uint8(to_int64(((t2 shr 2) band 255))));
-        _: atom <- write_buf(o1568, bi + 4, to_uint8(to_int64(((t2 shr 10)) bor ((t3 band 127) shl 1))));
-        _: atom <- write_buf(o1568, bi + 5, to_uint8(to_int64(((t3 shr 7)) bor ((t4 band 15) shl 4))));
-        _: atom <- write_buf(o1568, bi + 6, to_uint8(to_int64(((t4 shr 4)) bor ((t5 band 1) shl 7))));
-        _: atom <- write_buf(o1568, bi + 7, to_uint8(to_int64(((t5 shr 1) band 255))));
-        _: atom <- write_buf(o1568, bi + 8, to_uint8(to_int64(((t5 shr 9)) bor ((t6 band 63) shl 2))));
-        _: atom <- write_buf(o1568, bi + 9, to_uint8(to_int64(((t6 shr 6)) bor ((t7 band 7) shl 5))));
-        _: atom <- write_buf(o1568, bi + 10, to_uint8(to_int64((t7 shr 3))))
+fn pack11_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence
+        t0: uint64 <- compress11(coef(rw, w, ci));
+        t1: uint64 <- compress11(coef(rw, w, ci + 1));
+        t2: uint64 <- compress11(coef(rw, w, ci + 2));
+        t3: uint64 <- compress11(coef(rw, w, ci + 3));
+        t4: uint64 <- compress11(coef(rw, w, ci + 4));
+        t5: uint64 <- compress11(coef(rw, w, ci + 5));
+        t6: uint64 <- compress11(coef(rw, w, ci + 6));
+        t7: uint64 <- compress11(coef(rw, w, ci + 7));
+        _: int64 <- put_bytes_1568(r1568, o1568, bi, ((((((((t0 band 255)) bor ((((t0 shr 8)) bor ((t1 band 31) shl 3)) shl 8)) bor ((((t1 shr 5)) bor ((t2 band 3) shl 6)) shl 16)) bor ((((t2 shr 2) band 255)) shl 24)) bor ((((t2 shr 10)) bor ((t3 band 127) shl 1)) shl 32)) bor ((((t3 shr 7)) bor ((t4 band 15) shl 4)) shl 40)) bor ((((t4 shr 4)) bor ((t5 band 1) shl 7)) shl 48)) bor ((((t5 shr 1) band 255)) shl 56), 18446744073709551615);
+        _: int64 <- put_bytes_1568(r1568, o1568, bi + 8, ((((t5 shr 9)) bor ((t6 band 63) shl 2)) bor ((((t6 shr 6)) bor ((t7 band 7) shl 5)) shl 8)) bor (((t7 shr 3)) shl 16), 16777215)
     produces
         pure 1
     end
 }
 
 // ByteDecode_11 then Decompress_11: a polynomial of u from the ciphertext.
-fn unpack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+fn unpack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
     case g >= 32 of {
         true -> :pqc_done;
         false -> unpack11_1568(rw, w, base, r1568, o1568, at, g + unpack11_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 11 * g))
@@ -1002,45 +1052,36 @@ fn unpack11_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base:
 }
 
 // 11 bytes into 8 coefficients. Returns 1.
-fn unpack11_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(o1568, bi);
-        y1: uint8 <- read_buf(o1568, bi + 1);
-        y2: uint8 <- read_buf(o1568, bi + 2);
-        y3: uint8 <- read_buf(o1568, bi + 3);
-        y4: uint8 <- read_buf(o1568, bi + 4);
-        y5: uint8 <- read_buf(o1568, bi + 5);
-        y6: uint8 <- read_buf(o1568, bi + 6);
-        y7: uint8 <- read_buf(o1568, bi + 7);
-        y8: uint8 <- read_buf(o1568, bi + 8);
-        y9: uint8 <- read_buf(o1568, bi + 9);
-        y10: uint8 <- read_buf(o1568, bi + 10);
-        c0: uint64 <- to_uint64(y0);
-        c1: uint64 <- to_uint64(y1);
-        c2: uint64 <- to_uint64(y2);
-        c3: uint64 <- to_uint64(y3);
-        c4: uint64 <- to_uint64(y4);
-        c5: uint64 <- to_uint64(y5);
-        c6: uint64 <- to_uint64(y6);
-        c7: uint64 <- to_uint64(y7);
-        c8: uint64 <- to_uint64(y8);
-        c9: uint64 <- to_uint64(y9);
-        c10: uint64 <- to_uint64(y10);
-        _: atom <- write_buf(w, ci, to_uint16(to_int64(decompress11((c0) bor ((c1 band 7) shl 8)))));
-        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(decompress11(((c1 shr 3)) bor ((c2 band 63) shl 5)))));
-        _: atom <- write_buf(w, ci + 2, to_uint16(to_int64(decompress11((((c2 shr 6)) bor (c3 shl 2)) bor ((c4 band 1) shl 10)))));
-        _: atom <- write_buf(w, ci + 3, to_uint16(to_int64(decompress11(((c4 shr 1)) bor ((c5 band 15) shl 7)))));
-        _: atom <- write_buf(w, ci + 4, to_uint16(to_int64(decompress11(((c5 shr 4)) bor ((c6 band 127) shl 4)))));
-        _: atom <- write_buf(w, ci + 5, to_uint16(to_int64(decompress11((((c6 shr 7)) bor (c7 shl 1)) bor ((c8 band 3) shl 9)))));
-        _: atom <- write_buf(w, ci + 6, to_uint16(to_int64(decompress11(((c8 shr 2)) bor ((c9 band 31) shl 6)))));
-        _: atom <- write_buf(w, ci + 7, to_uint16(to_int64(decompress11(((c9 shr 5)) bor (c10 shl 3)))))
+fn unpack11_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence
+        v0: uint64 <- bytes_1568(r1568, o1568, bi);
+        v1: uint64 <- bytes_1568(r1568, o1568, bi + 8);
+        c0: uint64 <- v0 band 255;
+        c1: uint64 <- (v0 shr 8) band 255;
+        c2: uint64 <- (v0 shr 16) band 255;
+        c3: uint64 <- (v0 shr 24) band 255;
+        c4: uint64 <- (v0 shr 32) band 255;
+        c5: uint64 <- (v0 shr 40) band 255;
+        c6: uint64 <- (v0 shr 48) band 255;
+        c7: uint64 <- (v0 shr 56) band 255;
+        c8: uint64 <- v1 band 255;
+        c9: uint64 <- (v1 shr 8) band 255;
+        c10: uint64 <- (v1 shr 16) band 255;
+        _: int64 <- set(rw, w, ci, decompress11((c0) bor ((c1 band 7) shl 8)));
+        _: int64 <- set(rw, w, ci + 1, decompress11(((c1 shr 3)) bor ((c2 band 63) shl 5)));
+        _: int64 <- set(rw, w, ci + 2, decompress11((((c2 shr 6)) bor (c3 shl 2)) bor ((c4 band 1) shl 10)));
+        _: int64 <- set(rw, w, ci + 3, decompress11(((c4 shr 1)) bor ((c5 band 15) shl 7)));
+        _: int64 <- set(rw, w, ci + 4, decompress11(((c5 shr 4)) bor ((c6 band 127) shl 4)));
+        _: int64 <- set(rw, w, ci + 5, decompress11((((c6 shr 7)) bor (c7 shl 1)) bor ((c8 band 3) shl 9)));
+        _: int64 <- set(rw, w, ci + 6, decompress11(((c8 shr 2)) bor ((c9 band 31) shl 6)));
+        _: int64 <- set(rw, w, ci + 7, decompress11(((c9 shr 5)) bor (c10 shl 3)))
     produces
         pure 1
     end
 }
 
 // Compress_5 then ByteEncode_5: v into the last 160 bytes of the ciphertext.
-fn pack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+fn pack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
     case g >= 32 of {
         true -> :pqc_done;
         false -> pack5_1568(rw, w, base, r1568, o1568, at, g + pack5_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 5 * g))
@@ -1048,36 +1089,24 @@ fn pack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: in
 }
 
 // 8 coefficients into 5 bytes. Returns 1.
-fn pack5_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, ci);
-        x1: uint16 <- read_buf(w, ci + 1);
-        x2: uint16 <- read_buf(w, ci + 2);
-        x3: uint16 <- read_buf(w, ci + 3);
-        x4: uint16 <- read_buf(w, ci + 4);
-        x5: uint16 <- read_buf(w, ci + 5);
-        x6: uint16 <- read_buf(w, ci + 6);
-        x7: uint16 <- read_buf(w, ci + 7);
-        t0: uint64 <- compress5(to_uint64(x0));
-        t1: uint64 <- compress5(to_uint64(x1));
-        t2: uint64 <- compress5(to_uint64(x2));
-        t3: uint64 <- compress5(to_uint64(x3));
-        t4: uint64 <- compress5(to_uint64(x4));
-        t5: uint64 <- compress5(to_uint64(x5));
-        t6: uint64 <- compress5(to_uint64(x6));
-        t7: uint64 <- compress5(to_uint64(x7));
-        _: atom <- write_buf(o1568, bi, to_uint8(to_int64((t0) bor ((t1 band 7) shl 5))));
-        _: atom <- write_buf(o1568, bi + 1, to_uint8(to_int64((((t1 shr 3)) bor (t2 shl 2)) bor ((t3 band 1) shl 7))));
-        _: atom <- write_buf(o1568, bi + 2, to_uint8(to_int64(((t3 shr 1)) bor ((t4 band 15) shl 4))));
-        _: atom <- write_buf(o1568, bi + 3, to_uint8(to_int64((((t4 shr 4)) bor (t5 shl 1)) bor ((t6 band 3) shl 6))));
-        _: atom <- write_buf(o1568, bi + 4, to_uint8(to_int64(((t6 shr 2)) bor (t7 shl 3))))
+fn pack5_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence
+        t0: uint64 <- compress5(coef(rw, w, ci));
+        t1: uint64 <- compress5(coef(rw, w, ci + 1));
+        t2: uint64 <- compress5(coef(rw, w, ci + 2));
+        t3: uint64 <- compress5(coef(rw, w, ci + 3));
+        t4: uint64 <- compress5(coef(rw, w, ci + 4));
+        t5: uint64 <- compress5(coef(rw, w, ci + 5));
+        t6: uint64 <- compress5(coef(rw, w, ci + 6));
+        t7: uint64 <- compress5(coef(rw, w, ci + 7));
+        _: int64 <- put_bytes_1568(r1568, o1568, bi, (((((t0) bor ((t1 band 7) shl 5)) bor (((((t1 shr 3)) bor (t2 shl 2)) bor ((t3 band 1) shl 7)) shl 8)) bor ((((t3 shr 1)) bor ((t4 band 15) shl 4)) shl 16)) bor (((((t4 shr 4)) bor (t5 shl 1)) bor ((t6 band 3) shl 6)) shl 24)) bor ((((t6 shr 2)) bor (t7 shl 3)) shl 32), 1099511627775)
     produces
         pure 1
     end
 }
 
 // ByteDecode_5 then Decompress_5: v from the ciphertext.
-fn unpack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
+fn unpack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), at: int64, g: int64) -> atom {
     case g >= 32 of {
         true -> :pqc_done;
         false -> unpack5_1568(rw, w, base, r1568, o1568, at, g + unpack5_1568_group(rw, w, base + 8 * g, r1568, o1568, at + 5 * g))
@@ -1085,33 +1114,29 @@ fn unpack5_1568(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: 
 }
 
 // 5 bytes into 8 coefficients. Returns 1.
-fn unpack5_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(o1568, bi);
-        y1: uint8 <- read_buf(o1568, bi + 1);
-        y2: uint8 <- read_buf(o1568, bi + 2);
-        y3: uint8 <- read_buf(o1568, bi + 3);
-        y4: uint8 <- read_buf(o1568, bi + 4);
-        c0: uint64 <- to_uint64(y0);
-        c1: uint64 <- to_uint64(y1);
-        c2: uint64 <- to_uint64(y2);
-        c3: uint64 <- to_uint64(y3);
-        c4: uint64 <- to_uint64(y4);
-        _: atom <- write_buf(w, ci, to_uint16(to_int64(decompress5((c0 band 31)))));
-        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(decompress5(((c0 shr 5)) bor ((c1 band 3) shl 3)))));
-        _: atom <- write_buf(w, ci + 2, to_uint16(to_int64(decompress5(((c1 shr 2) band 31)))));
-        _: atom <- write_buf(w, ci + 3, to_uint16(to_int64(decompress5(((c1 shr 7)) bor ((c2 band 15) shl 1)))));
-        _: atom <- write_buf(w, ci + 4, to_uint16(to_int64(decompress5(((c2 shr 4)) bor ((c3 band 1) shl 4)))));
-        _: atom <- write_buf(w, ci + 5, to_uint16(to_int64(decompress5(((c3 shr 1) band 31)))));
-        _: atom <- write_buf(w, ci + 6, to_uint16(to_int64(decompress5(((c3 shr 6)) bor ((c4 band 7) shl 2)))));
-        _: atom <- write_buf(w, ci + 7, to_uint16(to_int64(decompress5((c4 shr 3)))))
+fn unpack5_1568_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, r1568: region(L1568, normal), o1568: buf(L1568, normal, uint8, 1568), bi: int64) -> int64 {
+    sequence
+        v0: uint64 <- bytes_1568(r1568, o1568, bi);
+        c0: uint64 <- v0 band 255;
+        c1: uint64 <- (v0 shr 8) band 255;
+        c2: uint64 <- (v0 shr 16) band 255;
+        c3: uint64 <- (v0 shr 24) band 255;
+        c4: uint64 <- (v0 shr 32) band 255;
+        _: int64 <- set(rw, w, ci, decompress5((c0 band 31)));
+        _: int64 <- set(rw, w, ci + 1, decompress5(((c0 shr 5)) bor ((c1 band 3) shl 3)));
+        _: int64 <- set(rw, w, ci + 2, decompress5(((c1 shr 2) band 31)));
+        _: int64 <- set(rw, w, ci + 3, decompress5(((c1 shr 7)) bor ((c2 band 15) shl 1)));
+        _: int64 <- set(rw, w, ci + 4, decompress5(((c2 shr 4)) bor ((c3 band 1) shl 4)));
+        _: int64 <- set(rw, w, ci + 5, decompress5(((c3 shr 1) band 31)));
+        _: int64 <- set(rw, w, ci + 6, decompress5(((c3 shr 6)) bor ((c4 band 7) shl 2)));
+        _: int64 <- set(rw, w, ci + 7, decompress5((c4 shr 3)))
     produces
         pure 1
     end
 }
 
 // Compress_1 then ByteEncode_1: a polynomial into the 32 bytes of a message, in the scratch.
-fn pack1_b(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), at: int64, g: int64) -> atom {
+fn pack1_b(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), at: int64, g: int64) -> atom {
     case g >= 32 of {
         true -> :pqc_done;
         false -> pack1_b(rw, w, base, rb, b, at, g + pack1_b_group(rw, w, base + 8 * g, rb, b, at + 1 * g))
@@ -1119,32 +1144,24 @@ fn pack1_b(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64
 }
 
 // 8 coefficients into 1 byte. Returns 1.
-fn pack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, ci);
-        x1: uint16 <- read_buf(w, ci + 1);
-        x2: uint16 <- read_buf(w, ci + 2);
-        x3: uint16 <- read_buf(w, ci + 3);
-        x4: uint16 <- read_buf(w, ci + 4);
-        x5: uint16 <- read_buf(w, ci + 5);
-        x6: uint16 <- read_buf(w, ci + 6);
-        x7: uint16 <- read_buf(w, ci + 7);
-        t0: uint64 <- compress1(to_uint64(x0));
-        t1: uint64 <- compress1(to_uint64(x1));
-        t2: uint64 <- compress1(to_uint64(x2));
-        t3: uint64 <- compress1(to_uint64(x3));
-        t4: uint64 <- compress1(to_uint64(x4));
-        t5: uint64 <- compress1(to_uint64(x5));
-        t6: uint64 <- compress1(to_uint64(x6));
-        t7: uint64 <- compress1(to_uint64(x7));
-        _: atom <- write_buf(b, bi, to_uint8(to_int64((((((((t0) bor (t1 shl 1)) bor (t2 shl 2)) bor (t3 shl 3)) bor (t4 shl 4)) bor (t5 shl 5)) bor (t6 shl 6)) bor (t7 shl 7))))
+fn pack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> int64 {
+    sequence
+        t0: uint64 <- compress1(coef(rw, w, ci));
+        t1: uint64 <- compress1(coef(rw, w, ci + 1));
+        t2: uint64 <- compress1(coef(rw, w, ci + 2));
+        t3: uint64 <- compress1(coef(rw, w, ci + 3));
+        t4: uint64 <- compress1(coef(rw, w, ci + 4));
+        t5: uint64 <- compress1(coef(rw, w, ci + 5));
+        t6: uint64 <- compress1(coef(rw, w, ci + 6));
+        t7: uint64 <- compress1(coef(rw, w, ci + 7));
+        _: int64 <- put_bytes_b(rb, b, bi, (((((((t0) bor (t1 shl 1)) bor (t2 shl 2)) bor (t3 shl 3)) bor (t4 shl 4)) bor (t5 shl 5)) bor (t6 shl 6)) bor (t7 shl 7), 255)
     produces
         pure 1
     end
 }
 
 // ByteDecode_1 then Decompress_1: the 32 bytes of a message, in the scratch, into a polynomial.
-fn unpack1_b(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), at: int64, g: int64) -> atom {
+fn unpack1_b(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), base: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), at: int64, g: int64) -> atom {
     case g >= 32 of {
         true -> :pqc_done;
         false -> unpack1_b(rw, w, base, rb, b, at, g + unpack1_b_group(rw, w, base + 8 * g, rb, b, at + 1 * g))
@@ -1152,18 +1169,18 @@ fn unpack1_b(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), base: int
 }
 
 // 1 byte into 8 coefficients. Returns 1.
-fn unpack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> int64 {
-    sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(b, bi);
-        c0: uint64 <- to_uint64(y0);
-        _: atom <- write_buf(w, ci, to_uint16(to_int64(decompress1((c0 band 1)))));
-        _: atom <- write_buf(w, ci + 1, to_uint16(to_int64(decompress1(((c0 shr 1) band 1)))));
-        _: atom <- write_buf(w, ci + 2, to_uint16(to_int64(decompress1(((c0 shr 2) band 1)))));
-        _: atom <- write_buf(w, ci + 3, to_uint16(to_int64(decompress1(((c0 shr 3) band 1)))));
-        _: atom <- write_buf(w, ci + 4, to_uint16(to_int64(decompress1(((c0 shr 4) band 1)))));
-        _: atom <- write_buf(w, ci + 5, to_uint16(to_int64(decompress1(((c0 shr 5) band 1)))));
-        _: atom <- write_buf(w, ci + 6, to_uint16(to_int64(decompress1(((c0 shr 6) band 1)))));
-        _: atom <- write_buf(w, ci + 7, to_uint16(to_int64(decompress1((c0 shr 7)))))
+fn unpack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), ci: int64, rb: region(LB, normal), b: buf(LB, normal, uint8, 256), bi: int64) -> int64 {
+    sequence
+        v0: uint64 <- bytes_b(rb, b, bi);
+        c0: uint64 <- v0 band 255;
+        _: int64 <- set(rw, w, ci, decompress1((c0 band 1)));
+        _: int64 <- set(rw, w, ci + 1, decompress1(((c0 shr 1) band 1)));
+        _: int64 <- set(rw, w, ci + 2, decompress1(((c0 shr 2) band 1)));
+        _: int64 <- set(rw, w, ci + 3, decompress1(((c0 shr 3) band 1)));
+        _: int64 <- set(rw, w, ci + 4, decompress1(((c0 shr 4) band 1)));
+        _: int64 <- set(rw, w, ci + 5, decompress1(((c0 shr 5) band 1)));
+        _: int64 <- set(rw, w, ci + 6, decompress1(((c0 shr 6) band 1)));
+        _: int64 <- set(rw, w, ci + 7, decompress1((c0 shr 7)))
     produces
         pure 1
     end
@@ -1172,14 +1189,14 @@ fn unpack1_b_group(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), ci:
 // --- K-PKE, the public-key encryption inside ML-KEM (FIPS 203 algorithms 13, 14 and 15) ----------------------------
 
 // s and e, sampled and transformed: element i in slot i.
-fn keygen_noise(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
+fn keygen_noise(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
     case i >= 8 of {
         true -> :pqc_done;
         false -> keygen_noise(rw, w, rb, b, i + keygen_noise_step(rw, w, rb, b, i))
     }
 }
 
-fn keygen_noise_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
+fn keygen_noise_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
     sequence
         _: atom <- sample_cbd(rw, w, 256 * i, rb, b, 32, i);
         _: atom <- ntt(rw, w, 256 * i)
@@ -1189,14 +1206,14 @@ fn keygen_noise_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), r
 }
 
 // t = A s + e, one entry of A at a time: A[i / 4][i % 4], sampled from rho, i % 4, i / 4.
-fn keygen_matrix(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
+fn keygen_matrix(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
     case i >= 16 of {
         true -> :pqc_done;
         false -> keygen_matrix(rw, w, rb, b, i + keygen_matrix_step(rw, w, rb, b, i))
     }
 }
 
-fn keygen_matrix_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
+fn keygen_matrix_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
     sequence
         _: atom <- sample_ntt(rw, w, 2048, rb, b, i % 4, i / 4);
         _: atom <- multiply_add(rw, w, 1024 + 256 * (i / 4), 2048, 256 * (i % 4), 0)
@@ -1206,14 +1223,14 @@ fn keygen_matrix_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), 
 }
 
 // Element i of t into ek, and of s into the front of dk.
-fn keygen_store(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> atom {
+fn keygen_store(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> keygen_store(rw, w, re, ek, rk, dk, i + keygen_store_step(rw, w, re, ek, rk, dk, i))
     }
 }
 
-fn keygen_store_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> int64 {
+fn keygen_store_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> int64 {
     sequence
         _: atom <- pack12_1568(rw, w, 1024 + 256 * i, re, ek, 384 * i, 0);
         _: atom <- pack12_3168(rw, w, 256 * i, rk, dk, 384 * i, 0)
@@ -1224,7 +1241,7 @@ fn keygen_store_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), r
 
 // K-PKE.KeyGen. rho is at b[0 .. 31] and sigma at b[32 .. 63]. s and e are sampled and transformed; t = A s + e,
 // each entry of A sampled as it is used (A[i][j] from rho, j, i); t and rho go to ek, and s to the front of dk.
-fn pke_keygen(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> atom {
+fn pke_keygen(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168)) -> atom {
     sequence
         _: atom <- keygen_noise(rw, w, rb, b, 0);
         _: atom <- keygen_matrix(rw, w, rb, b, 0);
@@ -1236,14 +1253,14 @@ fn pke_keygen(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: regi
 }
 
 // y, sampled and transformed: element i in slot i, counter i.
-fn encrypt_y(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
+fn encrypt_y(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> encrypt_y(rw, w, rb, b, i + encrypt_y_step(rw, w, rb, b, i))
     }
 }
 
-fn encrypt_y_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
+fn encrypt_y_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
     sequence
         _: atom <- sample_cbd(rw, w, 256 * i, rb, b, 32, i);
         _: atom <- ntt(rw, w, 256 * i)
@@ -1253,14 +1270,14 @@ fn encrypt_y_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: 
 }
 
 // e1: element i in slot 4 + i, counter 4 + i.
-fn encrypt_e1(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
+fn encrypt_e1(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> encrypt_e1(rw, w, rb, b, i + encrypt_e1_step(rw, w, rb, b, i))
     }
 }
 
-fn encrypt_e1_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
+fn encrypt_e1_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), i: int64) -> int64 {
     sequence
         _: atom <- sample_cbd(rw, w, 1024 + 256 * i, rb, b, 32, 4 + i)
     produces
@@ -1269,14 +1286,14 @@ fn encrypt_e1_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb:
 }
 
 // Adds A[i][row] y[i] to the accumulator, for one row of A^T.
-fn encrypt_column(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), row: int64, i: int64) -> atom {
+fn encrypt_column(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), row: int64, i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> encrypt_column(rw, w, rb, b, row, i + encrypt_column_step(rw, w, rb, b, row, i))
     }
 }
 
-fn encrypt_column_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), row: int64, i: int64) -> int64 {
+fn encrypt_column_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), row: int64, i: int64) -> int64 {
     sequence
         _: atom <- sample_ntt(rw, w, 2048, rb, b, row, i);
         _: atom <- multiply_add(rw, w, 2560, 2048, 256 * i, 0)
@@ -1286,14 +1303,14 @@ fn encrypt_column_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328),
 }
 
 // u[i] = InvNTT(row i of A^T y) + e1[i], compressed to 11 bits into ct.
-fn encrypt_u(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> atom {
+fn encrypt_u(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> encrypt_u(rw, w, rb, b, rx, ct, i + encrypt_u_step(rw, w, rb, b, rx, ct, i))
     }
 }
 
-fn encrypt_u_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> int64 {
+fn encrypt_u_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> int64 {
     sequence
         _: atom <- zero(rw, w, 2560, 2816);
         _: atom <- encrypt_column(rw, w, rb, b, i, 0);
@@ -1306,14 +1323,14 @@ fn encrypt_u_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: 
 }
 
 // Adds t[i] y[i] to the accumulator, t[i] read from ek.
-fn encrypt_t(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), i: int64) -> atom {
+fn encrypt_t(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> encrypt_t(rw, w, re, ek, i + encrypt_t_step(rw, w, re, ek, i))
     }
 }
 
-fn encrypt_t_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), i: int64) -> int64 {
+fn encrypt_t_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), i: int64) -> int64 {
     sequence
         _: atom <- unpack12_1568(rw, w, 2048, re, ek, 384 * i, 0);
         _: atom <- multiply_add(rw, w, 2560, 2048, 256 * i, 0)
@@ -1325,7 +1342,7 @@ fn encrypt_t_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), re: 
 // K-PKE.Encrypt of the message at b[128 .. 159] under ek, with the noise seed r at b[32 .. 63] and rho at
 // b[0 .. 31], into ct. y, e1 and e2 are sampled; u = InvNTT(A^T y) + e1, compressed to 11 bits; v =
 // InvNTT(t y) + e2 + the message, compressed to 5 bits.
-fn pke_encrypt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568)) -> atom {
+fn pke_encrypt(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568)) -> atom {
     sequence
         _: atom <- encrypt_y(rw, w, rb, b, 0);
         _: atom <- encrypt_e1(rw, w, rb, b, 0);
@@ -1344,14 +1361,14 @@ fn pke_encrypt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: reg
 }
 
 // u[i] from ct, decompressed and transformed, into slot i.
-fn decrypt_u(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> atom {
+fn decrypt_u(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> decrypt_u(rw, w, rx, ct, i + decrypt_u_step(rw, w, rx, ct, i))
     }
 }
 
-fn decrypt_u_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> int64 {
+fn decrypt_u_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568), i: int64) -> int64 {
     sequence
         _: atom <- unpack11_1568(rw, w, 256 * i, rx, ct, 352 * i, 0);
         _: atom <- ntt(rw, w, 256 * i)
@@ -1361,14 +1378,14 @@ fn decrypt_u_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rx: 
 }
 
 // Adds s[i] u[i] to the accumulator, s[i] read from dk.
-fn decrypt_s(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> atom {
+fn decrypt_s(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> atom {
     case i >= 4 of {
         true -> :pqc_done;
         false -> decrypt_s(rw, w, rk, dk, i + decrypt_s_step(rw, w, rk, dk, i))
     }
 }
 
-fn decrypt_s_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> int64 {
+fn decrypt_s_step(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), i: int64) -> int64 {
     sequence
         _: atom <- unpack12_3168(rw, w, 2048, rk, dk, 384 * i, 0);
         _: atom <- multiply_add(rw, w, 2560, 2048, 256 * i, 0)
@@ -1379,7 +1396,7 @@ fn decrypt_s_step(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rk: 
 
 // K-PKE.Decrypt of ct with the s at the front of dk: the message v - InvNTT(s NTT(u)), rounded to bits, written
 // to b[128 .. 159].
-fn pke_decrypt(rw: region(LW, normal), w: buf(LW, normal, uint16, 3328), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568)) -> atom {
+fn pke_decrypt(rw: region(LW, normal), w: buf(LW, normal, uint8, 6662), rb: region(LB, normal), b: buf(LB, normal, uint8, 256), rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: region(LX, normal), ct: buf(LX, normal, uint8, 1568)) -> atom {
     sequence
         _: atom <- decrypt_u(rw, w, rx, ct, 0);
         _: atom <- unpack5_1568(rw, w, 2304, rx, ct, 1408, 0);
@@ -1400,7 +1417,7 @@ fn keygen_from_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 64), re
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        w: buf(LW, normal, uint16, 3328) <- alloc_buf(rw, 3328);
+        w: buf(LW, normal, uint8, 6662) <- alloc_buf(rw, 6662);
         LB: lifetime <- fresh_lifetime();
         rb: region(LB, normal) <- alloc_region(normal);
         b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
@@ -1447,18 +1464,16 @@ fn bad_coefficients(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), g:
 
 fn bad_pair(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), at: int64) -> int64 {
     sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(ek, at);
-        y1: uint8 <- read_buf(ek, at + 1);
-        y2: uint8 <- read_buf(ek, at + 2);
-        x0: int64 <- to_int64(y0);
-        x1: int64 <- to_int64(y1);
-        x2: int64 <- to_int64(y2)
+        j: int64 <- case at + 8 <= 1568 of { true -> at; false -> 1560 };
+        v: uint64 <- read_buf_le64(ek, j);
+        sh: int64 <- 8 * (at - j);
+        x: uint64 <- v shr sh
     produces
-        pure not_below_q(x0 + 256 * (x1 % 16)) + not_below_q(x1 / 16 + 16 * x2)
+        pure not_below_q(x band 4095) + not_below_q((x shr 12) band 4095)
     end
 }
 
-fn not_below_q(c: int64) -> int64 {
+fn not_below_q(c: uint64) -> int64 {
     case c < 3329 of {
         true -> 0;
         false -> 1
@@ -1487,7 +1502,7 @@ fn encapsulated(re: region(LE, normal), ek: buf(LE, normal, uint8, 1568), rm: re
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        w: buf(LW, normal, uint16, 3328) <- alloc_buf(rw, 3328);
+        w: buf(LW, normal, uint8, 6662) <- alloc_buf(rw, 6662);
         LB: lifetime <- fresh_lifetime();
         rb: region(LB, normal) <- alloc_region(normal);
         b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
@@ -1566,7 +1581,7 @@ fn decapsulated(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: re
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        w: buf(LW, normal, uint16, 3328) <- alloc_buf(rw, 3328);
+        w: buf(LW, normal, uint8, 6662) <- alloc_buf(rw, 6662);
         LB: lifetime <- fresh_lifetime();
         rb: region(LB, normal) <- alloc_region(normal);
         b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
@@ -1590,12 +1605,23 @@ fn decapsulated(rk: region(LK, normal), dk: buf(LK, normal, uint8, 3168), rx: re
         _: atom <- hash_j(rk, dk, rx, ct, rb, b);
         _: atom <- from_1568_to_1568(rx, ct, 0, rt, received, 0, 1568);
         same: uint64 <- con_time_buf_eq(rt, received, again);
-        _: atom <- choose(rb, b, rs, ss, to_uint8(to_int64(same band 255)), 0);
+        _: atom <- choose(rb, b, rs, ss, mask_byte(rb, b, same), 0);
         _: atom <- zeroize(rw, w);
         _: atom <- zeroize(rb, b);
         _: atom <- zeroize(rt, again)
     produces
         pure :pqc_done
+    end
+}
+
+// The low byte of the comparison's mask (all ones or zero) as a uint8: written into the 8 bytes at b[248 ..],
+// which nothing uses after the comparison, and its first byte read back. The same steps whatever the mask is.
+fn mask_byte(rb: region(LB, normal), b: buf(LB, normal, uint8, 256), same: uint64) -> uint8 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_le64(b, 248, same);
+        m: uint8 <- read_buf(b, 248)
+    produces
+        pure m
     end
 }
 

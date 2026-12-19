@@ -117,6 +117,18 @@
 // held. Nothing is answered "full": a program that accepts connections from others limits how many it begins
 // and accepts at once.
 //
+// Memory. On a board with 119 KB of memory for everything (the NUCLEO-L476RG; docs/boards.md) a request that
+// begins a handshake first ran out of memory. Three things in the source are there for that, and for nothing else:
+//   - The state after a request is passed through a recursion of two steps (settled), which makes the runtime
+//     release everything the request used but the new entry before it copies the new state into the actor's
+//     state area. Without it the buffers and strings of the whole request were still held at that moment.
+//   - A handshake's entry is made directly from its buffer (pqc_strings@entry_of_hs): not as the buffer's string
+//     with the entry's first byte joined in front, which held the 8 KB three more times on the way.
+//   - The buffer of a handshake message belongs to a function of its own (wrote_1, read_1, wrote_2, read_2), so
+//     its memory can be used again before the handshake's entry is made.
+// The Nucleo still cannot run a handshake between two parties that are both in its one program: see
+// docs/boards.md, "The session actor on the Nucleo", for what is measured and what stands in the way.
+//
 // pqIK and strangers. :pqc_handshake_accept_ik reads message 1, which costs one decapsulation with the
 // responder's key, and answers with the key and payload message 1 carried. Nothing more is done until the
 // program asks for :pqc_handshake_answer, the encapsulations of message 2: a program that will not talk to
@@ -187,6 +199,37 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    (:no_reply, settled(request, state, 0))
+}
+
+// The state after a request, by a recursion of two steps: step 0 handles the request and passes the state that
+// came of it to step 1, which returns it.
+//
+// Why a recursion, when step 0 alone gives the state. What a function allocates stays allocated until its result
+// has been copied out of it, and a result that is returned onward is not copied: the caller keeps the whole of
+// the function's memory with the result, level after level, up to the behavior. (Silica's compiler decides this
+// for each call: the frame of a call whose result becomes its caller's result is kept, and a result that does not
+// is copied out and the frame released. A function that calls itself as its last act keeps no frame of the calls
+// it makes on the way.) A request that begins a handshake so ended with every buffer and string it had used still
+// held, 46,048 bytes on a Nucleo, at the moment the runtime copies the new state into the actor's state area;
+// with 119 KB for everything, the copy found no room. A value passed on to the next step of a recursion is
+// copied out, and the memory of the function that made it is given back at once. So here, between the two steps,
+// everything the request used is released but the new entry of the table: 15,328 bytes were held at that moment
+// in place of 46,048, and 10,576 in place of 26,224 after a new identity (docs/boards.md).
+fn settled(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, step: int64) -> { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] } {
+    case step of {
+        0 -> settled(request, state_of(handled(request, state)), 1);
+        _: int64 -> state
+    }
+}
+
+fn state_of(done: (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] })) -> { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] } {
+    case done of {
+        (:no_reply, next: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> next
+    }
+}
+
+fn handled(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.answer == :pqc_handoff and same_token(request.nonce, token_of(state.keys)) of {
         true -> from_store(request, state);
         false -> case request.op == :pqc_session_check_peer_key or restored(state.keys) of {
@@ -744,51 +787,94 @@ fn responder() -> :pqc_noise_initiator | :pqc_noise_responder {
 }
 
 // The initiator's first step: message 1, and the handshake as it is after writing it.
+//
+// Memory. A handshake is 8,112 bytes, and this function's own memory holds it once as the buffer and, while the
+// entry is made, twice more (the entry, and the two halves it is joined from). Everything else is in functions
+// that return before the entry is made, so that their memory can be used again: the buffers of the identity's
+// keys (prepared) and the buffer of the message (wrote_1), of which only the message, as a string, stays. See
+// "Memory" at the head of this file.
 fn started(identity: string, request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> { answer: atom, data: string, key: string, info: string, entry: string } {
     sequence proc[mem(normal)]
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
         _: atom <- prepared(rh, hs, identity, request.key, request.info, pattern, initiator());
-        at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
-        LW: lifetime <- fresh_lifetime();
-        rw: region(LW, normal) <- alloc_region(normal);
-        wire_n: int64 <- at + length_bytes(request.data) + 16;
-        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
-        _: atom <- zeroize(rw, wire);
-        _: atom <- pqc_strings@place_wire(rw, wire_n, wire, request.data, at);
-        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_1(rh, hs, rw, wire_n, wire);
-        message: string <- pqc_strings@text_of_wire(rw, wire_n, wire);
-        entry: string <- tagged(2, pqc_strings@text_of_hs(rh, hs));
-        _: atom <- zeroize(rh, hs);
-        _: atom <- zeroize(rw, wire)
+        sent: { answer: atom, data: string } <- wrote_1(rh, hs, request.data);
+        entry: string <- handshake_entry(sent.answer == :pqc_done, rh, hs);
+        _: atom <- zeroize(rh, hs)
     produces
-        pure { answer: answer, data: message, key: "", info: "", entry: entry }
+        pure { answer: sent.answer, data: sent.data, key: "", info: "", entry: entry }
     end
 }
 
+// Message 1 with this payload, written from the handshake. The buffer of the message is this function's, so its
+// memory is free again when the message has been made a string.
+fn wrote_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), payload: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
+        at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
+        LW: lifetime <- fresh_lifetime();
+        rw: region(LW, normal) <- alloc_region(normal);
+        wire_n: int64 <- at + length_bytes(payload) + 16;
+        wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
+        _: atom <- zeroize(rw, wire);
+        _: atom <- pqc_strings@place_wire(rw, wire_n, wire, payload, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_1(rh, hs, rw, wire_n, wire);
+        message: string <- message_if_done(answer == :pqc_done, rw, wire_n, wire);
+        _: atom <- zeroize(rw, wire)
+    produces
+        pure { answer: answer, data: message }
+    end
+}
+
+// A handshake message that was written, as a string; nothing when it was not written.
+fn message_if_done(wanted: boolean, rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> string {
+    case wanted of {
+        true -> pqc_strings@text_of_wire(rw, wire_n, wire);
+        false -> ""
+    }
+}
+
+// The table entry of a handshake: 2, then the handshake state. It is made only for a handshake that will be kept,
+// and made directly from the buffer (pqc_strings@entry_of_hs), with no other copy of the state on the way.
+fn handshake_entry(wanted: boolean, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+    case wanted of {
+        true -> pqc_strings@entry_of_hs(rh, hs, 2);
+        false -> ""
+    }
+}
+
 // The responder's first step: the payload of message 1, the initiator's long-term key when the message
-// carried it, and the handshake as it is after reading. Nothing here is authenticated yet.
+// carried it, and the handshake as it is after reading. Nothing here is authenticated yet. Memory: as in started.
 fn accepted(identity: string, peer: string, request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, pattern: :pqc_noise_pqkk | :pqc_noise_pqik) -> { answer: atom, data: string, key: string, info: string, entry: string } {
     sequence proc[mem(normal)]
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
         _: atom <- prepared(rh, hs, identity, peer, request.info, pattern, responder());
+        got: { answer: atom, data: string } <- read_1(rh, hs, request.data);
+        carried: string <- carried_key(got.answer == :pqc_done and length_bytes(peer) == 0, rh, hs);
+        entry: string <- handshake_entry(got.answer == :pqc_done, rh, hs);
+        _: atom <- zeroize(rh, hs)
+    produces
+        pure { answer: unauthenticated(got.answer), data: got.data, key: carried, info: "", entry: entry }
+    end
+}
+
+// Message 1 read into the handshake: the answer of pqc_pqnoise and, when it is :pqc_done, the payload. The buffer
+// of the message is this function's.
+fn read_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
         at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        wire_n: int64 <- length_bytes(request.data);
+        wire_n: int64 <- length_bytes(message);
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
-        _: atom <- pqc_strings@load_wire(rw, wire_n, wire, request.data, 0);
+        _: atom <- pqc_strings@load_wire(rw, wire_n, wire, message, 0);
         answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_1(rh, hs, rw, wire_n, wire);
         payload: string <- payload_of(answer == :pqc_done, rw, wire_n, wire, at);
-        carried: string <- carried_key(answer == :pqc_done and length_bytes(peer) == 0, rh, hs);
-        entry: string <- tagged(2, pqc_strings@text_of_hs(rh, hs));
-        _: atom <- zeroize(rh, hs);
         _: atom <- zeroize(rw, wire)
     produces
-        pure { answer: unauthenticated(answer), data: payload, key: carried, info: "", entry: entry }
+        pure { answer: answer, data: payload }
     end
 }
 
@@ -854,6 +940,17 @@ fn answered(handshake: string, payload: string) -> { answer: atom, data: string,
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
         _: atom <- pqc_strings@load_hs(rh, hs, handshake, 1);
+        sent: { answer: atom, data: string } <- wrote_2(rh, hs, payload);
+        session: { entry: string, hash: string } <- session_from(rh, hs);
+        _: atom <- zeroize(rh, hs)
+    produces
+        pure { answer: unauthenticated(sent.answer), data: sent.data, key: "", info: session.hash, entry: session.entry }
+    end
+}
+
+// Message 2 with this payload, written from the handshake. The buffer of the message is this function's.
+fn wrote_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), payload: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
         at: int64 <- pqc_pqnoise@payload_at_2();
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
@@ -862,12 +959,10 @@ fn answered(handshake: string, payload: string) -> { answer: atom, data: string,
         _: atom <- zeroize(rw, wire);
         _: atom <- pqc_strings@place_wire(rw, wire_n, wire, payload, at);
         answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_2(rh, hs, rw, wire_n, wire);
-        message: string <- pqc_strings@text_of_wire(rw, wire_n, wire);
-        session: { entry: string, hash: string } <- session_from(rh, hs);
-        _: atom <- zeroize(rh, hs);
+        message: string <- message_if_done(answer == :pqc_done, rw, wire_n, wire);
         _: atom <- zeroize(rw, wire)
     produces
-        pure { answer: unauthenticated(answer), data: message, key: "", info: session.hash, entry: session.entry }
+        pure { answer: answer, data: message }
     end
 }
 
@@ -878,6 +973,18 @@ fn finished(handshake: string, message: string) -> { answer: atom, data: string,
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
         _: atom <- pqc_strings@load_hs(rh, hs, handshake, 1);
+        got: { answer: atom, data: string } <- read_2(rh, hs, message);
+        session: { entry: string, hash: string } <- session_from(rh, hs);
+        _: atom <- zeroize(rh, hs)
+    produces
+        pure { answer: got.answer, data: got.data, key: "", info: session.hash, entry: session.entry }
+    end
+}
+
+// Message 2 read into the handshake: the answer of pqc_pqnoise and, when it is :pqc_done, the payload. The buffer
+// of the message is this function's.
+fn read_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), message: string) -> { answer: atom, data: string } {
+    sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- length_bytes(message);
@@ -885,11 +992,9 @@ fn finished(handshake: string, message: string) -> { answer: atom, data: string,
         _: atom <- pqc_strings@load_wire(rw, wire_n, wire, message, 0);
         answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_2(rh, hs, rw, wire_n, wire);
         payload: string <- payload_of(answer == :pqc_done, rw, wire_n, wire, pqc_pqnoise@payload_at_2());
-        session: { entry: string, hash: string } <- session_from(rh, hs);
-        _: atom <- zeroize(rh, hs);
         _: atom <- zeroize(rw, wire)
     produces
-        pure { answer: answer, data: payload, key: "", info: session.hash, entry: session.entry }
+        pure { answer: answer, data: payload }
     end
 }
 

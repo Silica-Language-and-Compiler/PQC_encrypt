@@ -171,6 +171,8 @@ HEADER = LICENSE + """// pqc_sha512: SHA-512 and SHA-384, as FIPS 180-4 defines 
 // recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
+use pqc_numbers;
+
 export init512/2, init384/2, update/7, final512/4, final384/4, sha512/7, sha384/7;
 
 """
@@ -195,7 +197,7 @@ fn zero_word(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), i: int64) 
 fn update(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64) -> atom {
     sequence proc[mem(normal)]
         total: uint64 <- read_buf(cx, 33);
-        _: atom <- write_buf(cx, 33, total + to_uint64(len))
+        _: atom <- write_buf(cx, 33, total + pqc_numbers@u64_of(len))
     produces
         pure absorb(rc, cx, rm, msg_n, msg, off, off + len)
     end
@@ -250,11 +252,36 @@ fn whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: regi
     end
 }
 
+// Byte i of the message as a uint64. Silica has no type conversions, so the byte is read inside a big-endian
+// word of the message and shifted out of it: the same steps whatever the byte is. A message of fewer than 8
+// bytes has no such word, and its byte goes through an 8-byte buffer instead.
 fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
+    case msg_n >= 8 of {
+        true -> byte_in_word(rm, msg_n, msg, i, case i + 8 <= msg_n of { true -> i; false -> msg_n - 8 });
+        false -> byte_through_buffer(rm, msg_n, msg, i)
+    }
+}
+
+fn byte_in_word(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, j: int64) -> uint64 {
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
+        w: uint64 <- read_buf_be64(msg, j);
+        sh: int64 <- 8 * (7 - (i - j))
     produces
-        pure to_uint64(b)
+        pure (w shr sh) band 255
+    end
+}
+
+fn byte_through_buffer(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        s: buf(LS, normal, uint8, 8) <- alloc_buf(rs, 8);
+        _: atom <- fill_buf(s, 0);
+        _: atom <- write_buf(s, 0, read_buf(msg, i));
+        w: uint64 <- read_buf_le64(s, 0);
+        _: atom <- zeroize(rs, s)
+    produces
+        pure w
     end
 }
 
@@ -262,7 +289,7 @@ fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, m
 fn put_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), b: uint64) -> int64 {
     sequence proc[mem(normal)]
         pos: uint64 <- read_buf(cx, 32);
-        p: int64 <- to_int64(pos);
+        p: int64 <- pqc_numbers@int_of_u64(pos);
         wi: int64 <- 16 + p / 8;
         w: uint64 <- read_buf(cx, wi);
         _: atom <- write_buf(cx, wi, w bor (b shl (56 - 8 * (p % 8))));
@@ -286,7 +313,7 @@ fn pad(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40)) -> atom {
         total: uint64 <- read_buf(cx, 33);
         _: int64 <- put_byte(rc, cx, 128);
         pos: uint64 <- read_buf(cx, 32);
-        _: atom <- compress_if_past(rc, cx, to_int64(pos));
+        _: atom <- compress_if_past(rc, cx, pqc_numbers@int_of_u64(pos));
         _: atom <- write_buf(cx, 30, total shr 61);
         _: atom <- write_buf(cx, 31, total shl 3);
         _: atom <- compress(rc, cx)

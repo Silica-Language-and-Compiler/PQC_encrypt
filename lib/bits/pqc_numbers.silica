@@ -1,0 +1,122 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// pqc_numbers: public whole numbers in another integer type, without a type conversion.
+//
+// Silica has no data type conversions (specification §22.19): a value is made in the type it is used in. Where
+// a public number, such as a length, a counter or a position, is kept in one type and needed in another, these
+// functions build the same number in the other type, one bit at a time, from the low bit up. They take a step
+// for each bit up to the highest one that is set, and branch on each bit, so they are for public numbers only.
+// Secret values change width through a byte buffer instead (write_buf_le* and read_buf_le*), which takes the same
+// steps whatever the value.
+//
+//   int_of_u8(x), int_of_u16(x), int_of_u32(x), int_of_u64(x)   the int64 that equals x (x below 2^63)
+//   u8_of(n), u16_of(n), u32_of(n), u64_of(n)                   the low 8, 16, 32 or 64 bits of n (n >= 0)
+
+export int_of_u8/1, int_of_u16/1, int_of_u32/1, int_of_u64/1, u8_of/1, u16_of/1, u32_of/1, u64_of/1;
+
+fn int_of_u8(x: uint8) -> int64 {
+    int8_from(x, 1, 0)
+}
+
+fn int8_from(x: uint8, weight: int64, acc: int64) -> int64 {
+    case x == 0 of {
+        true -> acc;
+        false -> int8_from(x shr 1, weight * 2, acc + case (x band 1) == 1 of { true -> weight; false -> 0 })
+    }
+}
+
+fn int_of_u16(x: uint16) -> int64 {
+    int16_from(x, 1, 0)
+}
+
+fn int16_from(x: uint16, weight: int64, acc: int64) -> int64 {
+    case x == 0 of {
+        true -> acc;
+        false -> int16_from(x shr 1, weight * 2, acc + case (x band 1) == 1 of { true -> weight; false -> 0 })
+    }
+}
+
+fn int_of_u32(x: uint32) -> int64 {
+    int32_from(x, 1, 0)
+}
+
+fn int32_from(x: uint32, weight: int64, acc: int64) -> int64 {
+    case x == 0 of {
+        true -> acc;
+        false -> int32_from(x shr 1, weight * 2, acc + case (x band 1) == 1 of { true -> weight; false -> 0 })
+    }
+}
+
+fn int_of_u64(x: uint64) -> int64 {
+    int64_from(x, 1, 0)
+}
+
+fn int64_from(x: uint64, weight: int64, acc: int64) -> int64 {
+    case x == 0 of {
+        true -> acc;
+        false -> int64_from(x shr 1, weight * 2, acc + case (x band 1) == 1 of { true -> weight; false -> 0 })
+    }
+}
+
+fn u8_of(n: int64) -> uint8 {
+    u8_from(n, 0, 0)
+}
+
+fn u8_from(n: int64, k: int64, acc: uint8) -> uint8 {
+    one: uint8 <- 1;
+    case n == 0 or k >= 8 of {
+        true -> acc;
+        false -> u8_from(n / 2, k + 1, case n % 2 == 1 of { true -> acc bor (one shl k); false -> acc })
+    }
+}
+
+fn u16_of(n: int64) -> uint16 {
+    u16_from(n, 0, 0)
+}
+
+fn u16_from(n: int64, k: int64, acc: uint16) -> uint16 {
+    one: uint16 <- 1;
+    case n == 0 or k >= 16 of {
+        true -> acc;
+        false -> u16_from(n / 2, k + 1, case n % 2 == 1 of { true -> acc bor (one shl k); false -> acc })
+    }
+}
+
+fn u32_of(n: int64) -> uint32 {
+    u32_from(n, 0, 0)
+}
+
+fn u32_from(n: int64, k: int64, acc: uint32) -> uint32 {
+    one: uint32 <- 1;
+    case n == 0 or k >= 32 of {
+        true -> acc;
+        false -> u32_from(n / 2, k + 1, case n % 2 == 1 of { true -> acc bor (one shl k); false -> acc })
+    }
+}
+
+fn u64_of(n: int64) -> uint64 {
+    u64_from(n, 0, 0)
+}
+
+fn u64_from(n: int64, k: int64, acc: uint64) -> uint64 {
+    one: uint64 <- 1;
+    case n == 0 or k >= 64 of {
+        true -> acc;
+        false -> u64_from(n / 2, k + 1, case n % 2 == 1 of { true -> acc bor (one shl k); false -> acc })
+    }
+}

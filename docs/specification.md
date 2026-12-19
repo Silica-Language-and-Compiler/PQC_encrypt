@@ -77,8 +77,9 @@ These keep the document easy to read for people and for language models, as Sili
 | NUCLEO-L476RG | all but `:pqc_partner`, `:pqc_controller`; buffer functions | memory (§5.3) | no (it does not fit) |
 | ESP32-S3 | as the Nucleo | memory (§5.3) | no |
 
-**Status (2026-12-12).** Every actor is tested on macOS, Linux AArch64 and Linux x86-64. On the boards the actors of
-§6 to §10 are tested where they fit (docs/boards.md). A board session (§11) waits on Silica item 20.
+**Status (2026-12-17).** The modules use no type conversion (§14.1), which Silica compilers from 999884 on
+require. Every actor is tested on macOS, Linux AArch64 and Linux x86-64. On the boards the actors of
+§6 to §10 are tested where they fit (docs/boards.md). A board session (§11) fits the Nucleo's flash but not yet its memory: one program cannot be both parties of a handshake there (docs/boards.md, "The session actor on the Nucleo").
 
 ---
 
@@ -403,7 +404,8 @@ the message that is due still opens.
 Messages open only in the order sealed. There is no limit on how much is held: about 3.2 KB per identity, 8 KB per
 handshake, 152 bytes per session, and a request costs time in proportion to what is held. A program limits its own
 connections and must `:pqc_forget_key` a session or handshake on every path that ends it. Forgetting twice is
-harmless.
+harmless. On a board, memory is the limit long before a count is: a message is held as its string, its buffer and
+the copy in the answer, and the whole table is copied when a request ends (docs/boards.md).
 
 ---
 
@@ -448,7 +450,93 @@ The link is the program's or the platform pack's actor, and carries whole frames
 | `:pqc_link_down` | link → partner | `key`: a fingerprint it can no longer reach; its session ends |
 | `:pqc_link_send` | partner → link | `data`: a frame; `key`: the fingerprint it is for (empty: whoever is on the cable) |
 
-The link learns which connection a fingerprint is on from the sender field of the frames it carries.
+The link learns which connection a fingerprint is on from the sender field of the frames it carries. It cannot
+check a fingerprint (only the partner can, in a handshake), so a link whose connections anyone can open decides what
+such a connection may do to the others; §12.4.1 gives the TCP link's rules.
+
+### 12.4.1 The TCP link (hosts)
+
+`lib/links/dangerous_pqc_tcp_link.silica` is a link for macOS and Linux. It carries each frame behind a 4-byte
+big-endian length over Silica's `(:tcp)` carrier. It is not part of the package's supervision tree: the program starts
+it once the extension is ready. It is a dangerous module, so the program spawns its behavior rather than calling it:
+
+```silica
+spawn_registered({ attached: false, conns: none, next: 1, waits: nobody }, dangerous_pqc_tcp_link@serve,
+                 :pqc_tcp_link, stack_policy(0, :keep_last_message), state_policy(:keep_state_area))
+```
+
+where `none` is an empty `List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]` and `nobody` an
+empty list of the message record. Requests to `:pqc_tcp_link` (answers go to `reply_to`, or `reply`):
+
+| Request | Fields | Answer |
+|---|---|---|
+| `:pqc_tcp_listen` | `data`: `"listen:<port>"` (127.0.0.1; port 0: any free one), `"listen:any:<port>"`, `"listen:<ipv4>:<port>"` | `:pqc_done`, `info` `"port:<n>"`; or `:pqc_tcp_unavailable` |
+| `:pqc_tcp_connect` | `data`: `"<ipv4>:<port>:<timeout ms>"` | `:pqc_done`, `info` the peer, `key_id` the connection's number; or `:pqc_tcp_unreachable` |
+| `:pqc_tcp_close` | `key_id`: a connection's number | `:pqc_done`; :pqc_partner is told the peer on it is down |
+
+On its first request the link attaches itself to `:pqc_partner`.
+
+**What the link learns.** The content of a frame is protected from end to end by the partner protocol, so the link
+adds no cryptography; its work is to keep peers reachable. A connection proves nothing to the link. Each connection
+holds at most one fingerprint, the sender of the first well-formed frame that arrives on it:
+
+1. A frame that is not well formed is dropped: it is not given to the partner and nothing is learned from it. Well
+   formed is §12.6's frame: at least the 62-byte header, version 1, a type from 1 to 7, and a body exactly as long as
+   the header says. The connection stays, and keeps the fingerprint it holds. (A 4-byte length beyond the largest
+   frame breaks the stream; that connection is closed.)
+2. A connection's fingerprint never changes. A later frame on it from another sender is dropped.
+3. An accepted connection whose first frame claims a fingerprint that another connection holds is turned out: the
+   frame is dropped and the connection closed. The holder keeps its frames and its session. The holder is sent an
+   empty frame, which its link drops by rule 1; if the holder's connection had died unnoticed, that write finds it
+   out and the fingerprint comes free.
+4. A connection the program dialed is never turned out: it holds what its peer says, beside any other holder. Two
+   peers that dial each other at once keep both connections, and both work.
+5. The link keeps at most 32 accepted connections. One more is closed as soon as it is accepted. Connections the
+   program dials are not counted.
+
+**Where a frame goes.** A frame for a fingerprint goes to a connection that holds it: one the program dialed (the
+newest) before one it accepted. If none holds it, the frame goes to the newest dialed connection that holds no
+fingerprint yet, so a program dials a peer and then speaks to it. A frame for an empty fingerprint (an enrollment
+offer) goes to the newest dialed connection. Nothing is sent to an accepted connection but frames for the fingerprint
+it holds. A frame with nowhere to go is dropped and the partner told `:pqc_link_down` for its fingerprint. When a
+connection ends, the partner is told `:pqc_link_down` for its fingerprint, unless another connection that is up holds
+it.
+
+**What an unauthenticated connection can and cannot do.** The carrier is plain TCP: anyone who can reach a listening
+port can connect and send frames.
+
+| It cannot | Because |
+|---|---|
+| make a connection forget or change its fingerprint | rules 1 and 2 |
+| receive frames meant for a peer that is connected | rule 3; and nothing but frames for its own fingerprint is sent to an accepted connection |
+| give the partner frames under the fingerprint of a peer that is connected (a forged message 1 would end that peer's session) | rule 3 |
+| end a connected peer's session by claiming its fingerprint and leaving | a connection that was turned out holds nothing, so no `:pqc_link_down` follows it |
+| receive an enrollment offer, or the first frame for a peer the program has just dialed | those go only to dialed connections |
+| open connections without limit | rule 5; a connection's actor ends with it |
+
+| It can | What that costs |
+|---|---|
+| send well-formed frames under a fingerprint nobody holds | the partner refuses them, or answers as the protocol says (a message 1 from a listed fingerprint costs one handshake's ML-KEM work, one at a time) |
+| hold the fingerprint of a peer that is **not** connected | that peer is turned out when it connects, and frames for it go to the holder, who can read none of them: the peer is cut off for as long as the holder stays connected |
+| fill the 32 accepted connections | no other peer can connect until one ends. The program's own dials still work |
+| send an enrollment offer to a device that has no controller yet | the device takes it: enrollment's safety is the cable's (§12.8), so a device is enrolled before its port can be reached by anyone else |
+| reset its connection | the connection's carrier ends with `(:explicit, :link_lost)`: see the failure reporter, below |
+
+The link cannot close the second and third of these by itself, because it cannot tell a peer from a stranger. The
+partner can: it could tell the link which connection finished a handshake, and the link could then let a verified
+connection take a fingerprint from an unverified one. That is not built. Until it is, a listening port belongs behind a
+firewall, or on a network whose hosts are trusted not to do this.
+
+**The failure reporter.** The link's carriers and per-connection actors are not supervised, so the program's failure
+reporter hears of their ends. It must drop them, and not take them for failures of the program: `:normal` (a
+connection closed by either side, and a connection's actor), `(:explicit, :link_lost)` (a connection reset or
+broken, which anyone who can reach a port can cause), and `(:explicit, :link_timeout)` and
+`(:explicit, :link_unavailable)` (a dial that failed, which the link also answers with `:pqc_tcp_unreachable`).
+A program that ends on such a report can be stopped by anyone who can reach its port.
+
+Tested by `tests/tcp_link_kat`: a controller and two devices, three programs over 127.0.0.1, and connections of the
+test's own that claim a connected peer's fingerprint, send a short frame, wait for an enrollment offer, fill the
+link, and reset.
 
 ### 12.5 Sessions
 
@@ -604,6 +692,28 @@ functions are private: a program that calls one is refused by the compiler (E101
 message only. A program that calls a function itself is responsible for what the actors otherwise ensure, above all
 that no AES-GCM nonce is used twice under one key.
 
+A program that names the algorithm modules in its `silica.config` lists `lib/bits/pqc_numbers.silica` before them,
+and, for `pqc_strings` and the stores, Silica's `WireFormat.silica` and `wire_etf.silica` before those
+(`stdlib.lines` of a package names them).
+
+### 14.1 Without type conversions
+
+Silica has no data type conversions (Silica specification §22.19). The modules keep a value in the type it is used
+in, and where one must move between types:
+
+- **Secret bytes and coefficients** move between widths through the bytes of a buffer: a byte of a message is read
+  inside the 4- or 8-byte word around it (`read_buf_be32`, `read_buf_le64` and the like) and shifted out; a
+  coefficient of ML-KEM-1024 (16 bits) or ML-DSA-87 (32 bits) is kept in its bytes of the working buffer and read
+  and written as part of a 64-bit little-endian word. These take the same steps whatever the value is.
+- **Bytes between a string and a buffer** (`pqc_strings`, the stores' key-encryption keys) go through the ETF wire
+  format: a byte of a string becomes a `uint8` by `wire_etf@dec_uint8` of the frame `[97, byte]`, and a `uint8`
+  becomes a string byte as the second byte of `wire_etf@enc_uint8`. An `int64` word becomes a `uint64` as an
+  8-byte SMALL_BIG_EXT frame (`bytes_of` keeps the low byte of each value). These too take the same steps whatever
+  the value is.
+- **Public numbers** (lengths, counters, positions, flags) use `pqc_numbers`: `int_of_u8/16/32/64` and
+  `u8_of/u16_of/u32_of/u64_of` build the same number in the other type one bit at a time. They branch on each bit,
+  so they are never given a secret.
+
 ---
 
 ## 15. Keeping this document current
@@ -658,5 +768,7 @@ Every atom an actor answers with, besides `:pqc_done`.
 | `:pqc_partner_refused` | partner | the peer refused the handshake (`length`: why) |
 | `:pqc_partner_temporary` | partner (to the listener) | a message from a temporary peer |
 | `:pqc_seal_takes_no_nonce` | cipher | a seal gave a nonce |
+| `:pqc_tcp_unavailable` | TCP link | the listening address could not be bound |
+| `:pqc_tcp_unreachable` | TCP link | the connection could not be made, or ended before it was up |
 | `:pqc_unknown_key` | all that keep things | nothing under that handle |
 | `:pqc_unknown_operation` | all | no such op |

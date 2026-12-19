@@ -79,7 +79,7 @@ HOSTED = {
     "keeps": KEY_STORE_KEEPS,
     "ref": "dangerous_actor_ref",
     "carrier": 'carried_on journal: (:store) (:backing, "pqc_keys.sildat", 65536, :trim);',
-    "uses": "use Carrier, pqc_key_wrap, dangerous_pqc_platform_key;",
+    "uses": "use Carrier, wire_etf, pqc_numbers, pqc_key_wrap, dangerous_pqc_platform_key;",
     "medium": """\
 // The medium: a (:backing) store, the file pqc_keys.sildat in the program's working directory, 64 KB, :trim
 // (a full store refuses a record; nothing is overwritten that the actor has not released). Silica makes the
@@ -854,12 +854,27 @@ fn opened_a(k: {KEKS}, record: string) -> {{ answer: atom, data: string }} {{
 
 fn kek_words(rk: region(LK, normal), kek: buf(LK, normal, uint8, 32), w0: int64, w1: int64, w2: int64, w3: int64) -> atom {{
     sequence proc[mem(normal)]
-        _: atom <- write_buf_be64(kek, 0, to_uint64(w0));
-        _: atom <- write_buf_be64(kek, 8, to_uint64(w1));
-        _: atom <- write_buf_be64(kek, 16, to_uint64(w2));
-        o: atom <- write_buf_be64(kek, 24, to_uint64(w3))
+        _: atom <- write_buf_be64(kek, 0, word_of_int(w0));
+        _: atom <- write_buf_be64(kek, 8, word_of_int(w1));
+        _: atom <- write_buf_be64(kek, 16, word_of_int(w2));
+        o: atom <- write_buf_be64(kek, 24, word_of_int(w3))
     produces
         pure o
+    end
+}}
+
+// The 64 bits of v as a uint64. Silica has no type conversions: v's eight bytes, low first (bytes_of keeps the low
+// byte of each value), make an ETF SMALL_BIG_EXT of 8 digits, which the wire decoder reads in its own type. The
+// same steps whatever v is, so it carries the words of a KEK.
+fn word_of_int(v: int64) -> uint64 {{
+    sequence proc[mem(normal), transport]
+        parts: List[int64, mem(normal)] <- [110, 8, 0, v, v sar 8, v sar 16, v sar 24, v sar 32, v sar 40, v sar 48, v sar 56];
+        frame: string <- bytes_of(parts)
+    produces
+        pure case wire_etf@dec_uint64(frame, 0) of {{
+            (:ok, u: uint64, _: int64) -> u;
+            (:rejected, _: atom) -> 0
+        }}
     end
 }}
 
@@ -867,21 +882,25 @@ fn text_of_16(ri: region(LI, normal), drawn: buf(LI, normal, uint8, 16)) -> stri
     sequence proc[mem(normal)]
         a: uint64 <- read_buf_be64(drawn, 0);
         b: uint64 <- read_buf_be64(drawn, 8);
-        parts: List[string, mem(normal)] <- [word_text(to_int64(a)), word_text(to_int64(b))];
+        parts: List[string, mem(normal)] <- [word_text(a), word_text(b)];
         text: string <- join_bytes(parts)
     produces
         pure text
     end
 }}
 
-fn word_text(v: int64) -> string {{
+// The eight bytes of u, high first, as a string. u is a record's random handle, which is not secret.
+fn word_text(u: uint64) -> string {{
     sequence proc[mem(normal), transport]
-        u: uint64 <- to_uint64(v);
-        octets: List[int64, mem(normal)] <- [to_int64((u shr 56) band 255), to_int64((u shr 48) band 255), to_int64((u shr 40) band 255), to_int64((u shr 32) band 255), to_int64((u shr 24) band 255), to_int64((u shr 16) band 255), to_int64((u shr 8) band 255), to_int64(u band 255)];
+        octets: List[int64, mem(normal)] <- [low_byte(u shr 56), low_byte(u shr 48), low_byte(u shr 40), low_byte(u shr 32), low_byte(u shr 24), low_byte(u shr 16), low_byte(u shr 8), low_byte(u)];
         text: string <- bytes_of(octets)
     produces
         pure text
     end
+}}
+
+fn low_byte(u: uint64) -> int64 {{
+    pqc_numbers@int_of_u64(u band 255)
 }}
 
 // ---- the carrier ----

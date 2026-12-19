@@ -66,7 +66,8 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         perl -pe 's/(?<![A-Za-z0-9_])PqcEncrypt(?![A-Za-z0-9])/dangerous_PqcEncrypt/g' "$APP/main.silica" > "$work/$main"
         rm -f "$work/main.silica"
     fi
-    # silica.config: the stdlib modules and the package in place of the dist/hosted/ lines; tests/support from here.
+    # silica.config: the stdlib modules and the package in place of the dist/hosted/ lines; tests/support and lib/
+    # (a module the program starts itself, such as the TCP link) from here.
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
         cp "$SILICA_STDLIB/$unit" "$work/$unit"
@@ -76,6 +77,7 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
     awk -v stdlib="$PKG/stdlib.lines" -v pkg="$PKG/silica.config.lines" -v main="$main" -v pkgdir="$pkgdir" '
         /^\.\.\/\.\.\/dist\/hosted\// { if (!done) { while ((getline m < stdlib) > 0) print m; while ((getline m < pkg) > 0) print pkgdir "/" m; done = 1 } next }
         /^\.\.\/support\// { sub(/^\.\.\/support\//, "../../../tests/support/"); print; next }
+        /^\.\.\/\.\.\/lib\// { print "../" $0; next }
         /^main\.silica$/ { print main; next }
         { print }' "$APP/silica.config" > "$work/silica.config"
     # A test's own units of Silica's standard library (its stdlib.lines; tests/partner_actor_kat reads standard
@@ -93,6 +95,13 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         cp "$SILICA_STDLIB/net/silica_console_wrapper.meta" "$des/sockets/"
         "$CC" -O2 -c "$SILICA_STDLIB/net/silica_console.c" -o "$des/lib/silica_console.o"
         ar rcs "$des/lib/libsilica_console.a" "$des/lib/silica_console.o"
+    fi
+    # The (:tcp) carrier's sockets (the TCP link, lib/links/dangerous_pqc_tcp_link.silica).
+    if [ -f "$work/dangerous_sockets.silica" ]; then
+        mkdir -p "$des/lib" "$des/sockets"
+        cp "$SILICA_STDLIB/net/silica_sockets_wrapper.meta" "$des/sockets/"
+        "$CC" -O2 -c "$SILICA_STDLIB/net/silica_sockets.c" -o "$des/lib/silica_sockets.o"
+        ar rcs "$des/lib/libsilica_sockets.a" "$des/lib/silica_sockets.o"
     fi
     if grep -q '^dangerous_store\.silica$' "$PKG/stdlib.lines"; then
         mkdir -p "$des/lib" "$des/sockets"

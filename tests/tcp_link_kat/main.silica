@@ -1,0 +1,231 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// Test of the TCP link (lib/links/dangerous_pqc_tcp_link.silica): the program. tests/tcp_link_kat/driver.py runs three
+// of them, a controller and two devices, which speak to each other over TCP on 127.0.0.1 through the link, and sends
+// each its requests:
+//
+//   standard input   one request per line, cast to an actor of the extension or to the link (:pqc_tcp_link):
+//                      R <registered name> <op> <id> <key_id> <length> <key> <data> <info>
+//                    names and ops as atom names, numbers in decimal, bytes in hex ("-" for none). Every request is
+//                    answered to the printer (reply_to :none, reply: the printer). A line Q ends the program.
+//   standard output  the printer (tcp_kat_printer.silica): one line for each message cast to it.
+//
+// It is built against the hosted package (dist/hosted), so it reaches the extension by messages only; the link is a
+// module of its own, which the program starts.
+
+use PqcEncrypt;
+use PqcReady;
+use wireframe;
+use dangerous_console_stdin_carrier;
+use tcp_kat_printer, dangerous_pqc_tcp_link;
+
+carried_on input: (:serial) (:stdin);
+
+// The longest line: a request with a message of 65,518 bytes in hex, and room for the rest.
+fn max_line() -> int64 {
+    262144
+}
+
+fn owner(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom), st: { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref }) -> (:no_reply, { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref }) {
+    case msg of {
+        (:link_up, info: string) -> {
+            _: boolean <- tell(st.car, (:credit, 1));
+            (:no_reply, st)
+        };
+        (:rx, chunk: string) -> {
+            sequence proc[transport]
+                r: (:ok, string) | (:rejected, atom) <- recreate(chunk, { max_bytes: 65536 })
+            produces
+                pure (:no_reply, on_chunk(r, st))
+            end
+        };
+        (:tx_credit, n: int64) -> (:no_reply, st);
+        (:tx_failed, why: atom) -> (:no_reply, st);
+        (:link_down, why: atom) -> {
+            _: boolean <- stop(0);
+            (:no_reply, st)
+        }
+    }
+}
+
+fn on_chunk(r: (:ok, string) | (:rejected, atom), st: { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref }) -> { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref } {
+    case r of {
+        (:ok, segment: string) -> {
+            after: { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref } <- drain(wireframe@unframe(st.rx, segment, max_line()), st);
+            _: boolean <- tell(after.car, (:credit, 1));
+            after
+        };
+        (:rejected, why: atom) -> {
+            _: boolean <- tell(st.car, (:credit, 1));
+            st
+        }
+    }
+}
+
+fn drain(r: (:more, { mode: atom, expected: int64, pending: string }) | (:frame, string, { mode: atom, expected: int64, pending: string }) | (:rejected, atom), st: { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref }) -> { car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, printer: actor_ref } {
+    case r of {
+        (:more, rx1: { mode: atom, expected: int64, pending: string }) -> { car: st.car, rx: rx1, printer: st.printer };
+        (:frame, line: string, rx2: { mode: atom, expected: int64, pending: string }) -> {
+            _: boolean <- on_line(line, st.printer);
+            drain(wireframe@unframe(rx2, "", max_line()), { car: st.car, rx: rx2, printer: st.printer })
+        };
+        (:rejected, why: atom) -> st
+    }
+}
+
+fn on_line(line: string, printer: actor_ref) -> boolean {
+    case length_bytes(line) > 0 and byte_of(line, 0) == 81 of {
+        true -> stop(0);
+        false -> case length_bytes(line) > 0 and byte_of(line, 0) == 82 of {
+            true -> requested(line, printer, atom_index_of_name(field(line, 1)), atom_index_of_name(field(line, 2)));
+            false -> false
+        }
+    }
+}
+
+fn requested(line: string, printer: actor_ref, to: int64, op: int64) -> boolean {
+    case to < 0 or op < 0 of {
+        true -> false;
+        false -> {
+            sequence proc[concurrency]
+                r: boolean <- cast_registered(atom_of_bits(to), { op: atom_of_bits(op), id: number(field(line, 3)), reply_to: :none, reply: printer, answer: :none, data: tcp_kat_printer@unhex(field(line, 7)), key: tcp_kat_printer@unhex(field(line, 6)), info: tcp_kat_printer@unhex(field(line, 8)), nonce: "", length: number(field(line, 5)), key_id: number(field(line, 4)) } impl ActorMessage {})
+            produces
+                pure r
+            end
+        }
+    }
+}
+
+// --- fields of a line ------------------------------------------------------------------------------------------
+
+fn field(line: string, k: int64) -> string {
+    start: int64 <- field_start(line, 0, k);
+    stop_at: int64 <- space_from(line, start);
+    sequence proc[mem(normal), transport]
+        f: string <- byte_slice(line, start, stop_at)
+    produces
+        pure f
+    end
+}
+
+fn field_start(line: string, i: int64, k: int64) -> int64 {
+    case k == 0 of {
+        true -> i;
+        false -> case space_from(line, i) >= length_bytes(line) of {
+            true -> length_bytes(line);
+            false -> field_start(line, space_from(line, i) + 1, k - 1)
+        }
+    }
+}
+
+fn space_from(line: string, i: int64) -> int64 {
+    case i >= length_bytes(line) of {
+        true -> length_bytes(line);
+        false -> case byte_of(line, i) == 32 of {
+            true -> i;
+            false -> space_from(line, i + 1)
+        }
+    }
+}
+
+fn number(f: string) -> int64 {
+    number_from(f, 0, 0)
+}
+
+fn number_from(f: string, i: int64, v: int64) -> int64 {
+    case i >= length_bytes(f) of {
+        true -> v;
+        false -> number_from(f, i + 1, v * 10 + byte_of(f, i) - 48)
+    }
+}
+
+fn byte_of(s: string, i: int64) -> int64 {
+    sequence proc[transport]
+        b: int64 <- byte_at(s, i)
+    produces
+        pure b
+    end
+}
+
+fn tell(car: dangerous_actor_ref, m: (:credit, int64) | :close) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(car, m impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn stop(code: int64) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_exit(code)
+    produces
+        pure r
+    end
+}
+
+// register_failure_reporter asks for this: 0 turns region dumps off in failure reports.
+fn region_dump_limit() -> int64 {
+    0
+}
+
+// The link's carriers and connection actors are not under a supervisor, so their ends are reported here. Those ends
+// are dropped: :normal (a connection that was closed, by either side), and the carrier's link reasons, which anyone
+// who can reach a port, or a peer that is not there, can bring about: (:explicit, :link_lost) (a connection reset
+// or broken), (:explicit, :link_timeout) and (:explicit, :link_unavailable) (a dial that failed). The link has
+// already told the program what it needs (:pqc_tcp_unreachable, and :pqc_partner the peer that is down). Any other
+// report ends the program with status 70.
+fn report_failure(report: string, state: int64) -> (:no_reply, int64) {
+    case of_a_connection(report) of {
+        true -> (:no_reply, state);
+        false -> failed(report, state)
+    }
+}
+
+fn of_a_connection(report: string) -> boolean {
+    contains(report, "reason:          :normal\n") or contains(report, "reason:          (:explicit, :link_lost)\n") or contains(report, "reason:          (:explicit, :link_timeout)\n") or contains(report, "reason:          (:explicit, :link_unavailable)\n")
+}
+
+fn failed(report: string, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, device_io]
+        _: atom <- println_stderr(report);
+        _: boolean <- cast_exit(70)
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io, mem(normal)]
+        reporter: actor_ref <- spawn(0, report_failure, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(reporter);
+        pqc: supervisor_ref <- spawn_registered_supervisor(PqcEncrypt, 0, :pqc_encrypt, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        _: atom <- PqcReady@root_ready(pqc);
+        printer: actor_ref <- spawn(0, tcp_kat_printer@print, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        none: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] <- empty[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]();
+        nobody: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]();
+        _: actor_ref <- spawn_registered({ attached: false, conns: none, next: 1, waits: nobody }, dangerous_pqc_tcp_link@serve, :pqc_tcp_link, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        car: dangerous_actor_ref <- spawn_dangerous_carrier(input, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        rx0: { mode: atom, expected: int64, pending: string } <- wireframe@fresh(:lines);
+        reader: actor_ref <- spawn({ car: car, rx: rx0, printer: printer }, owner, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(car, (:open, reader, "") impl ActorMessage {});
+        _: atom <- println("READY");
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}

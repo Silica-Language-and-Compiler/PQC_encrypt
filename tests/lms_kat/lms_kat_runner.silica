@@ -27,7 +27,7 @@
 // The vectors rfc9858_a2 and rfc9858_a3 are SHAKE256/192 and SHAKE256/256 (RFC 9858 heads A.3 "SHA-256/256", but its
 // figures and typecodes are SHAKE256/256). pqc_lms does not support SHAKE256 yet, so it refuses them.
 
-use pqc_lms;
+use pqc_numbers, pqc_lms;
 
 export run/2;
 
@@ -50,7 +50,7 @@ fn hex_at(text: string, i: int64) -> int64 {
 
 fn put_msg(r: region(L, normal), msg_n: int64, b: buf(L, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(b, i, to_uint8(v % 256))
+        _: atom <- write_buf(b, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -60,7 +60,7 @@ fn get_msg(r: region(L, normal), msg_n: int64, b: buf(L, normal, uint8, msg_n), 
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
@@ -106,7 +106,7 @@ fn toggled(v: int64, k: int64) -> int64 {
 
 fn put_sig(r: region(L, normal), sig_n: int64, b: buf(L, normal, uint8, sig_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(b, i, to_uint8(v % 256))
+        _: atom <- write_buf(b, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -116,7 +116,7 @@ fn get_sig(r: region(L, normal), sig_n: int64, b: buf(L, normal, uint8, sig_n), 
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
@@ -155,7 +155,7 @@ fn changed_sig(r: region(L, normal), sig_n: int64, b: buf(L, normal, uint8, sig_
 
 fn put_pub(r: region(L, normal), pub_n: int64, b: buf(L, normal, uint8, pub_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(b, i, to_uint8(v % 256))
+        _: atom <- write_buf(b, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -165,7 +165,7 @@ fn get_pub(r: region(L, normal), pub_n: int64, b: buf(L, normal, uint8, pub_n), 
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
@@ -295,7 +295,7 @@ fn copy60(r: region(L, normal), pub_n: int64, b: buf(L, normal, uint8, pub_n), f
 
 fn put60(r: region(L, normal), f: buf(L, normal, uint8, 60), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(f, i, to_uint8(v))
+        _: atom <- write_buf(f, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
@@ -310,7 +310,7 @@ fn copy52(r: region(L, normal), pub_n: int64, b: buf(L, normal, uint8, pub_n), f
 
 fn put52(r: region(L, normal), f: buf(L, normal, uint8, 52), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(f, i, to_uint8(v))
+        _: atom <- write_buf(f, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end

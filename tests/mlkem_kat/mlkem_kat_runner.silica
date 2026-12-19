@@ -28,6 +28,7 @@
 // cannot be
 // compared with a known answer: the line says only whether both sides got the same secret.
 
+use pqc_numbers;
 use pqc_mlkem1024;
 
 export run/2;
@@ -55,8 +56,8 @@ fn nibble(x: int64) -> string {
 
 fn print_byte(b: uint8) -> int64 {
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end
@@ -115,7 +116,7 @@ fn fill_64(r: region(L, normal), o: buf(L, normal, uint8, 64), from: int64, coun
 fn fill_64_from(r: region(L, normal), o: buf(L, normal, uint8, 64), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
     case i >= count of {
         true -> :pqc_done;
-        false -> fill_64_from(r, o, from, i + put_64(r, o, from + i, to_uint8((p.m * i + p.a) % 256)), count, p)
+        false -> fill_64_from(r, o, from, i + put_64(r, o, from + i, pqc_numbers@u8_of((p.m * i + p.a) % 256)), count, p)
     }
 }
 
@@ -135,7 +136,7 @@ fn fill_32(r: region(L, normal), o: buf(L, normal, uint8, 32), from: int64, coun
 fn fill_32_from(r: region(L, normal), o: buf(L, normal, uint8, 32), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
     case i >= count of {
         true -> :pqc_done;
-        false -> fill_32_from(r, o, from, i + put_32(r, o, from + i, to_uint8((p.m * i + p.a) % 256)), count, p)
+        false -> fill_32_from(r, o, from, i + put_32(r, o, from + i, pqc_numbers@u8_of((p.m * i + p.a) % 256)), count, p)
     }
 }
 

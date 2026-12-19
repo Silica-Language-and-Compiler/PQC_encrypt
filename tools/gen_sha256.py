@@ -82,6 +82,8 @@ HEADER = LICENSE + """// pqc_sha256: SHA-256, as FIPS 180-4 defines it. LMS and 
 // recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
+use pqc_numbers;
+
 export init/2, update/7, final/4, sha256/7;
 
 """
@@ -107,9 +109,13 @@ fn update(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM
     sequence proc[mem(normal)]
         lo: uint32 <- read_buf(cx, 33);
         hi: uint32 <- read_buf(cx, 34);
-        total: uint64 <- ((to_uint64(hi) shl 32) bor to_uint64(lo)) + to_uint64(len);
-        _: atom <- write_buf(cx, 33, to_uint32(to_int64(total band 4294967295)));
-        _: atom <- write_buf(cx, 34, to_uint32(to_int64(total shr 32)))
+        // len is public: it goes into the two words as its low and high 32 bits, with the carry.
+        add_lo: uint32 <- pqc_numbers@u32_of(len % 4294967296);
+        add_hi: uint32 <- pqc_numbers@u32_of(len / 4294967296);
+        new_lo: uint32 <- lo + add_lo;
+        carry: uint32 <- carry_of(new_lo, lo);
+        _: atom <- write_buf(cx, 33, new_lo);
+        _: atom <- write_buf(cx, 34, hi + add_hi + carry)
     produces
         pure absorb(rc, cx, rm, msg_n, msg, off, off + len)
     end
@@ -164,11 +170,44 @@ fn whole_block(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: regi
     end
 }
 
+// 1 when the low word wrapped in the addition that gave sum.
+fn carry_of(sum: uint32, before: uint32) -> uint32 {
+    case sum < before of {
+        true -> 1;
+        false -> 0
+    }
+}
+
+// Byte i of the message as a uint32. Silica has no type conversions, so the byte is read inside a big-endian
+// word of the message and shifted out of it: the same steps whatever the byte is. A message of fewer than 4
+// bytes has no such word, and its byte goes through a 4-byte buffer instead.
 fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint32 {
+    case msg_n >= 4 of {
+        true -> byte_in_word(rm, msg_n, msg, i, case i + 4 <= msg_n of { true -> i; false -> msg_n - 4 });
+        false -> byte_through_buffer(rm, msg_n, msg, i)
+    }
+}
+
+fn byte_in_word(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, j: int64) -> uint32 {
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
+        w: uint32 <- read_buf_be32(msg, j);
+        sh: int64 <- 8 * (3 - (i - j))
     produces
-        pure to_uint32(to_int64(b))
+        pure (w shr sh) band 255
+    end
+}
+
+fn byte_through_buffer(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint32 {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        s: buf(LS, normal, uint8, 4) <- alloc_buf(rs, 4);
+        _: atom <- fill_buf(s, 0);
+        _: atom <- write_buf(s, 0, read_buf(msg, i));
+        w: uint32 <- read_buf_le32(s, 0);
+        _: atom <- zeroize(rs, s)
+    produces
+        pure w
     end
 }
 
@@ -176,7 +215,7 @@ fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, m
 fn put_byte(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), b: uint32) -> int64 {
     sequence proc[mem(normal)]
         pos: uint32 <- read_buf(cx, 32);
-        p: int64 <- to_int64(pos);
+        p: int64 <- pqc_numbers@int_of_u32(pos);
         wi: int64 <- 16 + p / 4;
         w: uint32 <- read_buf(cx, wi);
         // The shift amount is bound first: written inline on a uint32 shift it hits a code generation defect
@@ -204,7 +243,7 @@ fn pad(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40)) -> atom {
         hi: uint32 <- read_buf(cx, 34);
         _: int64 <- put_byte(rc, cx, 128);
         pos: uint32 <- read_buf(cx, 32);
-        _: atom <- compress_if_past(rc, cx, to_int64(pos));
+        _: atom <- compress_if_past(rc, cx, pqc_numbers@int_of_u32(pos));
         _: atom <- write_buf(cx, 30, (hi shl 3) bor (lo shr 29));
         _: atom <- write_buf(cx, 31, lo shl 3);
         _: atom <- compress(rc, cx)

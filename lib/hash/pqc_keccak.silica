@@ -45,6 +45,8 @@
 // recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
+use pqc_numbers;
+
 export update_1568/6, update_2592/6, update_3168/6, init_sha3_256/2, init_sha3_512/2, init_shake128/2, init_shake256/2, update/7, final_sha3_256/4, final_sha3_512/4, finish_shake/2, squeeze/7, clear/2, sha3_256/7, sha3_512/7, shake128/8, shake256/8;
 
 fn init(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rate: uint64) -> atom {
@@ -105,8 +107,8 @@ fn whole_block_bytes(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), le
         rate: uint64 <- read_buf(cx, 25);
         pos: uint64 <- read_buf(cx, 26)
     produces
-        pure case pos == 0 and left >= to_int64(rate) of {
-            true -> to_int64(rate);
+        pure case pos == 0 and left >= pqc_numbers@int_of_u64(rate) of {
+            true -> pqc_numbers@int_of_u64(rate);
             false -> 0
         }
     end
@@ -145,11 +147,36 @@ fn xor_lane(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(
     end
 }
 
+// Byte i of the message as a uint64. Silica has no type conversions, so the byte is read inside a
+// little-endian word of the message and shifted out of it: the same steps whatever the byte is. A message of
+// fewer than 8 bytes has no such word, and its byte goes through an 8-byte buffer instead.
 fn read_byte(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
+    case msg_n >= 8 of {
+        true -> byte_in_word(rm, msg_n, msg, i, case i + 8 <= msg_n of { true -> i; false -> msg_n - 8 });
+        false -> byte_through_buffer(rm, msg_n, msg, i)
+    }
+}
+
+fn byte_in_word(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, j: int64) -> uint64 {
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
+        w: uint64 <- read_buf_le64(msg, j);
+        sh: int64 <- 8 * (i - j)
     produces
-        pure to_uint64(b)
+        pure (w shr sh) band 255
+    end
+}
+
+fn byte_through_buffer(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        s: buf(LS, normal, uint8, 8) <- alloc_buf(rs, 8);
+        _: atom <- fill_buf(s, 0);
+        _: atom <- write_buf(s, 0, read_buf(msg, i));
+        w: uint64 <- read_buf_le64(s, 0);
+        _: atom <- zeroize(rs, s)
+    produces
+        pure w
     end
 }
 
@@ -158,7 +185,7 @@ fn put_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), b: uint64) 
     sequence proc[mem(normal)]
         rate: uint64 <- read_buf(cx, 25);
         pos: uint64 <- read_buf(cx, 26);
-        _: atom <- xor_byte(rc, cx, to_int64(pos), b);
+        _: atom <- xor_byte(rc, cx, pqc_numbers@int_of_u64(pos), b);
         _: atom <- write_buf(cx, 26, pos + 1);
         _: atom <- permute_if_full(rc, cx, pos + 1 == rate)
     produces
@@ -188,8 +215,8 @@ fn finish(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ds: uint64) -
     sequence proc[mem(normal)]
         rate: uint64 <- read_buf(cx, 25);
         pos: uint64 <- read_buf(cx, 26);
-        _: atom <- xor_byte(rc, cx, to_int64(pos), ds);
-        _: atom <- xor_byte(rc, cx, to_int64(rate) - 1, 128);
+        _: atom <- xor_byte(rc, cx, pqc_numbers@int_of_u64(pos), ds);
+        _: atom <- xor_byte(rc, cx, pqc_numbers@int_of_u64(rate) - 1, 128);
         _: atom <- permute_and_restart(rc, cx)
     produces
         pure :pqc_done
@@ -201,18 +228,19 @@ fn finish_shake(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> atom
     finish(rc, cx, 31)
 }
 
-// Returns the next output byte, permuting first when the rate block is used up.
-fn take_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)) -> uint8 {
+// Writes the next output byte at out[i], permuting first when the rate block is used up. Returns 1.
+fn give_byte(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> int64 {
     sequence proc[mem(normal)]
         rate: uint64 <- read_buf(cx, 25);
         pos0: uint64 <- read_buf(cx, 26);
         _: atom <- permute_if_full(rc, cx, pos0 == rate);
         pos: uint64 <- read_buf(cx, 26);
-        p: int64 <- to_int64(pos);
+        p: int64 <- pqc_numbers@int_of_u64(pos);
         w: uint64 <- read_buf(cx, p / 8);
-        _: atom <- write_buf(cx, 26, pos + 1)
+        _: atom <- write_buf(cx, 26, pos + 1);
+        sh: int64 <- 8 * (p % 8)
     produces
-        pure to_uint8(to_int64((w shr (8 * (p % 8))) band 255))
+        pure put_out(ro, out_n, out, i, (w shr sh) band 255)
     end
 }
 
@@ -236,11 +264,11 @@ fn give(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, 
         pos0: uint64 <- read_buf(cx, 26);
         _: atom <- permute_if_full(rc, cx, pos0 == rate);
         pos: uint64 <- read_buf(cx, 26);
-        p: int64 <- to_int64(pos)
+        p: int64 <- pqc_numbers@int_of_u64(pos)
     produces
         pure case p % 8 == 0 and left >= 8 of {
             true -> give_lane(rc, cx, ro, out_n, out, i, p);
-            false -> put_out(ro, out_n, out, i, take_byte(rc, cx))
+            false -> give_byte(rc, cx, ro, out_n, out, i)
         }
     end
 }
@@ -248,15 +276,41 @@ fn give(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, 
 fn give_lane(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, p: int64) -> int64 {
     sequence proc[mem(normal)]
         _: atom <- write_buf_le64(out, i, read_buf(cx, p / 8));
-        _: atom <- write_buf(cx, 26, to_uint64(p + 8))
+        _: atom <- write_buf(cx, 26, pqc_numbers@u64_of(p + 8))
     produces
         pure 8
     end
 }
 
-fn put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, b: uint8) -> int64 {
+// Writes the byte v (below 256) at out[i] and returns 1. Silica has no type conversions, so the byte is put into
+// the little-endian word of out around it: the same steps whatever the byte is. An out of fewer than 8 bytes has
+// no such word, and the byte goes through an 8-byte buffer instead.
+fn put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, v: uint64) -> int64 {
+    case out_n >= 8 of {
+        true -> put_in_word(ro, out_n, out, i, case i + 8 <= out_n of { true -> i; false -> out_n - 8 }, v);
+        false -> put_through_buffer(ro, out_n, out, i, v)
+    }
+}
+
+fn put_in_word(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, j: int64, v: uint64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(out, i, b)
+        w: uint64 <- read_buf_le64(out, j);
+        sh: int64 <- 8 * (i - j);
+        mask: uint64 <- 255;
+        _: atom <- write_buf_le64(out, j, (w band (bnot (mask shl sh))) bor (v shl sh))
+    produces
+        pure 1
+    end
+}
+
+fn put_through_buffer(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, v: uint64) -> int64 {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        s: buf(LS, normal, uint8, 8) <- alloc_buf(rs, 8);
+        _: atom <- write_buf_le64(s, 0, v);
+        _: atom <- write_buf(out, i, read_buf(s, 0));
+        _: atom <- zeroize(rs, s)
     produces
         pure 1
     end
@@ -464,11 +518,36 @@ fn xor_lane_2592(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: re
     end
 }
 
+// Byte i of the message as a uint64. Silica has no type conversions, so the byte is read inside a
+// little-endian word of the message and shifted out of it: the same steps whatever the byte is. A message of
+// fewer than 8 bytes has no such word, and its byte goes through an 8-byte buffer instead.
 fn read_byte_2592(rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64) -> uint64 {
+    case 2592 >= 8 of {
+        true -> byte_in_word_2592(rm, msg, i, case i + 8 <= 2592 of { true -> i; false -> 2592 - 8 });
+        false -> byte_through_buffer_2592(rm, msg, i)
+    }
+}
+
+fn byte_in_word_2592(rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64, j: int64) -> uint64 {
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf(msg, i)
+        w: uint64 <- read_buf_le64(msg, j);
+        sh: int64 <- 8 * (i - j)
     produces
-        pure to_uint64(b)
+        pure (w shr sh) band 255
+    end
+}
+
+fn byte_through_buffer_2592(rm: region(LM, normal), msg: buf(LM, normal, uint8, 2592), i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        s: buf(LS, normal, uint8, 8) <- alloc_buf(rs, 8);
+        _: atom <- fill_buf(s, 0);
+        _: atom <- write_buf(s, 0, read_buf(msg, i));
+        w: uint64 <- read_buf_le64(s, 0);
+        _: atom <- zeroize(rs, s)
+    produces
+        pure w
     end
 }
 

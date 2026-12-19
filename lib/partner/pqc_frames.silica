@@ -26,7 +26,7 @@
 // session numbers below 2^63, and the controller's epochs and permissions are its own numbers.
 
 
-use pqc_sha512, pqc_strings;
+use pqc_numbers, pqc_sha512, pqc_strings;
 
 export frame/4, frame_ok/1, frame_type/1, frame_sender/1, frame_session/1, frame_body/1, max_body/0;
 export fingerprint/1, prologue/3, same_bytes/2, lower/2, be/2, be_at/3, piece/3, joined/1, random_number/0;
@@ -175,8 +175,8 @@ fn be(v: int64, n: int64) -> string {
 
 fn be8(v: int64) -> string {
     sequence proc[mem(normal), transport]
-        u: uint64 <- to_uint64(v);
-        octets: List[int64, mem(normal)] <- [to_int64((u shr 56) band 255), to_int64((u shr 48) band 255), to_int64((u shr 40) band 255), to_int64((u shr 32) band 255), to_int64((u shr 24) band 255), to_int64((u shr 16) band 255), to_int64((u shr 8) band 255), to_int64(u band 255)];
+        // bytes_of keeps the low byte of each value: v's bytes, high first, with no type conversion.
+        octets: List[int64, mem(normal)] <- [v sar 56, v sar 48, v sar 40, v sar 32, v sar 24, v sar 16, v sar 8, v];
         text: string <- bytes_of(octets)
     produces
         pure text
@@ -335,6 +335,6 @@ fn random_number() -> int64 {
         _: atom <- random_bytes(rr, drawn, 8);
         w: uint64 <- read_buf_be64(drawn, 0)
     produces
-        pure to_int64(w shr 2)
+        pure pqc_numbers@int_of_u64(w shr 2)
     end
 }

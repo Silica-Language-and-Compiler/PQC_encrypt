@@ -24,6 +24,7 @@
 // length moves to a block of its own) and the Keccak rates of 72, 136 and 168 bytes. Message "a1000000" is one million bytes of 'a' (FIPS 180-4's long example),
 // passed to update 1,000 bytes at a time to exercise the streaming interface.
 
+use pqc_numbers;
 use pqc_sha256, pqc_sha512, pqc_keccak;
 
 export run/2;
@@ -51,8 +52,8 @@ fn nibble(x: int64) -> string {
 
 fn print_byte(b: uint8) -> int64 {
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end
@@ -120,7 +121,7 @@ fn hex48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> a
 
 fn put(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(msg, i, to_uint8(v))
+        _: atom <- write_buf(msg, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end

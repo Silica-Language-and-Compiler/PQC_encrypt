@@ -112,9 +112,9 @@ fn mct_key_bytes({KEY}, {BLOCKS}, i: int64) -> int64 {{
 }}
 
 fn xor(a: int64, b: int64) -> int64 {{
-    wide_a: uint64 <- to_uint64(a);
-    wide_b: uint64 <- to_uint64(b);
-    to_int64(wide_a bxor wide_b)
+    wide_a: uint64 <- pqc_numbers@u64_of(a);
+    wide_b: uint64 <- pqc_numbers@u64_of(b);
+    pqc_numbers@int_of_u64(wide_a bxor wide_b)
 }}
 
 // AES-256-GCM encryption: the ciphertext and the tag.

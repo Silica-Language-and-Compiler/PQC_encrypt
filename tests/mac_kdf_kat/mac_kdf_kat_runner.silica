@@ -23,6 +23,7 @@
 // a short key, a key exactly one block (128 bytes) long and keys longer than a block, which are hashed. The
 // last HKDF case asks for one byte more than RFC 5869 allows and must be answered :pqc_hkdf_output_too_long.
 
+use pqc_numbers;
 use pqc_hmac, pqc_hkdf;
 
 export run/2;
@@ -50,8 +51,8 @@ fn nibble(x: int64) -> string {
 
 fn print_byte(b: uint8) -> int64 {
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end
@@ -119,7 +120,7 @@ fn hex48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> a
 
 
 fn pattern(i: int64, m: int64, a: int64) -> uint8 {
-    to_uint8((m * i + a) % 256)
+    pqc_numbers@u8_of((m * i + a) % 256)
 }
 
 fn fill_key(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n), m: int64, a: int64, i: int64) -> atom {

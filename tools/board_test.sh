@@ -19,7 +19,7 @@
 #
 # The compiler, image builder and runner come from the Silica repository beside this one (SILICA_ROOT,
 # default ../silica). SILICA_BOARD_COMPILER overrides the compiler. BOARD_TIMEOUT is the run's limit in
-# seconds (default 600).
+# seconds (default 600). BOARD_BUILD_ONLY=1 builds the image and reports its size (text, data, bss), and needs no board.
 #
 # Exit status: 0 the output matched; 1 it did not, or the program failed; 2 usage or setup.
 
@@ -44,9 +44,12 @@ if [ -z "$port" ]; then
     port="${TARGET_PORTS:-$TARGET_PORT_DEFAULT}"
     port="${port%% *}"
 fi
-[ -e "$port" ] || { echo "board_test: no board at $port" >&2; exit 2; }
-
-work="$ROOT/build/board/$target/$(basename "$port")"
+if [ "${BOARD_BUILD_ONLY:-0}" = 1 ]; then
+    work="$ROOT/build/board/$target/build-only"
+else
+    [ -e "$port" ] || { echo "board_test: no board at $port" >&2; exit 2; }
+    work="$ROOT/build/board/$target/$(basename "$port")"
+fi
 rm -rf "$work"
 mkdir -p "$work/tests"
 cp -R "$ROOT/lib" "$work/lib"
@@ -63,7 +66,7 @@ if grep -q 'dist/hosted/' "$app/silica.config"; then
         key_actor_kat) actors=kem ;;
         kem_actor_kat) actors=kem ;;
         signer_actor_kat) actors=signer ;;
-        session_actor_kat) actors=session ;;
+        session_actor_kat|session_board_kat) actors=session ;;
         *) echo "board_test: no actor list for $test" >&2; exit 2 ;;
     esac
     case "$target" in STM32-L476RG_raw) pkg_target=nucleo ;; *) pkg_target=esp32 ;; esac
@@ -103,6 +106,11 @@ done < silica.config
 [ -f __silica_runtime.sams ] && sams+=(__silica_runtime.sams)
 if ! sh "$BOARD_TOOLS/build_image.sh" -o "$app/$test" "${sams[@]}" > image.log 2>&1; then
     echo "FAIL $test on $target: the image did not build"; tail -15 image.log; exit 1
+fi
+if [ "${BOARD_BUILD_ONLY:-0}" = 1 ]; then
+    size=$(command -v arm-none-eabi-size || echo size)
+    echo "BUILT $test for $target: $($size "$app/$test.elf" 2>/dev/null | awk 'NR == 2 { print "text " $1 ", data " $2 ", bss " $3 " bytes" }')"
+    exit 0
 fi
 
 python3 expected.py > want.txt

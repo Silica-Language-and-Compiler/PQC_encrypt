@@ -27,6 +27,7 @@
 // context of 256 bytes, which must be refused; and a key pair from the system's random source with a hedged
 // signature, which cannot be compared with a known answer: the line says only whether it verifies.
 
+use pqc_numbers;
 use pqc_mldsa87;
 
 export run/2;
@@ -54,8 +55,8 @@ fn nibble(x: int64) -> string {
 
 fn print_byte(b: uint8) -> int64 {
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end
@@ -109,7 +110,7 @@ fn byte_4627(r: region(L, normal), o: buf(L, normal, uint8, 4627), i: int64) -> 
 fn fill_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 32), step: int64, i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> fill_seed(rd, seed, step, i + put_seed(rd, seed, i, to_uint8((step * i + 1) % 256)))
+        false -> fill_seed(rd, seed, step, i + put_seed(rd, seed, i, pqc_numbers@u8_of((step * i + 1) % 256)))
     }
 }
 
@@ -124,7 +125,7 @@ fn put_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 32), i: int64, 
 fn fill_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> fill_msg(rm, msg_n, msg, i + put_msg(rm, msg_n, msg, i, to_uint8((7 * i + 3) % 256)))
+        false -> fill_msg(rm, msg_n, msg, i + put_msg(rm, msg_n, msg, i, pqc_numbers@u8_of((7 * i + 3) % 256)))
     }
 }
 
@@ -211,13 +212,13 @@ fn sig_at(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64) -
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(sig, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
 fn set_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(sig, i, to_uint8(v))
+        _: atom <- write_buf(sig, i, pqc_numbers@u8_of(v))
     produces
         pure :pqc_done
     end

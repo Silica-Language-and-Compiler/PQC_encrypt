@@ -19,6 +19,7 @@
 // block_encrypt and block_wipe. tests/aes_block_kat/expected.py prints the same lines from the plain AES-256 of
 // tests/aes_gcm_kat/expected.py, written from FIPS 197; its docstring lists the cases.
 
+use pqc_numbers;
 use pqc_aes256_gcm;
 
 export run/2;
@@ -59,13 +60,13 @@ fn get_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64) ->
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(key, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
 fn put_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(key, i, to_uint8(v % 256))
+        _: atom <- write_buf(key, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -75,13 +76,13 @@ fn get_block(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(block, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
 fn put_block(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(block, i, to_uint8(v % 256))
+        _: atom <- write_buf(block, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -318,7 +319,7 @@ fn key_mask(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf
 }
 
 fn xored(a: int64, b: int64) -> int64 {
-    to_int64(to_uint8(a) bxor to_uint8(b))
+    pqc_numbers@int_of_u8(pqc_numbers@u8_of(a) bxor pqc_numbers@u8_of(b))
 }
 
 // Key A, then key B, then key A again, all on one working buffer.
@@ -342,7 +343,7 @@ fn get_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), i: int64) -> 
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(cx, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
@@ -379,7 +380,7 @@ fn wipe_check(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: regio
 
 fn put_nonce(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(nonce, i, to_uint8(v % 256))
+        _: atom <- write_buf(nonce, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -394,7 +395,7 @@ fn nonce_pattern(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), m: i
 
 fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(msg, i, to_uint8(v % 256))
+        _: atom <- write_buf(msg, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -404,7 +405,7 @@ fn get_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(msg, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
@@ -426,7 +427,7 @@ fn get_tag(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), i: int64) ->
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(tag, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 

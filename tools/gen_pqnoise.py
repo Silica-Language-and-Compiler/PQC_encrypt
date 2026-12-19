@@ -218,7 +218,7 @@ HEADER = f"""// pqc_pqnoise: the PQNoise handshakes pqKK and pqIK with ML-KEM-10
 // with the count reduced by the result of a leaf function that does one step. The compiler turns that self call
 // into a jump, so the recursion runs in constant stack.
 
-use pqc_sha512, pqc_hkdf, pqc_aes256_gcm, pqc_mlkem1024;
+use pqc_numbers, pqc_sha512, pqc_hkdf, pqc_aes256_gcm, pqc_mlkem1024;
 
 export set_identity/5, set_peer/4, begin/7, peer_static/4, payload_at_1/2, payload_at_2/0, seec_coins/4, write_1/5, write_1_with_coins/7, read_1/5, write_2/5, write_2_with_coins/7, read_2/5, split/4, seal/7, open/7, peer_authenticated/2, handshake_hash/4;
 """
@@ -326,13 +326,13 @@ fn byte_of({HS}, i: int64) -> int64 {{
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(hs, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }}
 
 fn set_byte({HS}, i: int64, v: int64) -> atom {{
     sequence proc[mem(normal)]
-        _: atom <- write_buf(hs, i, to_uint8(v))
+        _: atom <- write_buf(hs, i, pqc_numbers@u8_of(v))
     produces
         pure :pqc_done
     end
@@ -854,7 +854,7 @@ fn write_name({HS}, i: int64) -> atom {{
 
 fn write_name_1({HS}, i: int64) -> int64 {{
     sequence proc[mem(normal), transport]
-        _: atom <- write_buf(hs, i, to_uint8(byte_at("{NAME}", i)))
+        _: atom <- write_buf(hs, i, pqc_numbers@u8_of(byte_at("{NAME}", i)))
     produces
         pure 1
     end
@@ -1255,8 +1255,8 @@ fn was_split({HS}, {CSP}, role: int64) -> :pqc_done | :pqc_noise_out_of_turn {{
         _: atom <- out_to_cs(ro, out_n, out, sending_half(role), rz, cs, {C_SEND_K}, 32);
         _: atom <- out_to_cs(ro, out_n, out, 64 - sending_half(role), rz, cs, {C_RECV_K}, 32);
         _: atom <- hs_to_cs(rh, hs, {H}, rz, cs, {C_HASH}, 64);
-        _: atom <- write_buf(cs, {C_ROLE}, to_uint8(role));
-        _: atom <- write_buf(cs, {C_AUTH}, to_uint8(2 - role));
+        _: atom <- write_buf(cs, {C_ROLE}, pqc_numbers@u8_of(role));
+        _: atom <- write_buf(cs, {C_AUTH}, pqc_numbers@u8_of(2 - role));
         _: atom <- zeroize(ro, out);
         _: atom <- zeroize(rh, hs)
     produces

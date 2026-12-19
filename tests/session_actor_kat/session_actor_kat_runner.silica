@@ -123,13 +123,29 @@ fn find(kept: List[{ id: int64, key: string }, mem(normal)], id: int64) -> strin
     }
 }
 
-// The newest value under a number is the one found, so a value is replaced by putting another in front of it.
+// One value is kept under a number: a new one takes the place of the one before. The handshake messages kept here
+// are 3 to 5 KB each, and a board has no room to keep those that are no longer needed.
 fn keep(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, id: int64, value: string) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+    { last: state.last, kept: before({ id: id, key: value }, without(state.kept, id)) }
+}
+
+fn before(k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: value }, state.kept)
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, rest)
     produces
-        pure { last: state.last, kept: longer }
+        pure longer
     end
+}
+
+fn without(kept: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> kept;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> before(k, without(rest, id))
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> kept
+    }
 }
 
 fn remembered(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
