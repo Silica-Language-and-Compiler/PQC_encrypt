@@ -31,7 +31,8 @@
 //   entry   hs (LH)
 // hs and cs are the handshake and the session of pqc_pqnoise, and wire one of its handshake messages. For a
 // payload inside such a message there are place_wire (text into part of a buffer) and text_of_wire_part (part of
-// a buffer as text). entry_of_hs gives a handshake as :pqc_session keeps it in its table: one byte that says what
+// a buffer as text). first_handle draws where the handles of an actor that keeps keys begin (see "handles"
+// at the end). entry_of_hs gives a handshake as :pqc_session keeps it in its table: one byte that says what
 // the entry is, then the buffer's bytes, made as one string and not as the buffer's string with a byte joined in
 // front. A handshake is 8,112 bytes, and on a Nucleo, with 119 KB of memory for everything, each further copy of
 // it counts (docs/boards.md).
@@ -55,6 +56,8 @@
 // uint8_of_text reads the frame [97, byte] (SMALL_INTEGER_EXT) with wire_etf@dec_uint8, and int_of_byte reads the
 // second byte of wire_etf@enc_uint8 with byte_at. Both take the same steps whatever the byte is, so they carry
 // keys as well as public bytes.
+// uint8_of_text has no byte to fall back on: if the decoder refused its frame, the actor fails (no_byte), and no
+// zero stands in for the byte.
 //
 // Code size. Every other reader (all but msg, wire and the ML-DSA-87 kinds) copies its buffer into a msg buffer of the same length with
 // copy_buf, reads that with text_of_msg and zeroizes the copy. That is one function per kind in place of six: a
@@ -62,10 +65,14 @@
 
 use wire_etf;
 
-export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, load_hs/4, load_cs/4, load_wire/5, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2, text_of_cs/2, text_of_wire/3, entry_of_hs/3, place_wire/5, text_of_wire_part/5;
+export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, load_hs/4, load_cs/4, load_wire/5, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2, text_of_cs/2, text_of_wire/3, entry_of_hs/3, place_wire/5, text_of_wire_part/5, first_handle/0;
 
 // Byte `at` of text as a uint8: the frame [97, byte], ETF's SMALL_INTEGER_EXT, read by the wire decoder in its
 // own type. The same steps whatever the byte is.
+//
+// The decoder cannot refuse that frame. Were it to, there is no byte to give: a 0 in its place would put a zero
+// into a key, a nonce or a message without anyone being told. So that arm fails the actor (no_byte), and the
+// request is not answered (docs/specification.md, section 3.3).
 fn uint8_of_text(text: string, at: int64) -> uint8 {
     sequence proc[mem(normal), transport]
         parts: List[int64, mem(normal)] <- [97, byte_at(text, at)];
@@ -73,9 +80,16 @@ fn uint8_of_text(text: string, at: int64) -> uint8 {
     produces
         pure case wire_etf@dec_uint8(frame, 0) of {
             (:ok, v: uint8, _: int64) -> v;
-            (:rejected, _: atom) -> 0
+            (:rejected, _: atom) -> no_byte(at)
         }
     end
+}
+
+// Never answers: it fails the actor that runs it, with an integer division by zero (Silica's specification,
+// section 14.4.2; a plain function may not call fail_self, E2091). The divisor is at - at, which is 0 whatever at is.
+fn no_byte(at: int64) -> uint8 {
+    _: int64 <- 1 / (at - at);
+    0
 }
 
 // v as an int64: the second byte of its ETF encoding, [97, v]. The same steps whatever v is.
@@ -957,4 +971,47 @@ fn place_wire_from(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint
 // The n bytes of b from byte `from` on as a string, made the same way as text_of_wire.
 fn text_of_wire_part(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, n: int64) -> string {
     text_part_wire(r, wire_n, b, from, from + n)
+}
+
+// --- handles -----------------------------------------------------------------------------------------------------
+// The actors that keep keys name each key by a handle, and no handle may come to name another key: not when an
+// actor is started again alone and has lost its table. So an actor does not count its handles up from 1. It
+// draws where it begins from the system's random source each time it starts (first_handle). A handle the key
+// store keeps for it must be the same after a restart, and the store's records hold it in four bytes: those the
+// owner counts up from 1, past the ones the store gave back (:pqc_session and :pqc_signer, kept_next). The two
+// never meet: a kept handle is below 2^32 and every other is 2^32 or more. A handle is not a secret; drawing it
+// is what keeps a handle from before a restart from naming a key made after it (one chance in 2^56 for each
+// handle a program still holds).
+
+// Where an actor's handles begin: 2^32 plus 56 random bits. Counting up from there stays far below 2^61, so
+// that four times a handle plus 3 (the key deriver's entry numbers) is still an int64.
+fn first_handle() -> int64 {
+    4294967296 + drawn_number(7)
+}
+
+// The first `count` (at most 7) of eight bytes from the system's random source, as one number.
+fn drawn_number(count: int64) -> int64 {
+    sequence proc[mem(normal), entropy]
+        LQ: lifetime <- fresh_lifetime();
+        rq: region(LQ, normal) <- alloc_region(normal);
+        drawn: buf(LQ, normal, uint8, 8) <- alloc_buf(rq, 8);
+        _: atom <- random_bytes(rq, drawn, 8)
+    produces
+        pure number_of_drawn(rq, drawn, count - 1, 0)
+    end
+}
+
+fn number_of_drawn(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64, acc: int64) -> int64 {
+    case i < 0 of {
+        true -> acc;
+        false -> number_of_drawn(rq, drawn, i - 1, acc * 256 + drawn_byte(rq, drawn, i))
+    }
+}
+
+fn drawn_byte(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(drawn, i)
+    produces
+        pure int_of_byte(v)
+    end
 }

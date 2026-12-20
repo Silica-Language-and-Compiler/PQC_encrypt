@@ -328,7 +328,7 @@ def store_helper(stores, members, hosted):
         if a["own_state"]:
             initial = f"{initial_ref(a, hosted)}(token)"
         else:
-            initial = f"{{ next: 1, keys: {'token_keys' if gets_token(a, stores) else 'no_keys'} }}"
+            initial = f"{{ next: 0, keys: {'token_keys' if gets_token(a, stores) else 'no_keys'} }}"
         lines.append(f"        added_{i}: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {a['id']}, agent_type: :worker, "
                      f"initial_state: {initial}, behavior: {behavior_ref(a, hosted)}, restart: :permanent, shutdown: 0, "
                      f"flavor: :plain, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")

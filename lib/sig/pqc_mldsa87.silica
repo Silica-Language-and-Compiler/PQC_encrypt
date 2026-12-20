@@ -55,6 +55,14 @@
 // computed, to keep them out of the working buffer. This is not yet small enough for the NUCLEO-L476RG: signing
 // there needs a version that also streams w.
 //
+// The signature buffer during signing (reviewed 2026-12-19). The response z of each attempt is packed straight
+// into sig as it is computed, before its bounds are known, so between a rejected attempt and the next one sig
+// holds a z that FIPS 204 says must not be released. It is not: every attempt writes all seven polynomials of z
+// again, sign returns only after an accepted attempt (whose z, c~ and hints are then all that sig holds), and the
+// one answer that is not :pqc_done (a context that is too long) is given before anything is written. The caller
+// (:pqc_signer) reads sig only on :pqc_done, and the buffer's memory is cleared when it is released, as all
+// memory is in Silica. No path gives a rejected z out.
+//
 // The working buffer w: polynomials of 256 coefficients, each coefficient in 0 .. q-1
 //   0 .. 1791        seven polynomials: s1 (keygen), NTT(y) (sign), NTT(z) (verify)
 //   1792 .. 3839     sign: the eight polynomials of w.  keygen, verify: 1792 the sum being built, 2048 the

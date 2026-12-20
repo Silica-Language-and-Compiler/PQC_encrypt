@@ -1115,7 +1115,8 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 //   entry   hs (LH)
 // hs and cs are the handshake and the session of pqc_pqnoise, and wire one of its handshake messages. For a
 // payload inside such a message there are place_wire (text into part of a buffer) and text_of_wire_part (part of
-// a buffer as text). entry_of_hs gives a handshake as :pqc_session keeps it in its table: one byte that says what
+// a buffer as text). first_handle draws where the handles of an actor that keeps keys begin (see "handles"
+// at the end). entry_of_hs gives a handshake as :pqc_session keeps it in its table: one byte that says what
 // the entry is, then the buffer's bytes, made as one string and not as the buffer's string with a byte joined in
 // front. A handshake is 8,112 bytes, and on a Nucleo, with 119 KB of memory for everything, each further copy of
 // it counts (docs/boards.md).
@@ -1139,6 +1140,8 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 // uint8_of_text reads the frame [97, byte] (SMALL_INTEGER_EXT) with wire_etf@dec_uint8, and int_of_byte reads the
 // second byte of wire_etf@enc_uint8 with byte_at. Both take the same steps whatever the byte is, so they carry
 // keys as well as public bytes.
+// uint8_of_text has no byte to fall back on: if the decoder refused its frame, the actor fails (no_byte), and no
+// zero stands in for the byte.
 //
 // Code size. Every other reader (all but msg, wire and the ML-DSA-87 kinds) copies its buffer into a msg buffer of the same length with
 // copy_buf, reads that with text_of_msg and zeroizes the copy. That is one function per kind in place of six: a
@@ -1146,6 +1149,10 @@ fn pqc_aes256_gcm_block_wipe(rc: region(LC, normal), cx: buf(LC, normal, uint8, 
 
 // Byte `at` of text as a uint8: the frame [97, byte], ETF's SMALL_INTEGER_EXT, read by the wire decoder in its
 // own type. The same steps whatever the byte is.
+//
+// The decoder cannot refuse that frame. Were it to, there is no byte to give: a 0 in its place would put a zero
+// into a key, a nonce or a message without anyone being told. So that arm fails the actor (no_byte), and the
+// request is not answered (docs/specification.md, section 3.3).
 fn pqc_strings_uint8_of_text(text: string, at: int64) -> uint8 {
     sequence proc[mem(normal), transport]
         parts: List[int64, mem(normal)] <- [97, byte_at(text, at)];
@@ -1153,9 +1160,16 @@ fn pqc_strings_uint8_of_text(text: string, at: int64) -> uint8 {
     produces
         pure case wire_etf@dec_uint8(frame, 0) of {
             (:ok, v: uint8, _: int64) -> v;
-            (:rejected, _: atom) -> 0
+            (:rejected, _: atom) -> pqc_strings_no_byte(at)
         }
     end
+}
+
+// Never answers: it fails the actor that runs it, with an integer division by zero (Silica's specification,
+// section 14.4.2; a plain function may not call fail_self, E2091). The divisor is at - at, which is 0 whatever at is.
+fn pqc_strings_no_byte(at: int64) -> uint8 {
+    _: int64 <- 1 / (at - at);
+    0
 }
 
 // v as an int64: the second byte of its ETF encoding, [97, v]. The same steps whatever v is.
@@ -2039,6 +2053,49 @@ fn pqc_strings_text_of_wire_part(r: region(LW, normal), wire_n: int64, b: buf(LW
     pqc_strings_text_part_wire(r, wire_n, b, from, from + n)
 }
 
+// --- handles -----------------------------------------------------------------------------------------------------
+// The actors that keep keys name each key by a handle, and no handle may come to name another key: not when an
+// actor is started again alone and has lost its table. So an actor does not count its handles up from 1. It
+// draws where it begins from the system's random source each time it starts (first_handle). A handle the key
+// store keeps for it must be the same after a restart, and the store's records hold it in four bytes: those the
+// owner counts up from 1, past the ones the store gave back (:pqc_session and :pqc_signer, kept_next). The two
+// never meet: a kept handle is below 2^32 and every other is 2^32 or more. A handle is not a secret; drawing it
+// is what keeps a handle from before a restart from naming a key made after it (one chance in 2^56 for each
+// handle a program still holds).
+
+// Where an actor's handles begin: 2^32 plus 56 random bits. Counting up from there stays far below 2^61, so
+// that four times a handle plus 3 (the key deriver's entry numbers) is still an int64.
+fn pqc_strings_first_handle() -> int64 {
+    4294967296 + pqc_strings_drawn_number(7)
+}
+
+// The first `count` (at most 7) of eight bytes from the system's random source, as one number.
+fn pqc_strings_drawn_number(count: int64) -> int64 {
+    sequence proc[mem(normal), entropy]
+        LQ: lifetime <- fresh_lifetime();
+        rq: region(LQ, normal) <- alloc_region(normal);
+        drawn: buf(LQ, normal, uint8, 8) <- alloc_buf(rq, 8);
+        _: atom <- random_bytes(rq, drawn, 8)
+    produces
+        pure pqc_strings_number_of_drawn(rq, drawn, count - 1, 0)
+    end
+}
+
+fn pqc_strings_number_of_drawn(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64, acc: int64) -> int64 {
+    case i < 0 of {
+        true -> acc;
+        false -> pqc_strings_number_of_drawn(rq, drawn, i - 1, acc * 256 + pqc_strings_drawn_byte(rq, drawn, i))
+    }
+}
+
+fn pqc_strings_drawn_byte(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(drawn, i)
+    produces
+        pure pqc_strings_int_of_byte(v)
+    end
+}
+
 // ====================================================================================================
 // From lib/store/pqc_key_wrap.silica
 // ====================================================================================================
@@ -2233,7 +2290,8 @@ fn pqc_key_wrap_secret_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_m
 //                        record is wrapped again under a new KEK, the old KEK is destroyed, and the blocks
 //                        that held the old records are released: what was wrapped under the old KEK, the
 //                        forgotten secret with it, can no longer be opened by anyone (crypto-erasure). Then
-//                        the program is answered :pqc_done.
+//                        the program is answered :pqc_done: only when the platform has said that the old KEK
+//                        is gone. If it has not, the answer is :pqc_key_store_not_erased (below).
 //   :pqc_store_restore   from the group's helper when the group has started, and from an owner when it was
 //                        started again alone. length: the kind it owns. Each record of that
 //                        kind is opened and handed to it, and then :pqc_restore_done (length 0: all are back;
@@ -2242,7 +2300,8 @@ fn pqc_key_wrap_secret_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_m
 //                        0: one kind); data: the new records of those kinds, each its kind (1 byte), its handle
 //                        (4), its length (4) and its bytes. Every record of those kinds is replaced by these, and
 //                        every other is wrapped again, in a new generation, as a forget does. answer, id, reply_to
-//                        and reply: what to answer with, and where (:pqc_done once the change is durable).
+//                        and reply: what to answer with, and where (:pqc_done once the change is durable and the
+//                        old KEK destroyed; :pqc_key_store_not_erased as for a forget).
 // A request waits while the one before it is done: the actor does one at a time, in the order they came.
 //
 // The log. The store is the carrier's log of records, each one of
@@ -2254,6 +2313,18 @@ fn pqc_key_wrap_secret_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_m
 // the generation before and releases the blocks below. After a crash at any point the store is either the old
 // generation (the forget was not answered) or the new one; at its start the actor destroys the KEKs of the
 // generations just below and just above the current one, which a crash may have left.
+//
+// A KEK that the platform does not destroy. The answer to a forget, and to a change of kinds, depends on the
+// platform's answer to the destroy (the wrapper reads the platform again and answers ok only when the KEK is no
+// longer there). When the platform fails it, the request is answered :pqc_key_store_not_erased and the store is
+// left like this: it is in the new generation, which is durable and does not hold the forgotten secret (its
+// owner has dropped it too, so the handle answers :pqc_unknown_key); the blocks of the old generation are
+// released; the old KEK may still be in the platform, so a copy of the old records could still be opened by
+// whoever can read both; and the store is out of use (every later request is answered
+// :pqc_key_store_unavailable) until the program starts again. At its start the actor destroys the KEK of the
+// generation just below the current one, which is that KEK, and it does not go on until the platform has said
+// that it is gone: a start at which the destroy fails leaves the store out of use again. So the store never
+// works past a KEK it could not destroy, and at most one such KEK exists, always where the next start looks.
 //
 // Checked when the store is read. Every record of the current generation is opened under its KEK when the
 // actor starts: one that fails (it was changed, or made by someone without the KEK) puts the store out of use,
@@ -2280,6 +2351,10 @@ fn dangerous_pqc_key_store_store(msg: (:link_up, string) | (:log, int64, int64, 
         ra1: { tag: int64, value: int64, error_code: int64 } <- case loaded of { true -> dangerous_pqc_platform_key@word(1); false -> dangerous_pqc_key_store_none_res() };
         ra2: { tag: int64, value: int64, error_code: int64 } <- case loaded of { true -> dangerous_pqc_platform_key@word(2); false -> dangerous_pqc_key_store_none_res() };
         ra3: { tag: int64, value: int64, error_code: int64 } <- case loaded of { true -> dangerous_pqc_platform_key@word(3); false -> dangerous_pqc_key_store_none_res() };
+        wa0: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(ra0.tag), recreate(ra0.value));
+        wa1: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(ra1.tag), recreate(ra1.value));
+        wa2: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(ra2.tag), recreate(ra2.value));
+        wa3: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(ra3.tag), recreate(ra3.value));
         r_gone_b: { tag: int64, value: int64, error_code: int64 } <- case do_destroy_b of { true -> dangerous_pqc_platform_key@destroy(name_b); false -> dangerous_pqc_key_store_none_res() };
         r_create: { tag: int64, value: int64, error_code: int64 } <- case do_create of { true -> dangerous_pqc_platform_key@create(name_b); false -> dangerous_pqc_key_store_none_res() };
         created: boolean <- dangerous_pqc_key_store_clean_int(recreate(r_create.tag)) == 0;
@@ -2287,10 +2362,16 @@ fn dangerous_pqc_key_store_store(msg: (:link_up, string) | (:log, int64, int64, 
         rb1: { tag: int64, value: int64, error_code: int64 } <- case created of { true -> dangerous_pqc_platform_key@word(1); false -> dangerous_pqc_key_store_none_res() };
         rb2: { tag: int64, value: int64, error_code: int64 } <- case created of { true -> dangerous_pqc_platform_key@word(2); false -> dangerous_pqc_key_store_none_res() };
         rb3: { tag: int64, value: int64, error_code: int64 } <- case created of { true -> dangerous_pqc_platform_key@word(3); false -> dangerous_pqc_key_store_none_res() };
+        wb0: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(rb0.tag), recreate(rb0.value));
+        wb1: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(rb1.tag), recreate(rb1.value));
+        wb2: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(rb2.tag), recreate(rb2.value));
+        wb3: { ok: boolean, v: int64 } <- dangerous_pqc_key_store_kek_word(recreate(rb3.tag), recreate(rb3.value));
         r_gone_a: { tag: int64, value: int64, error_code: int64 } <- case do_destroy_a of { true -> dangerous_pqc_platform_key@destroy(name_a); false -> dangerous_pqc_key_store_none_res() };
         gone_a: boolean <- dangerous_pqc_key_store_clean_int(recreate(r_gone_a.tag)) == 0;
         gone_b: boolean <- dangerous_pqc_key_store_clean_int(recreate(r_gone_b.tag)) == 0;
-        k: { answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, held: List[{ id: int64, key: string }, mem(normal)] } <- { answer: dangerous_pqc_key_store_step_answer(p.op, loaded, created, gone_a or not do_destroy_a, gone_b or not do_destroy_b or do_create), a0: dangerous_pqc_key_store_clean_int(recreate(ra0.value)), a1: dangerous_pqc_key_store_clean_int(recreate(ra1.value)), a2: dangerous_pqc_key_store_clean_int(recreate(ra2.value)), a3: dangerous_pqc_key_store_clean_int(recreate(ra3.value)), b0: dangerous_pqc_key_store_clean_int(recreate(rb0.value)), b1: dangerous_pqc_key_store_clean_int(recreate(rb1.value)), b2: dangerous_pqc_key_store_clean_int(recreate(rb2.value)), b3: dangerous_pqc_key_store_clean_int(recreate(rb3.value)), held: state.keks }
+        had_a: boolean <- loaded and wa0.ok and wa1.ok and wa2.ok and wa3.ok;
+        had_b: boolean <- created and wb0.ok and wb1.ok and wb2.ok and wb3.ok;
+        k: { answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, held: List[{ id: int64, key: string }, mem(normal)] } <- { answer: dangerous_pqc_key_store_step_answer(p.op, had_a, had_b, gone_a or not do_destroy_a, gone_b or not do_destroy_b or do_create), a0: wa0.v, a1: wa1.v, a2: wa2.v, a3: wa3.v, b0: wb0.v, b1: wb1.v, b2: wb2.v, b3: wb3.v, held: state.keks }
     produces
         pure dangerous_pqc_key_store_stepped(msg, state, k)
     end
@@ -2300,6 +2381,8 @@ fn dangerous_pqc_key_store_none_res() -> { tag: int64, value: int64, error_code:
     { tag: 2, value: 0, error_code: 0 }
 }
 
+// A wrapper's tag as a Silica value. One that cannot be recreated is -1, which is no tag the wrapper gives: every
+// caller compares the tag with 0 (ok), so it counts as a failure.
 fn dangerous_pqc_key_store_clean_int(r: (:ok, int64) | (:rejected, atom)) -> int64 {
     case r of {
         (:ok, v: int64) -> v;
@@ -2307,7 +2390,22 @@ fn dangerous_pqc_key_store_clean_int(r: (:ok, int64) | (:rejected, atom)) -> int
     }
 }
 
-// Whether the platform did what was asked. A KEK that cannot be had is :pqc_key_store_no_platform_key.
+// One word of a KEK, from the wrapper's answer to word(i): ok only when its tag is 0 and both the tag and the
+// value could be recreated. A KEK is used only when all four of its words are ok (had_a, had_b above), so a word
+// the wrapper did not give (tag 1: the thread holds no KEK) or that Silica could not read never stands in a KEK
+// as a 0; the step is then answered :pqc_key_store_no_platform_key.
+fn dangerous_pqc_key_store_kek_word(tag: (:ok, int64) | (:rejected, atom), value: (:ok, int64) | (:rejected, atom)) -> { ok: boolean, v: int64 } {
+    case tag of {
+        (:rejected, why: atom) -> { ok: false, v: 0 };
+        (:ok, t: int64) -> case value of {
+            (:rejected, why: atom) -> { ok: false, v: 0 };
+            (:ok, v: int64) -> { ok: t == 0, v: v }
+        }
+    }
+}
+
+// Whether the platform did what was asked. A KEK that cannot be had is :pqc_key_store_no_platform_key, and so is
+// one that could not be destroyed, here: tidied and rekeyed, which asked for the destroy, say what follows.
 fn dangerous_pqc_key_store_step_answer(op: atom, loaded: boolean, created: boolean, gone_a: boolean, gone_b: boolean) -> atom {
     case op of {
         :load -> case loaded of { true -> :pqc_done; false -> :pqc_key_store_no_platform_key };
@@ -2573,8 +2671,13 @@ fn dangerous_pqc_key_store_verified(st: { token: string, id: string, phase: atom
     }
 }
 
+// The KEKs a crash, or a destroy that failed, may have left are gone: the store is ready. If the platform did not
+// destroy them, the store stays out of use: it does not work past a KEK that should not exist.
 fn dangerous_pqc_key_store_tidied(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, k: { answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, held: List[{ id: int64, key: string }, mem(normal)] }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
-    dangerous_pqc_key_store_ready_next(dangerous_pqc_key_store_in_phase(st, :ready))
+    case k.answer == :pqc_done of {
+        true -> dangerous_pqc_key_store_ready_next(dangerous_pqc_key_store_in_phase(st, :ready));
+        false -> dangerous_pqc_key_store_failed(st, :pqc_key_store_not_erased)
+    }
 }
 
 // The store is ready: the request at the head of the queue, if any, begins.
@@ -2715,11 +2818,23 @@ fn dangerous_pqc_key_store_kept(st: { token: string, id: string, phase: atom, ge
     dangerous_pqc_key_store_answered_and_next({ token: st.token, id: st.id, phase: :ready, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: dangerous_pqc_key_store_with_key(dangerous_pqc_key_store_without(st.live, dangerous_pqc_key_store_slot(req.length, req.key_id)), dangerous_pqc_key_store_slot(req.length, req.key_id), dangerous_pqc_key_store_first_key(st.found)), found: dangerous_pqc_key_store_empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }, req, :pqc_done)
 }
 
-// The new generation is durable and the old KEK destroyed (plan asked for it with this :synced): the blocks
-// of the old generation are released.
+// The new generation is durable, and plan asked the platform to destroy the old KEK with this :synced: the blocks
+// of the old generation are released, and the store is in the new generation. The answer is :pqc_done only if
+// the platform said the old KEK is gone (k.answer). If it did not, the request is answered
+// :pqc_key_store_not_erased and the store goes out of use until the program starts again, when :tidy destroys
+// that KEK before anything else is done (the header, "A KEK that the platform does not destroy").
 fn dangerous_pqc_key_store_rekeyed(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, k: { answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, held: List[{ id: int64, key: string }, mem(normal)] }, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
     _: boolean <- dangerous_pqc_key_store_to_carrier_trim(st.car, st.mark);
-    dangerous_pqc_key_store_answered_and_next({ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: dangerous_pqc_key_store_empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }, req, :pqc_done)
+    moved: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- { token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: dangerous_pqc_key_store_empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle };
+    case k.answer == :pqc_done of {
+        true -> dangerous_pqc_key_store_answered_and_next(moved, req, :pqc_done);
+        false -> dangerous_pqc_key_store_not_erased(moved, req)
+    }
+}
+
+fn dangerous_pqc_key_store_not_erased(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }, req: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
+    _: boolean <- dangerous_pqc_key_store_answer_program(req, :pqc_key_store_not_erased);
+    dangerous_pqc_key_store_failed(dangerous_pqc_key_store_done_with_head(st), :pqc_key_store_not_erased)
 }
 
 fn dangerous_pqc_key_store_on_tx_failed(st: { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } }) -> { token: string, id: string, phase: atom, gen: int64, next_seq: int64, mark: int64, live: List[{ id: int64, key: string }, mem(normal)], found: List[{ id: int64, key: string }, mem(normal)], queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], car: List[dangerous_actor_ref, mem(normal)], keks: List[{ id: int64, key: string }, mem(normal)], idle: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
@@ -3004,6 +3119,9 @@ fn dangerous_pqc_key_store_kek_words(rk: region(LK, normal), kek: buf(LK, normal
 // The 64 bits of v as a uint64. Silica has no type conversions: v's eight bytes, low first (bytes_of keeps the low
 // byte of each value), make an ETF SMALL_BIG_EXT of 8 digits, which the wire decoder reads in its own type. The
 // same steps whatever v is, so it carries the words of a KEK.
+//
+// The decoder cannot refuse that frame. Were it to, there is no word to give: a 0 in its place would make part of
+// a KEK zeros, and records would be sealed under a key anyone can guess. So that arm fails the actor (no_word).
 fn dangerous_pqc_key_store_word_of_int(v: int64) -> uint64 {
     sequence proc[mem(normal), transport]
         parts: List[int64, mem(normal)] <- [110, 8, 0, v, v sar 8, v sar 16, v sar 24, v sar 32, v sar 40, v sar 48, v sar 56];
@@ -3011,9 +3129,16 @@ fn dangerous_pqc_key_store_word_of_int(v: int64) -> uint64 {
     produces
         pure case wire_etf@dec_uint64(frame, 0) of {
             (:ok, u: uint64, _: int64) -> u;
-            (:rejected, _: atom) -> 0
+            (:rejected, _: atom) -> dangerous_pqc_key_store_no_word(v)
         }
     end
+}
+
+// Never answers: it fails the actor that runs it, with an integer division by zero (Silica's specification,
+// section 14.4.2; a plain function may not call fail_self, E2091). The divisor is v - v, which is 0 whatever v is.
+fn dangerous_pqc_key_store_no_word(v: int64) -> uint64 {
+    _: int64 <- 1 / (v - v);
+    0
 }
 
 fn dangerous_pqc_key_store_text_of_16(ri: region(LI, normal), drawn: buf(LI, normal, uint8, 16)) -> string {
@@ -3129,7 +3254,7 @@ fn dangerous_pqc_key_store_byte_difference(given: string, token: string, i: int6
         a: int64 <- byte_at(given, i);
         b: int64 <- byte_at(token, i)
     produces
-        pure case a == b of { true -> 0; false -> 1 }
+        pure (a - b) * (a - b)
     end
 }
 
@@ -3141,9 +3266,17 @@ fn dangerous_pqc_key_store_empty_table() -> List[{ id: int64, key: string }, mem
     end
 }
 
+// Every prepend of the hosted stores is given a list made in the same call: a copy (fresh_keys), or the result of a
+// call that builds its list from the empty one. Silica v0.1.6 on Linux x86-64 loses an entry otherwise. Its
+// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
+// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
+// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
+// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
+// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
+// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn dangerous_pqc_key_store_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, dangerous_pqc_key_store_fresh_keys(keys))
     produces
         pure longer
     end
@@ -3151,10 +3284,36 @@ fn dangerous_pqc_key_store_with_key(keys: List[{ id: int64, key: string }, mem(n
 
 fn dangerous_pqc_key_store_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        []: List[{ id: int64, key: string }, mem(normal)] -> dangerous_pqc_key_store_fresh_keys(keys);
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> rest;
-            false -> dangerous_pqc_key_store_with_key(dangerous_pqc_key_store_without(rest, id), k.id, k.key)
+            true -> dangerous_pqc_key_store_fresh_keys(rest);
+            false -> {
+                sequence proc[mem(normal)]
+                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, dangerous_pqc_key_store_without(rest, id))
+                produces
+                    pure shorter
+                end
+            }
+        }
+    }
+}
+
+// The same table as a list of its own (see with_key).
+fn dangerous_pqc_key_store_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> {
+            sequence proc[mem(normal)]
+                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
+            produces
+                pure none
+            end
+        };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
+            sequence proc[mem(normal)]
+                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, dangerous_pqc_key_store_fresh_keys(rest))
+            produces
+                pure copy
+            end
         }
     }
 }

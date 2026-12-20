@@ -88,7 +88,11 @@
 //                               info: the handshake hash; key_id: the same handle, which now names the session.
 //   :pqc_handshake_finish       The initiator reads message 2. key_id: the handshake; data: message 2.
 //                               Answer data: the payload of message 2; info: the handshake hash; key_id: the
-//                               same handle, which now names the session.
+//                               same handle, which now names the session. A message 2 that does not open
+//                               (:pqc_gcm_tag_mismatch: it is not the responder's) leaves the handshake as it
+//                               was: it still names the handshake, and the responder's own message 2 is
+//                               still read. Whoever can reach the link can send a false message 2, so it
+//                               must not be able to end a handshake; a program that gives up forgets it.
 //   :pqc_session_seal           key_id: a session; data: the plaintext (at most 65519 bytes). Answer data: the
 //                               transport message, which is the ciphertext followed by the 16-byte tag.
 //   :pqc_session_open           key_id: a session; data: a transport message. Answer data: the plaintext.
@@ -98,15 +102,21 @@
 //                               ephemeral key and the copies of the identity's keys. This is how a session is
 //                               ended and how a handshake is abandoned. Afterwards the handle names nothing
 //                               (:pqc_unknown_key), so a message sealed for that session can never be opened.
-//                               Nothing else is left: a finished handshake has become its session, and a
-//                               failed one is removed when it fails. An identity is forgotten in the key store
+//                               Nothing else is left: a finished handshake has become its session, and one
+//                               that fails at the responder is removed when it fails. An identity is forgotten in the key store
 //                               too; that answer comes from the store, once the identity cannot be read from
 //                               its medium either.
+//
+//   :pqc_session_decaps         For the extension's own actors (nonce: the group's token; a program is answered
+//                               :pqc_unknown_operation). key_id: an identity; data: an ML-KEM-1024 ciphertext.
+//                               The shared secret goes to :pqc_key_deriver, which answers with its handle
+//                               there. :pqc_partner answers a peer's challenge with it (see decaps_for).
 //
 // Ending a connection. A program that ends a connection on any path (an orderly close, a timeout, a refusal,
 // a message that fails to open) sends :pqc_forget_key for its session, or for its handshake if one is still
 // under way, and can rely on three things. A request refused with an error keeps nothing for it: a handshake
-// that cannot begin makes no entry, and one that fails is removed when it fails. Forgetting a handle that was
+// that cannot begin makes no entry, and one that fails at the responder (:pqc_handshake_answer) is removed when
+// it fails; the initiator's stays through a message 2 that does not open, until it is forgotten. Forgetting a handle that was
 // already forgotten is harmless: it is answered :pqc_unknown_key and changes nothing. And when the answer to a
 // forget is cast, the entry is already out of the table, so no later request can reach its keys; its bytes are
 // cleared when this actor releases its old state, at the end of the same message (spec section 12.4.4).
@@ -185,10 +195,15 @@
 //                                       NIST SP 800-38D; Noise's own limit is 2^64 - 1): start a new session
 //   :pqc_key_store_not_ready            the key store has not given this actor its identities back yet: send the
 //                                       request again
-//   :pqc_key_store_unavailable, :pqc_key_store_damaged, :pqc_key_store_no_platform_key, :pqc_key_store_full
+//   :pqc_key_store_unavailable, :pqc_key_store_damaged, :pqc_key_store_no_platform_key, :pqc_key_store_full,
+//   :pqc_key_store_not_erased
 //                                       from the key store, for a new identity or a forgotten one: the store cannot
-//                                       be opened, a record failed its checks, the platform gave no key, or there
-//                                       is no room (docs/key-store.md)
+//                                       be opened, a record failed its checks, the platform gave no key, there
+//                                       is no room, or (a forget) the identity is gone but the platform did not
+//                                       destroy the key its record was wrapped under (docs/key-store.md).
+//                                       :pqc_key_store_unavailable also answers every request but
+//                                       :pqc_session_check_peer_key when the store could not give the identities
+//                                       back: they exist, and cannot be had before the program starts again
 //   :pqc_unknown_operation              op is none of the above
 // A handshake that answers :pqc_gcm_tag_mismatch or one of the two ML-KEM answers is over, and its handle is
 // forgotten. After any other refusal the handle names what it named before.
@@ -199,7 +214,17 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    (:no_reply, settled(request, state, 0))
+    (:no_reply, settled(request, begun_at(state), 0))
+}
+
+// Where this actor's handles begin is drawn when it starts, and so again each time it is started alone: a handle
+// a program still holds from before then names nothing, and never a handshake or session made since (see the
+// group's source, and pqc_strings, "handles"). The group gives 0 for "not drawn yet".
+fn begun_at(state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] } {
+    case state.next == 0 of {
+        true -> { next: pqc_strings@first_handle(), keys: state.keys };
+        false -> state
+    }
 }
 
 // The state after a request, by a recursion of two steps: step 0 handles the request and passes the state that
@@ -233,7 +258,10 @@ fn handled(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, ans
     case request.answer == :pqc_handoff and same_token(request.nonce, token_of(state.keys)) of {
         true -> from_store(request, state);
         false -> case request.op == :pqc_session_check_peer_key or restored(state.keys) of {
-            false -> not_ready(request, state);
+            false -> case unavailable(state.keys) of {
+                true -> refuse(request, state, :pqc_key_store_unavailable);
+                false -> not_ready(request, state)
+            };
             true -> served(request, state)
         }
     }
@@ -253,6 +281,7 @@ fn served(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answ
         :pqc_session_seal -> with_entry(request, state, :pqc_seal);
         :pqc_session_open -> with_entry(request, state, :pqc_open);
         :pqc_forget_key -> with_entry(request, state, :pqc_forget);
+        :pqc_session_decaps -> decaps_for(request, state);
         _: atom -> refuse(request, state, :pqc_unknown_operation)
     }
 }
@@ -334,6 +363,15 @@ fn restored(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
     held.found
 }
 
+// The store answered the restore, and could not give the identities back (it is out of use, docs/key-store.md):
+// handle -3. This actor then has no identity and can keep none, and says so: every request but
+// :pqc_session_check_peer_key is answered :pqc_key_store_unavailable, and none :pqc_unknown_key, which would
+// say that an identity the store still holds does not exist.
+fn unavailable(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    held: { found: boolean, key: string } <- find_in(keys, 0 - 3);
+    held.found
+}
+
 fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
     held: { found: boolean, key: string } <- find_in(keys, 0);
     held.key
@@ -368,12 +406,12 @@ fn ask_store(state: { next: int64, keys: List[{ id: int64, key: string }, mem(no
 fn from_store(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
         :pqc_restore_key -> case request.key_id > 0 and length_bytes(request.data) == 96 of {
-            true -> (:no_reply, { next: case request.key_id >= state.next of { true -> request.key_id + 1; false -> state.next }, keys: with_key(without(state.keys, request.key_id), request.key_id, identity_of(request.data)) });
+            true -> (:no_reply, { next: state.next, keys: with_key(without(with_kept_next(state.keys, request.key_id + 1), request.key_id), request.key_id, identity_of(request.data)) });
             false -> (:no_reply, state)
         };
-        :pqc_restore_done -> case restored(state.keys) of {
+        :pqc_restore_done -> case restored(state.keys) or unavailable(state.keys) of {
             true -> (:no_reply, state);
-            false -> (:no_reply, { next: state.next, keys: with_key(state.keys, 0 - 1, "") })
+            false -> (:no_reply, { next: state.next, keys: with_key(state.keys, case request.length == 0 of { true -> 0 - 1; false -> 0 - 3 }, "") })
         };
         _: atom -> (:no_reply, state)
     }
@@ -389,7 +427,8 @@ fn identity_forgotten(request: { op: atom, id: int64, reply_to: atom, reply: act
     end
 }
 
-// Compares every byte whatever the two hold. A token is 32 bytes: with none, there is no hand-over.
+// Compares every byte whatever the two hold, and takes the same steps whatever they hold: the differences are
+// squared and added, with no branch on a byte. A token is 32 bytes: with none, there is no hand-over.
 fn same_token(given: string, token: string) -> boolean {
     case length_bytes(token) == 32 and length_bytes(given) == 32 of {
         false -> false;
@@ -409,7 +448,7 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
         a: int64 <- byte_at(given, i);
         b: int64 <- byte_at(token, i)
     produces
-        pure case a == b of { true -> 0; false -> 1 }
+        pure (a - b) * (a - b)
     end
 }
 
@@ -419,7 +458,8 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
 
 // Handles 0 and below are not keys, and no request reaches them. Handle 0 holds the group's hand-over token (see
 // the group's source), which this actor and the key store share; handle -1 is there once the identities kept in
-// the key store have been put back (restored), and -2 once the store has been asked for them.
+// the key store have been put back (restored), -2 once the store has been asked for them, -3 when it could not
+// give them back, and an entry at -1000 or below counts the kept handles (kept_next).
 fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
     case id <= 0 of {
         true -> { found: false, key: "" };
@@ -439,9 +479,17 @@ fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { 
 }
 
 // The table with one more entry at its front.
+// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
+// call that builds its list from the empty one. Silica v0.1.6 on Linux x86-64 loses an entry otherwise. Its
+// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
+// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
+// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
+// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
+// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
+// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, fresh_keys(keys))
     produces
         pure longer
     end
@@ -451,12 +499,38 @@ fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key:
 // longer part of the state (Silica clears all memory on release).
 fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        []: List[{ id: int64, key: string }, mem(normal)] -> fresh_keys(keys);
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> rest;
-            false -> with_key(without(rest, id), k.id, k.key)
+            true -> fresh_keys(rest);
+            false -> {
+                sequence proc[mem(normal)]
+                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, without(rest, id))
+                produces
+                    pure shorter
+                end
+            }
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// The same table as a list of its own (see with_key).
+fn fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> {
+            sequence proc[mem(normal)]
+                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
+            produces
+                pure none
+            end
+        };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
+            sequence proc[mem(normal)]
+                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, fresh_keys(rest))
+            produces
+                pure copy
+            end
+        }
     }
 }
 
@@ -494,15 +568,41 @@ fn kind_for(work: :pqc_start_kk | :pqc_start_ik | :pqc_accept_kk | :pqc_accept_i
     }
 }
 
-// A new identity goes to the key store under the next handle. The store wraps and writes it, and only when it is
+// A new identity goes to the key store under the next kept handle. The store wraps and writes it, and only when it is
 // durable hands it back (:pqc_restore_key, which keeps it here) and answers the program for this actor, with the
 // encapsulation key and the handle. So a program is never told of an identity that would not survive a restart.
 fn kept_new(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { secret: string, ek: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_keep, id: request.id, reply_to: request.reply_to, reply: request.reply, answer: request.op, data: made.secret, key: made.ek, info: "", nonce: token_of(state.keys), length: 1, key_id: state.next }) impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_keep, id: request.id, reply_to: request.reply_to, reply: request.reply, answer: request.op, data: made.secret, key: made.ek, info: "", nonce: token_of(state.keys), length: 1, key_id: kept_next(state.keys) }) impl ActorMessage {})
     produces
-        pure (:no_reply, { next: state.next + 1, keys: state.keys })
+        pure (:no_reply, { next: state.next, keys: with_kept_next(state.keys, kept_next(state.keys) + 1) })
     end
+}
+
+// The handle the next identity the key store keeps will get. Kept handles count up from 1 and are below 2^32 (the
+// store's records hold a handle in four bytes); they are apart from this actor's other handles, which begin at
+// 2^32 or above (begun_at), so a kept handle that comes back from the store after a restart never meets one. The
+// count is in the table itself, as the id of an entry that holds nothing: -(1000 + the next kept handle). It is
+// raised past every handle the store gives back (from_store), so a new identity never takes the handle of one that
+// is kept. (After a restart it can take the handle of one that was forgotten, if that was the highest: a kept
+// handle is the store's name for a record, and the store has none under it any more.)
+fn kept_next(keys: List[{ id: int64, key: string }, mem(normal)]) -> int64 {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> 1;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id <= 0 - 1000 of {
+            true -> 0 - 1000 - k.id;
+            false -> kept_next(rest)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> 1
+    }
+}
+
+// The table with the count of kept handles at least `least`.
+fn with_kept_next(keys: List[{ id: int64, key: string }, mem(normal)], least: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case kept_next(keys) >= least of {
+        true -> keys;
+        false -> with_key(without(keys, 0 - 1000 - kept_next(keys)), 0 - 1000 - least, "")
+    }
 }
 
 // Every other request works on the entry that key_id names: find it, or say that there is none, or that it
@@ -593,7 +693,7 @@ fn admitted(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, an
             :pqc_accept_kk -> begun(request, state, accepted(entry, request.key, request, :pqc_noise_pqkk));
             :pqc_accept_ik -> begun(request, state, accepted(entry, "", request, :pqc_noise_pqik));
             :pqc_answer -> continued(request, state, answered(entry, request.data));
-            :pqc_finish -> continued(request, state, finished(entry, request.data));
+            :pqc_finish -> session_continued(request, state, finished(entry, request.data));
             :pqc_seal -> case key_used_up(entry, 33) of {
                 true -> refuse(request, state, :pqc_noise_session_used_up);
                 false -> session_continued(request, state, sealed(entry, request.data))
@@ -630,8 +730,10 @@ fn begun(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answe
     }
 }
 
-// After the second step of a handshake: when it was done, the handshake's entry is replaced by the session,
-// under the same handle. When it was not, the entry stays as it was, unless the handshake is over.
+// After the responder's second step (:pqc_handshake_answer): when it was done, the handshake's entry is replaced
+// by the session, under the same handle. When it was not, the entry stays as it was, unless the handshake is over.
+// (The initiator's second step, :pqc_handshake_finish, goes through session_continued: a message 2 that does
+// not open leaves the handshake as it was.)
 fn continued(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case is_done(made.answer) of {
         true -> replied(request, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, made.entry) }, request.key_id, made);
@@ -650,10 +752,80 @@ fn handshake_is_over(answer: atom) -> boolean {
 // After a request on a session: when it was done, the session's entry is replaced by the session with its
 // counter moved on. When it was not, the session stays exactly as it was, whatever the refusal: a transport
 // message that does not open does not end a session.
+// :pqc_handshake_finish comes here too. Message 2 is read in a copy of the handshake: when it opens, the session
+// takes the handshake's place; when it does not, the copy is cleared and the handshake stays exactly as it was,
+// so a message 2 that someone else made cannot end a handshake, and the peer's own is still read after it.
 fn session_continued(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string, key: string, info: string, entry: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case is_done(made.answer) of {
         true -> replied(request, { next: state.next, keys: with_key(without(state.keys, request.key_id), request.key_id, made.entry) }, request.key_id, made);
         false -> refuse(request, state, made.answer)
+    }
+}
+
+// --- a challenge decapsulated (for :pqc_partner) -------------------------------------------------------------------
+// :pqc_session_decaps: key_id: an identity; data: an ML-KEM-1024 ciphertext (1568 bytes); nonce: the group's
+// token. The ciphertext is decapsulated with the identity's key and the shared secret is handed to
+// :pqc_key_deriver, as :pqc_kem hands its own: the answer comes from :pqc_key_deriver, with the handle of the
+// secret there. Only an actor of the group can ask (a program does not have the token, and is answered
+// :pqc_unknown_operation): :pqc_partner does, to answer the challenge of a peer it calls (docs/partner-protocol.md).
+// No secret comes back, here or there.
+fn decaps_for(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+    case same_token(request.nonce, token_of(state.keys)) of {
+        false -> refuse(request, state, :pqc_unknown_operation);
+        true -> case held.found and kind_of(held.key) == 1 of {
+            false -> refuse(request, state, :pqc_unknown_key);
+            true -> case length_bytes(request.data) == 1568 of {
+                false -> refuse(request, state, :pqc_bad_ciphertext_length);
+                true -> decaps_handed(request, state, decapsulated(decapsulation_key_of(held.key), request.data))
+            }
+        }
+    }
+}
+
+// An identity's entry is 1 and then the decapsulation key of FIPS 203 (3168 bytes).
+fn decapsulation_key_of(entry: string) -> string {
+    sequence proc[mem(normal), transport]
+        dk: string <- byte_slice(entry, 1, 3169)
+    produces
+        pure dk
+    end
+}
+
+fn decapsulated(dk_text: string, ct_text: string) -> { answer: atom, secret: string } {
+    sequence proc[mem(normal)]
+        LK: lifetime <- fresh_lifetime();
+        rk: region(LK, normal) <- alloc_region(normal);
+        dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
+        _: atom <- pqc_strings@load_dk3168(rk, dk, dk_text, 0);
+        LX: lifetime <- fresh_lifetime();
+        rx: region(LX, normal) <- alloc_region(normal);
+        ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
+        _: atom <- pqc_strings@load_ct1568(rx, ct, ct_text, 0);
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        secret: string <- pqc_strings@text_of_ss32(rs, ss);
+        _: atom <- zeroize(rk, dk);
+        _: atom <- zeroize(rs, ss)
+    produces
+        pure { answer: answer, secret: secret }
+    end
+}
+
+// The secret goes straight to :pqc_key_deriver, marked as a hand-over and carrying the group's token, with the
+// requester's op, id and reply_to: :pqc_key_deriver keeps it and answers the requester.
+fn decaps_handed(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, secret: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case made.answer == :pqc_done of {
+        false -> refuse(request, state, made.answer);
+        true -> {
+            sequence proc[concurrency]
+                _: boolean <- cast_registered(:pqc_key_deriver, { op: request.op, id: request.id, reply_to: request.reply_to, reply: request.reply, answer: :pqc_handoff, data: "", key: made.secret, info: "", nonce: token_of(state.keys), length: 0, key_id: 0 } impl ActorMessage {})
+            produces
+                pure (:no_reply, state)
+            end
+        }
     }
 }
 

@@ -61,7 +61,7 @@ A build lays the layers over each other in that order. If a board pack has a mod
 | Board pack | What every board of that kind needs that others do not | The Nucleo's smaller AES-GCM; the ESP32-S3's Bluetooth link |
 | Variant | What only some boards of that kind have | An ESP32-S3 with a secure element to hold its keys |
 
-A pack or variant also has a manifest, `pack.json` **(planned)**. It says which links the board has, which roles it can take (partner, controller, bridge), whether it can sign its own data, and where it keeps its keys. See [partner-protocol.md](partner-protocol.md#the-pack-manifest).
+A pack or variant also has a manifest, `pack.json` **(deferred with the boards, 2026-12-19: the boards are not currently supported)**. It says which links the board has, which roles it can take (partner, controller, bridge), whether it can sign its own data, and where it keeps its keys. See [partner-protocol.md](partner-protocol.md#the-pack-manifest).
 
 Today there is one board pack, `boards/STM32-L476RG_raw/`, and it holds three modules: versions of `pqc_mlkem1024`, `pqc_sha512` and `pqc_keccak` that are small enough for the Nucleo. (Its AES-256-GCM was dropped on 2026-12-17: its 32-bit word packing used type conversions, which Silica no longer has.)
 
@@ -124,7 +124,7 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 ### Add a new kind of board
 
 1. Make sure Silica supports the board: a cross compiler and board tools under the Silica repository's `compiler/src/emitter/<target>/board/`.
-2. Create `boards/<target>/` and its `pack.json` **(planned)**.
+2. Create `boards/<target>/` and its `pack.json` **(deferred with the boards)**.
 3. Run the tests with `tools/board_test.sh <target> <test>`. Where a module does not fit, replace it as described above.
 4. Write a link actor for each of the board's links **(planned)**.
 5. Add the board to the table at the top of this guide.

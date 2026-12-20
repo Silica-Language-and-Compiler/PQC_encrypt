@@ -59,8 +59,8 @@ fn init(initial_state: int64) -> (
                     {
                         id: atom,
                         agent_type: :worker | :supervisor,
-                        initial_state: int64,
-                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+                        initial_state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] },
+                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }),
                         restart: :permanent | :temporary | :transient,
                         shutdown: int64,
                         flavor: :plain | :dangerous,
@@ -98,8 +98,8 @@ fn init(initial_state: int64) -> (
                     {
                         id: atom,
                         agent_type: :worker | :supervisor,
-                        initial_state: int64,
-                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+                        initial_state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] },
+                        behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }),
                         restart: :permanent | :temporary | :transient,
                         shutdown: int64,
                         flavor: :plain | :dangerous,

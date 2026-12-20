@@ -60,8 +60,13 @@
 //   :pqc_unknown_operation          op is none of the above
 //   :pqc_key_store_not_ready        the key store has not given this actor its keys back yet: send the request
 //                                   again (verification is always served)
-//   :pqc_key_store_unavailable, :pqc_key_store_damaged, :pqc_key_store_no_platform_key, :pqc_key_store_full
-//                                   from the key store, for a new key pair or a forgotten one (docs/key-store.md)
+//   :pqc_key_store_unavailable, :pqc_key_store_damaged, :pqc_key_store_no_platform_key, :pqc_key_store_full,
+//   :pqc_key_store_not_erased
+//                                   from the key store, for a new key pair or a forgotten one (not_erased: the
+//                                   key is gone, but the platform did not destroy the key its record was
+//                                   wrapped under; docs/key-store.md). :pqc_key_store_unavailable also
+//                                   answers every request but :pqc_mldsa_verify when the store could not give
+//                                   the keys back
 
 use pqc_mldsa87, pqc_strings;
 
@@ -69,10 +74,27 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    handled(request, begun_at(state))
+}
+
+// Where this actor's handles begin is drawn when it starts, and so again each time it is started alone: a handle
+// a program still holds from before then names nothing, and never a key made since (see the group's source, and
+// pqc_strings, "handles"). The group gives 0 for "not drawn yet".
+fn begun_at(state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] } {
+    case state.next == 0 of {
+        true -> { next: pqc_strings@first_handle(), keys: state.keys };
+        false -> state
+    }
+}
+
+fn handled(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.answer == :pqc_handoff and same_token(request.nonce, token_of(state.keys)) of {
         true -> from_store(request, state);
         false -> case request.op == :pqc_mldsa_verify or ready(state.keys) of {
-            false -> not_ready(request, state);
+            false -> case unavailable(state.keys) of {
+                true -> refuse(request, state, :pqc_key_store_unavailable);
+                false -> not_ready(request, state)
+            };
             true -> served(request, state)
         }
     }
@@ -135,9 +157,17 @@ fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { 
 }
 
 // The table with one more key at its front.
+// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
+// call that builds its list from the empty one. Silica v0.1.6 on Linux x86-64 loses an entry otherwise. Its
+// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
+// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
+// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
+// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
+// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
+// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, fresh_keys(keys))
     produces
         pure longer
     end
@@ -147,12 +177,38 @@ fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key:
 // part of the state (Silica clears all memory on release).
 fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
+        []: List[{ id: int64, key: string }, mem(normal)] -> fresh_keys(keys);
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> rest;
-            false -> with_key(without(rest, id), k.id, k.key)
+            true -> fresh_keys(rest);
+            false -> {
+                sequence proc[mem(normal)]
+                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, without(rest, id))
+                produces
+                    pure shorter
+                end
+            }
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
+    }
+}
+
+// The same table as a list of its own (see with_key).
+fn fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> {
+            sequence proc[mem(normal)]
+                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
+            produces
+                pure none
+            end
+        };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
+            sequence proc[mem(normal)]
+                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, fresh_keys(rest))
+            produces
+                pure copy
+            end
+        }
     }
 }
 
@@ -220,6 +276,15 @@ fn restored(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
     held.found
 }
 
+// The store answered the restore, and could not give the keys back (it is out of use, docs/key-store.md): handle
+// -3. This actor then has none of its keys and can keep none, and says so: every request but :pqc_mldsa_verify
+// is answered :pqc_key_store_unavailable, and none :pqc_unknown_key, which would say that a key the store still
+// holds does not exist.
+fn unavailable(keys: List[{ id: int64, key: string }, mem(normal)]) -> boolean {
+    held: { found: boolean, key: string } <- find_in(keys, 0 - 3);
+    held.found
+}
+
 fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
     held: { found: boolean, key: string } <- find_in(keys, 0);
     held.key
@@ -254,26 +319,52 @@ fn ask_store(state: { next: int64, keys: List[{ id: int64, key: string }, mem(no
 fn from_store(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case request.op of {
         :pqc_restore_key -> case request.key_id > 0 and length_bytes(request.data) == 32 of {
-            true -> (:no_reply, { next: case request.key_id >= state.next of { true -> request.key_id + 1; false -> state.next }, keys: with_key(without(state.keys, request.key_id), request.key_id, private_key_of(request.data)) });
+            true -> (:no_reply, { next: state.next, keys: with_key(without(with_kept_next(state.keys, request.key_id + 1), request.key_id), request.key_id, private_key_of(request.data)) });
             false -> (:no_reply, state)
         };
-        :pqc_restore_done -> case restored(state.keys) of {
+        :pqc_restore_done -> case restored(state.keys) or unavailable(state.keys) of {
             true -> (:no_reply, state);
-            false -> (:no_reply, { next: state.next, keys: with_key(state.keys, 0 - 1, "") })
+            false -> (:no_reply, { next: state.next, keys: with_key(state.keys, case request.length == 0 of { true -> 0 - 1; false -> 0 - 3 }, "") })
         };
         _: atom -> (:no_reply, state)
     }
 }
 
-// A new key pair's seed goes to the store under the next handle. The store wraps and writes it, and only when it
+// A new key pair's seed goes to the store under the next kept handle. The store wraps and writes it, and only when it
 // is durable hands it back (:pqc_restore_key, which keeps the private key here) and answers the program for this
 // actor, with the public key and the handle.
 fn kept_new(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { seed: string, pk: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_keep, id: request.id, reply_to: request.reply_to, reply: request.reply, answer: request.op, data: made.seed, key: made.pk, info: "", nonce: token_of(state.keys), length: 2, key_id: state.next }) impl ActorMessage {})
+        _: boolean <- cast_registered(:pqc_key_store, (:pqc, { op: :pqc_store_keep, id: request.id, reply_to: request.reply_to, reply: request.reply, answer: request.op, data: made.seed, key: made.pk, info: "", nonce: token_of(state.keys), length: 2, key_id: kept_next(state.keys) }) impl ActorMessage {})
     produces
-        pure (:no_reply, { next: state.next + 1, keys: state.keys })
+        pure (:no_reply, { next: state.next, keys: with_kept_next(state.keys, kept_next(state.keys) + 1) })
     end
+}
+
+// The handle the next key pair the key store keeps will get. Kept handles count up from 1 and are below 2^32 (the
+// store's records hold a handle in four bytes); they are apart from this actor's other handles, which begin at
+// 2^32 or above (begun_at), so a kept handle that comes back from the store after a restart never meets one. The
+// count is in the table itself, as the id of an entry that holds nothing: -(1000 + the next kept handle). It is
+// raised past every handle the store gives back (from_store), so a new key pair never takes the handle of one that
+// is kept. (After a restart it can take the handle of one that was forgotten, if that was the highest: a kept
+// handle is the store's name for a record, and the store has none under it any more.)
+fn kept_next(keys: List[{ id: int64, key: string }, mem(normal)]) -> int64 {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> 1;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id <= 0 - 1000 of {
+            true -> 0 - 1000 - k.id;
+            false -> kept_next(rest)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> 1
+    }
+}
+
+// The table with the count of kept handles at least `least`.
+fn with_kept_next(keys: List[{ id: int64, key: string }, mem(normal)], least: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case kept_next(keys) >= least of {
+        true -> keys;
+        false -> with_key(without(keys, 0 - 1000 - kept_next(keys)), 0 - 1000 - least, "")
+    }
 }
 
 // A key is forgotten here at once (its memory is cleared when it is released) and in the store, which answers
@@ -286,7 +377,8 @@ fn forgotten_in_store(request: { op: atom, id: int64, reply_to: atom, reply: act
     end
 }
 
-// Compares every byte whatever the two hold. A token is 32 bytes: with none, there is no hand-over.
+// Compares every byte whatever the two hold, and takes the same steps whatever they hold: the differences are
+// squared and added, with no branch on a byte. A token is 32 bytes: with none, there is no hand-over.
 fn same_token(given: string, token: string) -> boolean {
     case length_bytes(token) == 32 and length_bytes(given) == 32 of {
         false -> false;
@@ -306,7 +398,7 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
         a: int64 <- byte_at(given, i);
         b: int64 <- byte_at(token, i)
     produces
-        pure case a == b of { true -> 0; false -> 1 }
+        pure (a - b) * (a - b)
     end
 }
 

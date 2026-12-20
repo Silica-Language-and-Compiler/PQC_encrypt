@@ -18,6 +18,12 @@
 #     wrapper (from Silica's standard library) and the platform pack's (platforms/<platform>/), and linked with
 #     the archives the compiler lists in silica.link and the frameworks they need.
 # PQC_PACKAGE builds it against another hosted package (tools/package.py --out) in place of dist/hosted/.
+# PQC_TPM_TCTI_FROM_ENV=1 (Linux) builds a program that reads which TPM to use from the environment variable
+# PQC_TPM_TCTI when it runs. Without it the program uses the machine's TPM (device:/dev/tpmrm0) and does not read
+# the environment: that is the build for production. make sets it for the tests, which run against a software
+# TPM; a machine with no TPM needs it too (docs/key-store.md).
+# PQC_KEK_TEST_HOOKS=1 builds the platform wrapper with its test hook (PQC_KEK_TEST_KEEP makes a destroy fail);
+# only make key_store_kat sets it.
 # SILICA_COMPILER overrides the compiler; the default is ../silica/binaries/silica-compiler beside this repository.
 # SILICA_STDLIB overrides Silica's standard library sources; the default is the compiler's own tree
 # (<compiler>/../../compiler/stdlib).
@@ -114,17 +120,24 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         [ -d "$src" ] || { echo "FAIL: the package has dangerous_pqc_platform_key, and platforms/$PLATFORM has no wrapper for it" >&2; exit 1; }
         mkdir -p "$des/lib" "$des/platform_key"
         cp "$src"/*.meta "$des/platform_key/"
-        "$CC" -O2 -Wall -c "$src"/silica_pqc_platform_key.c -o "$des/lib/silica_pqc_platform_key.o"
+        kek_flags=()
+        [ "${PQC_TPM_TCTI_FROM_ENV:-}" = 1 ] && kek_flags+=(-DPQC_TPM_TCTI_FROM_ENV)
+        [ "${PQC_KEK_TEST_HOOKS:-}" = 1 ] && kek_flags+=(-DPQC_KEK_TEST_HOOKS)
+        "$CC" -O2 -Wall ${kek_flags[@]+"${kek_flags[@]}"} -c "$src"/silica_pqc_platform_key.c -o "$des/lib/silica_pqc_platform_key.o"
         ar rcs "$des/lib/libsilica_pqc_platform_key.a" "$des/lib/silica_pqc_platform_key.o"
         if [ "$PLATFORM" = linux ]; then
             # Linux keeps the store's KEKs in a TPM 2.0. A machine without one gets no key store: the build
-            # stops here. Where there is no TPM, a software one (tools/swtpm.sh) named by PQC_TPM_TCTI stands in
-            # (docs/key-store.md). build/pqc_kek is also what tools/forget_test_store.py removes a test's KEKs with.
-            "$CC" -O2 -Wall -DPQC_KEK_TOOL "$src"/silica_pqc_platform_key.c -o "$ROOT/build/pqc_kek" "${PLATFORM_LIBS[@]}"
+            # stops here. Where there is no TPM, a software one (tools/swtpm.sh) named by PQC_TPM_TCTI stands in,
+            # for a program built with PQC_TPM_TCTI_FROM_ENV=1 (docs/key-store.md). build/pqc_kek, built the same
+            # way, is also what tools/forget_test_store.py removes a test's KEKs with.
+            "$CC" -O2 -Wall ${kek_flags[@]+"${kek_flags[@]}"} -DPQC_KEK_TOOL "$src"/silica_pqc_platform_key.c -o "$ROOT/build/pqc_kek" "${PLATFORM_LIBS[@]}"
+            tpm_at=device:/dev/tpmrm0
+            [ "${PQC_TPM_TCTI_FROM_ENV:-}" = 1 ] && tpm_at="${PQC_TPM_TCTI:-device:/dev/tpmrm0}"
             "$ROOT/build/pqc_kek" check || {
-                echo "FAIL: this machine has no TPM 2.0 that answers at ${PQC_TPM_TCTI:-device:/dev/tpmrm0}, and the key store on Linux keeps its keys in one." >&2
-                echo "      Use a machine with a TPM 2.0 (and a user in the group tss), or run a software TPM and name it in PQC_TPM_TCTI:" >&2
-                echo "      PQC_TPM_TCTI=\"\$(tools/swtpm.sh start build/swtpm)\" ... (docs/key-store.md)" >&2
+                echo "FAIL: this machine has no TPM 2.0 that answers at $tpm_at, and the key store on Linux keeps its keys in one." >&2
+                echo "      Use a machine with a TPM 2.0 (and a user in the group tss). A program reads PQC_TPM_TCTI only when it is" >&2
+                echo "      built with PQC_TPM_TCTI_FROM_ENV=1; for a machine with no TPM, run a software TPM and build that way:" >&2
+                echo "      PQC_TPM_TCTI_FROM_ENV=1 PQC_TPM_TCTI=\"\$(tools/swtpm.sh start build/swtpm)\" ... (docs/key-store.md)" >&2
                 exit 1
             }
         fi

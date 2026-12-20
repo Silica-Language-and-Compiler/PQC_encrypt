@@ -10,6 +10,7 @@
    Security framework's OSStatus in error_code), 2 no such item. */
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
@@ -99,13 +100,34 @@ silica_pqc_tagged silica_pqc_kek_wipe(int64_t unused) {
     return ok(0);
 }
 
+/* Whether the Keychain holds an item named `name`: errSecSuccess when it does, errSecItemNotFound when it does
+   not, another status when it cannot be told. Only the item's presence is asked for, never its data. */
+static OSStatus present(const uint8_t *name_ptr, uint64_t name_len) {
+    CFMutableDictionaryRef q = query_for(name_ptr, name_len);
+    CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitOne);
+    OSStatus s = SecItemCopyMatching(q, NULL);
+    CFRelease(q);
+    return s;
+}
+
 /* Removes the KEK named `name` from the Keychain: what was wrapped under it can no longer be opened.
-   No such item is not an error. */
+   No such item is not an error. The answer is ok only when the Keychain, asked again after the delete, says
+   that no item of that name is left: the key store answers a forget from this (docs/key-store.md). An item
+   that is still there is error_code -2. */
 silica_pqc_tagged silica_pqc_kek_destroy(const uint8_t *name_ptr, uint64_t name_len) {
     if (name_ptr == 0 || name_len == 0 || name_len > 200) return fail(1, -50);
+#ifdef PQC_KEK_TEST_HOOKS
+    /* A test build only (tools/build_app.sh with PQC_KEK_TEST_HOOKS=1; make key_store_kat): with
+       PQC_KEK_TEST_KEEP set in the environment, a KEK that exists is not destroyed and the call fails, which
+       is how the test shows what the store does then. No other build has this code. */
+    if (getenv("PQC_KEK_TEST_KEEP") && present(name_ptr, name_len) != errSecItemNotFound) return fail(1, -3);
+#endif
     CFMutableDictionaryRef q = query_for(name_ptr, name_len);
     OSStatus s = SecItemDelete(q);
     CFRelease(q);
     if (s != errSecSuccess && s != errSecItemNotFound) return fail(1, s);
+    s = present(name_ptr, name_len);
+    if (s == errSecSuccess) return fail(1, -2);
+    if (s != errSecItemNotFound) return fail(1, s);
     return ok(0);
 }

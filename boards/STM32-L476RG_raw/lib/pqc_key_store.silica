@@ -236,7 +236,7 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
         a: int64 <- byte_at(given, i);
         b: int64 <- byte_at(token, i)
     produces
-        pure case a == b of { true -> 0; false -> 1 }
+        pure (a - b) * (a - b)
     end
 }
 

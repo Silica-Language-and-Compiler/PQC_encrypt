@@ -3,7 +3,8 @@
    The KEK is 32 random bytes from the kernel's random source (getrandom), kept in the TPM's own non-volatile
    memory, in an NV index of the owner's range of the TCG registry (0x01800000 to 0x01BFFFFF; Registry of
    Reserved TPM 2.0 Handles and Localities, version 1.1, table 2). Destroying a KEK writes zeros over it and
-   undefines the index, so the TPM no longer holds it: what was wrapped under it cannot be opened again.
+   undefines the index, so the TPM no longer holds it: what was wrapped under it cannot be opened again. The
+   destroy answers ok only when the TPM, read again afterwards, holds no index of that name.
 
    An index holds one KEK and the name Silica gives it ("PQC_encrypt/<store identifier>/<generation>"):
        bytes 0..3     "PQK1"
@@ -23,9 +24,11 @@
    read the index. Commands go to the TPM without parameter encryption, which matters only for a discrete TPM
    whose bus an attacker can probe.
 
-   The TPM is reached through the TCTI that PQC_TPM_TCTI names (for example "swtpm:host=127.0.0.1,port=2321"
-   for a software TPM), and otherwise "device:/dev/tpmrm0", the kernel's resource manager. Nothing falls back
-   to anything else.
+   The TPM is "device:/dev/tpmrm0", the kernel's resource manager, and the environment is not read: whoever
+   starts the program cannot point it at another TPM. Only a build that defines PQC_TPM_TCTI_FROM_ENV
+   (tools/build_app.sh with PQC_TPM_TCTI_FROM_ENV=1: the tests, and a machine with no TPM; docs/key-store.md)
+   reads the TCTI from the environment variable PQC_TPM_TCTI (for example "swtpm:host=127.0.0.1,port=2321" for a
+   software TPM) and uses the device when it is not set. Nothing falls back to anything else.
 
    Silica never supplies a KEK. It reads one back as four 64-bit words (silica_pqc_kek_word), so the key never
    passes through a heap string; the thread's copy is wiped when the fourth word is read, by
@@ -77,7 +80,10 @@ static TSS2_RC tpm_open(tpm *t) {
     t->esys = NULL;
     /* A missing index is an answer this file expects; the TSS would log it as an error. */
     setenv("TSS2_LOG", "all+none", 0);
-    const char *conf = getenv("PQC_TPM_TCTI");
+    const char *conf = NULL;
+#ifdef PQC_TPM_TCTI_FROM_ENV
+    conf = getenv("PQC_TPM_TCTI");
+#endif
     TSS2_RC rc = Tss2_TctiLdr_Initialize(conf && *conf ? conf : "device:/dev/tpmrm0", &t->tcti);
     if (rc != TSS2_RC_SUCCESS) return rc;
     rc = Esys_Initialize(&t->esys, t->tcti, NULL);
@@ -249,32 +255,59 @@ silica_pqc_tagged silica_pqc_kek_wipe(int64_t unused) {
 }
 
 /* Writes zeros over the KEK named `name` and undefines its index: what was wrapped under it can no longer be
-   opened. No such KEK is not an error. */
+   opened. No such KEK is not an error. The answer is ok only when the TPM, read again after the undefine, holds
+   no index of that name: the key store answers a forget from this (docs/key-store.md). The index is undefined
+   even when the zeros could not be written, since it is the undefine that takes the KEK out of the TPM. An index
+   that is still there is error_code -EEXIST. */
 silica_pqc_tagged silica_pqc_kek_destroy(const uint8_t *name_ptr, uint64_t name_len) {
     if (bad_name(name_ptr, name_len)) return fail(1, -EINVAL);
     tpm t;
     TSS2_RC rc = tpm_open(&t);
     if (rc != TSS2_RC_SUCCESS) return fail(1, rc);
     ESYS_TR index;
+    int64_t code = 0;
     int r = find(&t, name_ptr, name_len, &index, NULL, NULL, &rc);
+    if (r < 0) code = rc;
+#ifdef PQC_KEK_TEST_HOOKS
+    /* A test build only (tools/build_app.sh with PQC_KEK_TEST_HOOKS=1; make key_store_kat): with
+       PQC_KEK_TEST_KEEP set in the environment, a KEK that exists is not destroyed and the call fails, which
+       is how the test shows what the store does then. No other build has this code. */
+    if (r == 1 && getenv("PQC_KEK_TEST_KEEP")) {
+        Esys_TR_Close(t.esys, &index);
+        tpm_close(&t);
+        return fail(1, -EPERM);
+    }
+#endif
     if (r == 1) {
         TPM2B_MAX_NV_BUFFER zeros = { .size = RECORD };
         memset(zeros.buffer, 0, RECORD);
-        rc = Esys_NV_Write(t.esys, ESYS_TR_RH_OWNER, index, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE, &zeros, 0);
-        if (rc == TSS2_RC_SUCCESS)
-            rc = Esys_NV_UndefineSpace(t.esys, ESYS_TR_RH_OWNER, index, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE);
-        else
+        (void)Esys_NV_Write(t.esys, ESYS_TR_RH_OWNER, index, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE, &zeros, 0);
+        rc = Esys_NV_UndefineSpace(t.esys, ESYS_TR_RH_OWNER, index, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE);
+        if (rc != TSS2_RC_SUCCESS) {
             Esys_TR_Close(t.esys, &index);
-        if (rc != TSS2_RC_SUCCESS) r = -1;
+            r = -1;
+            code = rc;
+        } else {
+            /* Read the TPM again: the name must be gone. */
+            r = find(&t, name_ptr, name_len, &index, NULL, NULL, &rc);
+            if (r < 0) code = rc;
+            if (r == 1) {
+                Esys_TR_Close(t.esys, &index);
+                r = -1;
+                code = -EEXIST;
+            }
+        }
     }
     tpm_close(&t);
-    if (r < 0) return fail(1, rc);
+    if (r < 0) return fail(1, code);
     return ok(0);
 }
 
 #ifdef PQC_KEK_TOOL
 /* tools: `pqc_kek destroy NAME...` destroys KEKs by name (tools/forget_test_store.py, for a store a test left
-   in a real TPM); `pqc_kek check` exits 0 when the TPM answers (tools/build_app.sh). */
+   in a real TPM); `pqc_kek check` exits 0 when the TPM answers (tools/build_app.sh). The tool reaches the TPM
+   as the program built with it does: the device, or what PQC_TPM_TCTI names when it was built with
+   PQC_TPM_TCTI_FROM_ENV. */
 #include <stdio.h>
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "check") == 0) {

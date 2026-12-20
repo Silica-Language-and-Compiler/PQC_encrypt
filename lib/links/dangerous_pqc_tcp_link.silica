@@ -20,17 +20,21 @@
 // (Silica's wireframe, :stream), over Silica's (:tcp) carrier. Nothing it carries is secret to it: a frame's body is
 // a PQNoise message, and what is not (a frame's header, an enrollment offer, a refusal) is bound to the handshake or
 // is public. Anyone who can reach a listening port can connect and send frames; :pqc_partner refuses what is not
-// from a trusted peer, and the link limits what such a connection can do to the others (see "What the link
-// learns"). A port opened with "listen:any:<port>" is reachable from every network the host is on.
+// from a trusted peer, and the link gives such a connection nothing of another peer's until :pqc_partner says a
+// handshake was finished on it (see "What a connection may do"). A port opened with "listen:any:<port>" is
+// reachable from every network the host is on.
 //
 // The program starts it once the extension is ready. It is a dangerous module (it starts (:tcp) carriers), so a program
 // cannot call its functions; it spawns serve under the name :pqc_tcp_link with this initial state, as Silica's
 // carriers are started:
 //
 //   spawn_registered({ attached: false,
-//                      conns: <empty List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }]>,
-//                      next: 1, waits: <empty List[the extension's message record]> }, dangerous_pqc_tcp_link@serve,
-//                    :pqc_tcp_link, stack_policy(0, :keep_last_message), state_policy(:keep_state_area))
+//                      conns: <empty List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean,
+//                                           stage: int64, born: int64 }]>,
+//                      next: 1, waits: <empty List[the extension's message record]>, clock: 0, ticking: false,
+//                      mark: 0 },
+//                    dangerous_pqc_tcp_link@serve, :pqc_tcp_link, stack_policy(0, :keep_last_message),
+//                    state_policy(:keep_state_area))
 //
 // It is asked with the extension's message record:
 //
@@ -40,54 +44,131 @@
 //   :pqc_tcp_connect  data: "<ipv4>:<port>:<timeout ms>". Answer :pqc_done with info the peer once connected, or
 //                     :pqc_tcp_unreachable. key_id in the answer is the connection's number.
 //   :pqc_tcp_close    key_id: a connection's number. Answer :pqc_done; the connection is closed, and :pqc_partner
-//                     is told the peer on it is down.
+//                     is told the peer it was bound to is down.
 //
 // Answers go to reply_to, or to reply when reply_to is :none, as the extension's do. On its first request the link
-// attaches itself to :pqc_partner (:pqc_link_attach).
+// attaches itself to :pqc_partner (:pqc_link_attach). With :pqc_partner it speaks so:
+//
+//   :pqc_link_frame   to :pqc_partner. data: a frame that came; key_id: the number of the connection it came on.
+//   :pqc_link_down    to :pqc_partner. key: a fingerprint whose bound connection ended, or that a frame cannot
+//                     be sent to.
+//   :pqc_link_send    from :pqc_partner. data: a frame; key: the fingerprint it is for (empty: an enrollment
+//                     offer); key_id: the connection the frame it answers came on, or 0.
+//   :pqc_link_bound   from :pqc_partner. key: a fingerprint; key_id: a connection. The peer with that
+//                     fingerprint finished a handshake on that connection and was authenticated (PQNoise's
+//                     message 2 was read, or the initiator's confirmation opened).
 //
 // What the link is for. A frame's content is protected from end to end by :pqc_partner (PQNoise, the handshake's
 // prologue), so the link adds no cryptography. Its work is to keep peers reachable: to send each frame to the right
-// connection, and not to let a connection that has proved nothing take another peer's frames, end its session or
-// use the link's memory without limit. A connection has proved nothing to the link, ever: the link cannot check a
-// fingerprint, only :pqc_partner can. So the link trusts two things only: what was there first, and whom the
-// program dialed.
+// connection, and not to let a connection that has proved nothing take another peer's frames, end its session,
+// stand in its way or use the link's memory without limit. The link cannot check a fingerprint; only :pqc_partner
+// can, by finishing a handshake. So the link works by connection, as protocols with one session to a connection
+// do: a connection is nobody until :pqc_partner says who finished a handshake on it (:pqc_link_bound). From then on
+// it is bound to that fingerprint, and what is for that peer goes to it and to no other.
 //
-// What the link learns. Each connection holds at most one fingerprint: the sender field of the first well-formed
-// frame that arrives on it. The rules:
+// What a connection may do.
 //
 //   1. A frame that is not well formed (shorter than its 62-byte header, a version other than 1, a type outside
-//      1 to 7, a body length that is not the length of the rest) is dropped: it reaches neither :pqc_partner nor
-//      what the link has learned. The connection stays, and what it holds stays. A length prefix beyond the
-//      largest frame breaks the stream, and closes the connection.
-//   2. A connection's fingerprint never changes. A later frame on it from another sender is dropped.
-//   3. An accepted connection whose first frame claims a fingerprint that another connection holds is turned
-//      out: the frame is dropped and the connection closed. The holder keeps its frames and its session. (The
-//      holder is sent an empty frame, which its link drops by rule 1, so that a holder whose connection died
-//      unnoticed is found out and its fingerprint comes free.)
-//   4. A connection the program dialed is never turned out: it holds what its peer says, beside any other holder.
-//      So two peers that dial each other at once keep both connections, and both work.
-//   5. The link keeps at most 32 accepted connections (max_accepted). One more is closed as soon as it is
-//      accepted. Connections the program dials are not counted.
+//      1 to 11, a body length that is not the length of the rest) is dropped: it reaches neither :pqc_partner nor
+//      what the link keeps of the connection. The connection stays. A length prefix beyond the largest frame
+//      breaks the stream, and closes the connection.
+//   2. A connection speaks for one fingerprint. A bound connection speaks for the peer it is bound to: a frame on
+//      it from another sender is dropped. A connection that is not bound speaks for the sender of the first frame
+//      taken from it, and a later frame from another sender is dropped. Speaking for a fingerprint proves nothing
+//      and reserves nothing: any number of connections may speak for the same one, beside the one bound to it.
+//   3. Every frame taken goes to :pqc_partner with the number of its connection. What :pqc_partner answers goes
+//      back on that connection, and nowhere else (see "Which connection a frame goes to").
+//   4. A transport frame (type 3: a session's traffic, and the confirmation that ends a handshake) is taken from a
+//      bound connection, and from one that has been sent a message 2 (it may have a confirmation to send). From
+//      any other connection it is dropped: no session can be on it. So a connection that has finished no
+//      handshake puts handshake frames before :pqc_partner, and nothing else.
+//   5. Time. An accepted connection that is not bound unbound_limit() ticks (seconds) after it was accepted is
+//      closed. What it sends meanwhile does not give it more time.
+//   6. Room. The link keeps at most 32 accepted connections (max_accepted). When one more is accepted, the one
+//      that was accepted first among those that are not bound is closed to make room for it; when all 32 are
+//      bound, the new one is closed. Connections the program dials are not counted, and have no time: the program
+//      opened them, and closes them (:pqc_tcp_close).
+//   7. A peer has one bound connection. When a handshake with it is finished on another connection, that one is
+//      bound and the earlier one is not bound any more (if it was accepted, rule 5 begins again for it).
 //
-// Which connection a frame goes to. A frame for a fingerprint goes to a connection that holds it: one the program
-// dialed (the newest) before one it accepted. If none holds it, the frame goes to the newest connection the
-// program dialed that holds no fingerprint yet, so a program dials a peer and then speaks to it. A frame for
-// "whoever is on the cable" (an empty fingerprint: an enrollment offer) goes to the newest connection the program
-// dialed. Nothing is ever sent to an accepted connection but frames for the fingerprint it holds. A frame with
-// nowhere to go is dropped and :pqc_partner told :pqc_link_down for its fingerprint. When a connection ends,
-// :pqc_partner is told :pqc_link_down for its fingerprint, unless another connection that is up holds it.
+// Why the first is closed, and the new one not refused (rule 6). A link that refuses when it is full can be kept
+// full: 32 connections that say nothing shut every peer out until their time is up, and whoever opens them again
+// at that moment shuts the peers out for good. Closing the one accepted first always lets the newcomer in, and a
+// peer needs its place only as long as its handshake takes (well under a second on a host): it loses it only if
+// 32 more connections are accepted in that time. A bound connection is never closed for room, and each peer has
+// one, so the peers that are authenticated cannot be pushed out by connections that are not.
 //
-// What someone who connects to a listening port can do, and cannot. They cannot change or remove what another
-// connection holds, receive frames meant for a peer that is connected, put frames in front of :pqc_partner under
-// the fingerprint of a peer that is connected, receive an enrollment offer, or make :pqc_partner end a connected
-// peer's session by closing their own connection. They can: send well-formed frames under a fingerprint nobody
-// holds, which :pqc_partner refuses or answers as the protocol says; hold a fingerprint whose peer is not
-// connected, so that the peer is turned out when it connects and frames for it go to them (the peer is cut off
-// for as long as they stay connected; they can read nothing); fill the 32 accepted connections, so that no other
-// peer can connect until one ends; and send an enrollment offer to a device that has no controller yet, which
-// the device takes (enrollment's safety is the cable's). Only :pqc_partner could close the first two, by telling
-// the link which connection finished a handshake; it does not yet. Until then, a listening port belongs behind a
-// firewall or on a network whose hosts are trusted not to do this.
+// Which connection a frame goes to. :pqc_partner gives each frame with the fingerprint it is for and, when the
+// frame answers one that came from the link, the connection that one came on.
+//
+//   - A transport frame (type 3) goes to the connection bound to its fingerprint, and to no other, whatever else
+//     is said. With none, it is dropped and :pqc_partner told :pqc_link_down.
+//   - A handshake frame that answers a frame (a challenge, a watchword, a refusal, message 1 and message 2, the
+//     answer to an enrollment offer) goes to the connection that frame came on. If that connection is gone, it
+//     is dropped, and nothing is said: nothing was proved on it.
+//   - A handshake frame that answers nothing (this device begins: a call or a hail, types 8 and 10, when the
+//     program sends to a peer, and again on :pqc_partner's clock) goes to the connection bound to its
+//     fingerprint. With none, it goes to a connection the program dialed, and never to one it accepted: to the
+//     newest dialed connection that speaks for the fingerprint or, when none does, to the newest dialed
+//     connection that has not spoken yet (a program dials a peer and then speaks to it). With no such
+//     connection it is dropped and :pqc_partner told :pqc_link_down, whatever accepted connections speak for
+//     the fingerprint: anyone can open one and speak for it, and what this device begins is not for them.
+//   - A frame for "whoever is on the cable" (an empty fingerprint: an enrollment offer) goes to the newest
+//     connection the program dialed.
+//
+// :pqc_partner is told :pqc_link_down for a fingerprint when the connection bound to it ends. A connection that is
+// not bound takes no peer down with it.
+//
+// What the device begins, and where. So this device begins a handshake with a peer only over a connection its
+// program dialed (or one already bound to the peer). Over a connection the peer opened, the peer begins: its call
+// comes on that connection and is answered there, and once its handshake is finished the connection is bound and
+// carries what either side sends. What is not possible: to begin a handshake with a peer that has opened a
+// connection and says nothing, when the program has dialed none to it. The program's request is then answered
+// :pqc_partner_link_down at once, as it is with no connection at all; the program dials the peer
+// (:pqc_tcp_connect) and sends again, or sends again once the peer has begun.
+// :pqc_link_down makes :pqc_partner forget its session with the peer and a handshake this device began with it.
+// A handshake the peer began on its own connection and has not confirmed at that moment stays (it is answered
+// on that connection, whatever the link can reach by fingerprint): its confirmation opens, the connection is
+// bound, and what the program sends next goes in that session.
+//
+// Two peers that begin at once. Each one's call goes out on the connection its own program dialed, and each
+// answers the other's on the connection it came on, so each handshake stays on one connection. :pqc_partner drops
+// the message 1 of the peer with the higher fingerprint, so the handshake the lower one began is the one that is
+// finished, on the connection the lower one dialed: both links bind that connection, and the session is on it.
+// When only one of the two has dialed, the other's call has nowhere to go: its program is answered
+// :pqc_partner_link_down, its own handshake is forgotten with that, and the handshake of the one that dialed is
+// finished (at once, or when its call goes again a tick later).
+//
+// What someone who connects to a listening port can do, and cannot. Without the secret key of a peer the device
+// trusts (or a token of its controller's, as a temporary peer) they finish no handshake, so their connection is
+// never bound. They cannot: receive a session's frames; put a frame before :pqc_partner in a session's place
+// (rule 4); keep a peer out by speaking for its fingerprint first, whether or not the peer is connected (rule 2);
+// end a peer's session by closing their connection; receive an enrollment offer; be sent a call or a hail this
+// device makes to a peer, by speaking for that peer's fingerprint (what the device begins goes only where its
+// program dialed); or hold a place for more than unbound_limit() seconds, or at all once 32 others have come
+// (rules 5 and 6). They can: send handshake frames under any fingerprint, which :pqc_partner refuses or answers
+// as the protocol says, on their own connection; connect faster than a peer's handshake takes, 32 times over,
+// for as long as they keep it up, which keeps new peers out while it lasts and is for a firewall to limit; and
+// send an enrollment offer to a device that has no controller yet, which the device takes (enrollment's safety
+// is the cable's). Someone on the path between two peers, who can hold a peer's frames back and send them on a
+// connection of their own, can have that connection bound in the peer's place: they read nothing, and can do no
+// more than they could by dropping the frames. Someone on the path also sees every frame's header, which is not
+// encrypted: who calls whom, when, and the session number.
+//
+// A connection the program dialed is trusted for one thing more than one it accepted: with no bound connection,
+// the handshake frames this device begins with for a fingerprint go to the dialed connection that speaks for it,
+// or to one that has not spoken. Whoever is at the address the program dialed is sent them, and so learns that
+// this device is calling that peer; no session traffic follows until the handshake is finished there. A program
+// that has dialed several peers that have not spoken yet has its first call go to the newest of them, whoever it
+// is for: the call goes again a tick later, to the right one once the other has answered (a refusal or a
+// challenge is under its own fingerprint).
+//
+// The link takes :pqc_link_send and :pqc_link_bound from any actor of its program: it is the program's own
+// module, and the program is trusted with its own connections (no actor of the program but :pqc_partner may send
+// them: docs/developer-responsibilities.md). Nothing that arrives from the network can cause a :pqc_link_bound but
+// a finished handshake. What the link's own actors tell it, and its tick, it takes only with its mark (see "the
+// mark"), so no other actor of the program can put a frame before :pqc_partner as if a connection had brought
+// it, end a connection, or hurry the clock.
 //
 // Actors. serve (registered :pqc_tcp_link) keeps the connections. Each connection has an actor of its own,
 // wire_end, the owner of its connection carrier: it frames and unframes, and keeps the carrier's send credits. A
@@ -127,30 +208,115 @@ fn max_accepted() -> int64 {
     32
 }
 
-// --- serve -------------------------------------------------------------------------------------------------------
-
-fn serve(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) -> (:no_reply, { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) {
-    (:no_reply, served(m, st))
+// The link's clock: a tick every tick_ms() milliseconds while it keeps an accepted connection that is not bound.
+fn tick_ms() -> uint64 {
+    1000
 }
 
-fn served(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+// An accepted connection that is not bound within this many ticks of being accepted is closed. It is longer than a
+// handshake may take (:pqc_partner's pending_limit(), 12 ticks) with room for a caller that begins late.
+fn unbound_limit() -> int64 {
+    30
+}
+
+// --- serve -------------------------------------------------------------------------------------------------------
+
+fn serve(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> (:no_reply, { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) {
+    (:no_reply, timed(served(m, marked(st))))
+}
+
+fn served(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     case m.op of {
         :pqc_tcp_listen -> listen_on(m, attached(st));
         :pqc_tcp_connect -> connect_to(m, attached(st));
         :pqc_tcp_close -> closed_by_program(m, attached(st));
-        :pqc_link_send -> sent_frame(st, m.key, m.data);
+        :pqc_link_send -> sent_frame(st, m.key, m.key_id, m.data);
+        :pqc_link_bound -> bound(st, m.key_id, m.key);
+        _: atom -> case m.id == st.mark of {
+            true -> from_own(m, st);
+            false -> st
+        }
+    }
+}
+
+// What the link's own actors tell it (a connection's actor, a listener's), and its own tick: taken only with the
+// link's mark. A tick is acted on only when one is on its way and it is that one (it carries the count of ticks at
+// which it was asked for): so there is one tick a second, whatever is sent.
+fn from_own(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case m.op of {
         :pqc_tcp_up -> connection_up(st, m.key_id, m.info);
         :pqc_tcp_frame -> frame_arrived(st, m.key_id, m.data);
         :pqc_tcp_down -> connection_down(st, m.key_id);
         :pqc_tcp_listening -> listening(st, m.key_id, m.info);
         :pqc_tcp_listen_failed -> listen_failed(st, m.key_id);
         :pqc_tcp_accepted -> accepted(st, m.length);
+        :pqc_tcp_tick -> case st.ticking and m.key_id == st.clock of {
+            true -> ticked(with_clock(st, st.clock + 1, false));
+            false -> st
+        };
         _: atom -> st
     }
 }
 
+// --- the mark ------------------------------------------------------------------------------------------------------
+// The link's actors tell serve of their connections with messages of the extension's record (:pqc_tcp_up,
+// :pqc_tcp_frame, :pqc_tcp_down, :pqc_tcp_listening, :pqc_tcp_listen_failed, :pqc_tcp_accepted), and serve sends
+// itself its tick (:pqc_tcp_tick). Any actor of the program can cast such a message to :pqc_tcp_link: a frame that
+// no connection brought, a connection's end, a descriptor to adopt, a tick. So serve draws a number from the
+// system's random source when it handles its first message, the mark (62 random bits, never 0), gives it to every
+// actor it starts, and takes those messages only with it in id. No answer and no message to another actor carries
+// the mark. The program starts the link with mark 0, which means "not drawn yet": the mark is drawn before the
+// first message is looked at, and is never 0, so no message is ever taken for one of the link's own by its 0.
+// What the link takes from :pqc_partner (:pqc_link_send, :pqc_link_bound) and gives it (:pqc_link_frame,
+// :pqc_link_down, :pqc_link_attach) has no mark: the two do not share a secret, and a program must not send those
+// itself (docs/developer-responsibilities.md).
+
+fn marked(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case st.mark == 0 of {
+        false -> st;
+        true -> { attached: st.attached, conns: st.conns, next: st.next, waits: st.waits, clock: st.clock, ticking: st.ticking, mark: drawn_mark() }
+    }
+}
+
+fn drawn_mark() -> int64 {
+    sequence proc[mem(normal), entropy]
+        LD: lifetime <- fresh_lifetime();
+        rd: region(LD, normal) <- alloc_region(normal);
+        drawn: buf(LD, normal, uint8, 8) <- alloc_buf(rd, 8);
+        _: atom <- random_bytes(rd, drawn, 8);
+        w: uint64 <- read_buf_be64(drawn, 0)
+    produces
+        pure 1 + int_of(w shr 2, 1, 0)
+    end
+}
+
+// x as an int64, with no type conversion: bit by bit, from the low bit up (x is below 2^62).
+fn int_of(x: uint64, weight: int64, acc: int64) -> int64 {
+    case x == 0 of {
+        true -> acc;
+        false -> int_of(x shr 1, weight * 2, acc + case (x band 1) == 1 of { true -> weight; false -> 0 })
+    }
+}
+
+fn with_conns(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    { attached: st.attached, conns: conns, next: st.next, waits: st.waits, clock: st.clock, ticking: st.ticking, mark: st.mark }
+}
+
+fn with_waits(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    { attached: st.attached, conns: st.conns, next: st.next, waits: waits, clock: st.clock, ticking: st.ticking, mark: st.mark }
+}
+
+fn with_clock(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, clock: int64, ticking: boolean) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    { attached: st.attached, conns: st.conns, next: st.next, waits: st.waits, clock: clock, ticking: ticking, mark: st.mark }
+}
+
+// A new connection or listener was given the number st.next.
+fn numbered(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    { attached: st.attached, conns: conns, next: st.next + 1, waits: waits, clock: st.clock, ticking: st.ticking, mark: st.mark }
+}
+
 // The first request attaches the link to :pqc_partner.
-fn attached(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn attached(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     case st.attached of {
         true -> st;
         false -> {
@@ -158,10 +324,72 @@ fn attached(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: ac
                 me: actor_ref <- self();
                 _: boolean <- cast_registered(:pqc_partner, { op: :pqc_link_attach, id: 0, reply_to: :none, reply: me, answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
             produces
-                pure { attached: true, conns: st.conns, next: st.next, waits: st.waits }
+                pure { attached: true, conns: st.conns, next: st.next, waits: st.waits, clock: st.clock, ticking: st.ticking, mark: st.mark }
             end
         }
     }
+}
+
+// --- the clock -----------------------------------------------------------------------------------------------------
+// As :pqc_partner does: Silica gives an actor no time of day, but it has send_after. The link sends itself a tick
+// every tick_ms() milliseconds for as long as it keeps an accepted connection that is not bound, and counts the
+// ticks in clock. A connection holds the tick at which it was accepted (born). A tick carries the link's mark and
+// the count it was asked for at (from_own): a tick from anyone else, or one too many, changes nothing.
+
+// After every message: when an accepted connection is not bound and no tick is on its way, one is asked for.
+fn timed(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case st.ticking or not any_unbound(st.conns) of {
+        true -> st;
+        false -> {
+            sequence proc[concurrency]
+                me: actor_ref <- self();
+                _: timer_ref <- send_after(tick_ms(), me, { op: :pqc_tcp_tick, id: st.mark, reply_to: :none, reply: me, answer: :none, data: "", key: "", info: "", nonce: "", length: 0, key_id: st.clock } impl ActorMessage {})
+            produces
+                pure with_clock(st, st.clock, true)
+            end
+        }
+    }
+}
+
+// Whether e is an accepted connection that is not bound: the only kind that has a time, and that makes room.
+fn unbound_accepted(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }) -> boolean {
+    e.dialed == false and e.stage < 2
+}
+
+fn any_unbound(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> boolean {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> false;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case unbound_accepted(e) of {
+            true -> true;
+            false -> any_unbound(rest)
+        }
+    }
+}
+
+// A tick: every accepted connection that is not bound and whose time is up is closed and no longer kept.
+fn ticked(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    with_conns(st, in_time(st.conns, st.clock))
+}
+
+fn in_time(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], clock: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> conns;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case unbound_accepted(e) and clock - e.born > unbound_limit() of {
+            true -> {
+                _: boolean <- closed(e.ref);
+                in_time(rest, clock)
+            };
+            false -> conn_first(e, in_time(rest, clock))
+        }
+    }
+}
+
+fn closed(who: actor_ref) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(who, :close impl ActorMessage {})
+    produces
+        pure r
+    end
 }
 
 // --- starting carriers ---------------------------------------------------------------------------------------------
@@ -177,10 +405,10 @@ fn new_carrier(fd: int64) -> dangerous_actor_ref {
 }
 
 // A connection's own actor, for the carrier car, numbered n.
-fn new_wire_end(car: dangerous_actor_ref, n: int64) -> actor_ref {
+fn new_wire_end(car: dangerous_actor_ref, n: int64, mark: int64) -> actor_ref {
     sequence proc[concurrency]
         me: actor_ref <- self();
-        w: actor_ref <- spawn({ car: car, owner: me, n: n, rx: wireframe@fresh(:stream), credit: 0, out: "" }, wire_end, stack_policy(0, :keep_last_message), state_policy(:keep_state_area))
+        w: actor_ref <- spawn({ car: car, owner: me, n: n, rx: wireframe@fresh(:stream), credit: 0, out: "", mark: mark }, wire_end, stack_policy(0, :keep_last_message), state_policy(:keep_state_area))
     produces
         pure w
     end
@@ -195,43 +423,72 @@ fn opened(car: dangerous_actor_ref, owner: actor_ref, address: string) -> boolea
 }
 
 // :pqc_tcp_listen. The request waits, under the listener's number, until the carrier is bound or fails.
-fn listen_on(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn listen_on(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence proc[concurrency]
         car: dangerous_actor_ref <- new_carrier(0 - 1);
         me: actor_ref <- self();
-        d: actor_ref <- spawn({ owner: me, n: st.next }, door, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        d: actor_ref <- spawn({ owner: me, n: st.next, mark: st.mark }, door, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
         _: boolean <- opened(car, d, m.data)
     produces
-        pure { attached: st.attached, conns: st.conns, next: st.next + 1, waits: wait_first(waiting(m, st.next), st.waits) }
+        pure numbered(st, st.conns, wait_first(waiting(m, st.next), st.waits))
     end
 }
 
 // :pqc_tcp_connect. The connection is kept from now on, not up, with the request waiting on it.
-fn connect_to(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn connect_to(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence
         car: dangerous_actor_ref <- new_carrier(0 - 1);
-        w: actor_ref <- new_wire_end(car, st.next);
+        w: actor_ref <- new_wire_end(car, st.next, st.mark);
         _: boolean <- opened(car, w, m.data)
     produces
-        pure { attached: st.attached, conns: conn_first({ n: st.next, fp: "", ref: w, up: false, dialed: true }, st.conns), next: st.next + 1, waits: wait_first(waiting(m, st.next), st.waits) }
+        pure numbered(st, conn_first({ n: st.next, fp: "", ref: w, up: false, dialed: true, stage: 0, born: st.clock }, st.conns), wait_first(waiting(m, st.next), st.waits))
     end
 }
 
 // An accepted connection: its carrier and its actor are started, and it is kept, not up yet. When the link already
-// keeps as many accepted connections as it may, the new one is closed.
-fn accepted(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, fd: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+// keeps as many accepted connections as it may, the one that was accepted first among those that are not bound is
+// closed to make room (see "Room" in the header); when every one of them is bound, the new one is closed.
+fn accepted(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fd: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     case accepted_count(st.conns) >= max_accepted() of {
-        true -> turned_away(st, fd);
-        false -> kept_accepted(st, fd)
+        false -> kept_accepted(st, fd);
+        true -> made_room(st, fd, oldest_unbound(st.conns))
+    }
+}
+
+fn made_room(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fd: int64, o: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case o.found of {
+        false -> turned_away(st, fd);
+        true -> {
+            _: boolean <- closed(o.ref);
+            kept_accepted(with_conns(st, without_conn(st.conns, o.n)), fd)
+        }
+    }
+}
+
+// The accepted connection that is not bound and was accepted first: the last such in the list, which is newest
+// first.
+fn oldest_unbound(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> nothing();
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> {
+            older: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } <- oldest_unbound(rest);
+            case older.found of {
+                true -> older;
+                false -> case unbound_accepted(e) of {
+                    true -> hit(e);
+                    false -> nothing()
+                }
+            }
+        }
     }
 }
 
 // The connection is opened as any other, under the number 0, which no kept connection has, and closed at once:
 // its carrier closes the descriptor and ends, and what its actor then says of connection 0 finds nothing here.
-fn turned_away(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, fd: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn turned_away(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fd: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence proc[concurrency]
         car: dangerous_actor_ref <- new_carrier(fd);
-        w: actor_ref <- new_wire_end(car, 0);
+        w: actor_ref <- new_wire_end(car, 0, st.mark);
         _: boolean <- opened(car, w, "");
         _: boolean <- cast(w, :close impl ActorMessage {})
     produces
@@ -239,23 +496,23 @@ fn turned_away(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref:
     end
 }
 
-fn accepted_count(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]) -> int64 {
+fn accepted_count(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> int64 {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> 0;
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.dialed of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> 0;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.dialed of {
             true -> accepted_count(rest);
             false -> 1 + accepted_count(rest)
         }
     }
 }
 
-fn kept_accepted(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, fd: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn kept_accepted(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fd: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence
         car: dangerous_actor_ref <- new_carrier(fd);
-        w: actor_ref <- new_wire_end(car, st.next);
+        w: actor_ref <- new_wire_end(car, st.next, st.mark);
         _: boolean <- opened(car, w, "")
     produces
-        pure { attached: st.attached, conns: conn_first({ n: st.next, fp: "", ref: w, up: false, dialed: false }, st.conns), next: st.next + 1, waits: st.waits }
+        pure numbered(st, conn_first({ n: st.next, fp: "", ref: w, up: false, dialed: false, stage: 0, born: st.clock }, st.conns), st.waits)
     end
 }
 
@@ -266,106 +523,118 @@ fn waiting(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: a
 
 // --- events of the carriers ------------------------------------------------------------------------------------------
 
-fn listening(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64, info: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn listening(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64, info: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence
         _: boolean <- answer_waits(st.waits, n, :pqc_done, info)
     produces
-        pure without_waits(st, n)
+        pure with_waits(st, without(st.waits, n))
     end
 }
 
-fn listen_failed(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn listen_failed(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence
         _: boolean <- answer_waits(st.waits, n, :pqc_tcp_unavailable, "")
     produces
-        pure without_waits(st, n)
+        pure with_waits(st, without(st.waits, n))
     end
 }
 
-fn connection_up(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64, info: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn connection_up(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64, info: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence
         _: boolean <- answer_waits(st.waits, n, :pqc_done, info)
     produces
-        pure { attached: st.attached, conns: marked_up(st.conns, n), next: st.next, waits: without(st.waits, n) }
+        pure with_waits(with_conns(st, marked_up(st.conns, n)), without(st.waits, n))
     end
 }
 
-// A connection ended: whoever waited for it is answered, and :pqc_partner is told its peer is down, unless another
-// connection that is up holds the same fingerprint. A connection that held no fingerprint (one that was turned out,
-// too) takes no peer down with it.
-fn connection_down(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+// A connection ended: whoever waited for it is answered. :pqc_partner is told its peer is down only when the
+// connection was bound to that peer (and no other connection is): a connection that is not bound takes no peer
+// down with it, whatever fingerprint it claimed. One the link closed itself (its time was up, or it made room) is
+// no longer kept, and nothing is found for it here.
+fn connection_down(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence
-        e: { found: boolean, fp: string, ref: actor_ref } <- conn_of(st.conns, n);
-        rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] <- without_conn(st.conns, n);
-        other: { found: boolean, fp: string, ref: actor_ref } <- held_route(rest, e.fp);
+        e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } <- conn_of(st.conns, n);
+        rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- without_conn(st.conns, n);
+        other: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } <- bound_conn(rest, e.fp);
         _: boolean <- answer_waits(st.waits, n, :pqc_tcp_unreachable, "");
-        _: boolean <- case e.found and length_bytes(e.fp) > 0 and other.found == false of {
-            true -> partner_told(:pqc_link_down, e.fp, "");
+        _: boolean <- case e.found and e.stage == 2 and other.found == false of {
+            true -> partner_told(:pqc_link_down, e.fp, "", 0);
             false -> false
         }
     produces
-        pure { attached: st.attached, conns: rest, next: st.next, waits: without(st.waits, n) }
+        pure with_waits(with_conns(st, rest), without(st.waits, n))
     end
 }
 
-// A frame arrived on connection n (see "What the link learns" in the header). A frame that is not well formed is
-// dropped. A connection holds one fingerprint, the sender of its first well-formed frame, and never another: a
-// later frame from another sender is dropped.
-fn frame_arrived(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+// A frame arrived on connection n (see "What a connection may do" in the header). A frame that is not well formed
+// is dropped. A connection speaks for one fingerprint: the one it is bound to or, until it is bound, the sender of
+// its first frame that was taken. A frame from another sender is dropped.
+fn frame_arrived(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     case well_formed(f) of {
         false -> st;
-        true -> arrived_from(st, n, f, sender_of(f), conn_of(st.conns, n))
+        true -> arrived_from(st, f, sender_of(f), conn_of(st.conns, n))
     }
 }
 
-fn arrived_from(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64, f: string, fp: string, e: { found: boolean, fp: string, ref: actor_ref }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
-    case e.found of {
+fn arrived_from(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, f: string, fp: string, e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case e.found and taken(e, f) of {
         false -> st;
-        true -> case e.fp == fp of {
-            true -> delivered(st, f);
-            false -> case length_bytes(e.fp) > 0 of {
-                true -> st;
-                false -> claimed(st, n, f, fp, e.ref, holder_of(st.conns, fp))
+        true -> case length_bytes(e.fp) == 0 of {
+            true -> delivered(with_conns(st, learned(st.conns, e.n, fp)), e.n, f);
+            false -> case e.fp == fp of {
+                true -> delivered(st, e.n, f);
+                false -> st
             }
         }
     }
 }
 
-// The first well-formed frame of connection n, from fp; h is a connection that already holds fp, if there is one.
-// An accepted connection cannot claim a fingerprint that is held: it is turned out. A connection the program
-// dialed always holds what its peer says, beside any other holder: the program chose whom it dialed.
-fn claimed(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64, f: string, fp: string, who: actor_ref, h: { found: boolean, fp: string, ref: actor_ref }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
-    case h.found and dialed_conn(st.conns, n) == false of {
-        true -> turned_out(st, who, h.ref);
-        false -> delivered({ attached: st.attached, conns: learned(st.conns, n, fp), next: st.next, waits: st.waits }, f)
+// A transport frame (type 3) is taken from a connection that is bound, or that was sent a message 2 and so may
+// have a confirmation to send. From any other connection it is dropped: no session can be on it.
+fn taken(e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 }, f: string) -> boolean {
+    byte_of(f, 1) != 3 or e.stage >= 1
+}
+
+// The frame goes to :pqc_partner with the number of its connection.
+fn delivered(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    sequence
+        _: boolean <- partner_told(:pqc_link_frame, "", f, n)
+    produces
+        pure st
+    end
+}
+
+// :pqc_link_bound from :pqc_partner: the peer fp finished a handshake, and was authenticated, with a frame that
+// came on connection n. The connection is bound to fp from now on. Another connection that was bound to fp is
+// bound no longer (the peer has one session, and it is on this one): if it was accepted, its time begins again,
+// and it is closed when it is up. Nothing is done when connection n is gone, or spoke for another fingerprint.
+fn bound(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, n: int64, fp: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } <- conn_of(st.conns, n);
+    case e.found and e.up and length_bytes(fp) == 48 and e.fp == fp of {
+        false -> st;
+        true -> with_conns(st, bound_to(st.conns, n, fp, st.clock))
     }
 }
 
-fn delivered(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
-    sequence
-        _: boolean <- partner_told(:pqc_link_frame, "", f)
-    produces
-        pure st
-    end
-}
-
-// The claimant is closed and its frame dropped. The holder is sent an empty frame, which its link drops: if the
-// holder's connection is dead and nobody has noticed, the write finds that out, and the fingerprint comes free.
-fn turned_out(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, claimant: actor_ref, holder: actor_ref) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
-    sequence proc[concurrency]
-        _: boolean <- cast(claimant, :close impl ActorMessage {});
-        _: boolean <- cast(holder, (:send, segment_of("")) impl ActorMessage {})
-    produces
-        pure st
-    end
+fn bound_to(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], n: int64, fp: string, clock: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> conns;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.n == n of {
+            true -> conn_first({ n: e.n, fp: e.fp, ref: e.ref, up: e.up, dialed: e.dialed, stage: 2, born: e.born }, bound_to(rest, n, fp, clock));
+            false -> case e.stage == 2 and e.fp == fp of {
+                true -> conn_first({ n: e.n, fp: e.fp, ref: e.ref, up: e.up, dialed: e.dialed, stage: 0, born: clock }, bound_to(rest, n, fp, clock));
+                false -> conn_first(e, bound_to(rest, n, fp, clock))
+            }
+        }
+    }
 }
 
 // Whether bytes are a whole frame of the partner protocol, as pqc_frames@frame_ok says: version 1, a type from 1
-// to 7, and a body as long as the header says and no longer than a body may be.
+// to 11, and a body as long as the header says and no longer than a body may be.
 fn well_formed(f: string) -> boolean {
     case length_bytes(f) >= header_length() of {
         false -> false;
-        true -> byte_of(f, 0) == 1 and byte_of(f, 1) >= 1 and byte_of(f, 1) <= 7 and body_length(f) == length_bytes(f) - header_length() and body_length(f) <= max_body()
+        true -> byte_of(f, 0) == 1 and byte_of(f, 1) >= 1 and byte_of(f, 1) <= 11 and body_length(f) == length_bytes(f) - header_length() and body_length(f) <= max_body()
     }
 }
 
@@ -397,9 +666,9 @@ fn sender_of(f: string) -> string {
 }
 
 // :pqc_tcp_close from the program.
-fn closed_by_program(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
+fn closed_by_program(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
     sequence proc[concurrency]
-        e: { found: boolean, fp: string, ref: actor_ref } <- conn_of(st.conns, m.key_id);
+        e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } <- conn_of(st.conns, m.key_id);
         _: boolean <- case e.found of {
             true -> cast(e.ref, :close impl ActorMessage {});
             false -> false
@@ -412,18 +681,81 @@ fn closed_by_program(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref,
 
 // --- frames out --------------------------------------------------------------------------------------------------
 
-fn sent_frame(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, fp: string, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
-    sequence proc[concurrency]
-        e: { found: boolean, fp: string, ref: actor_ref } <- route_for(st.conns, fp);
+// A frame from :pqc_partner for the fingerprint fp; via is the connection the frame it answers came on, or 0 (see
+// "Which connection a frame goes to" in the header).
+fn sent_frame(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fp: string, via: int64, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case well_formed(f) of {
+        false -> st;
+        true -> case length_bytes(fp) > 0 of {
+            false -> to_one(st, newest_dialed(st.conns), "", f);
+            true -> case byte_of(f, 1) == 3 of {
+                true -> to_one(st, bound_conn(st.conns, fp), fp, f);
+                false -> case via == 0 of {
+                    true -> by_fingerprint(st, fp, f, bound_conn(st.conns, fp));
+                    false -> answered_on(st, fp, f, conn_of(st.conns, via))
+                }
+            }
+        }
+    }
+}
+
+// The frame goes to the connection e. When there is none, the frame is dropped, and :pqc_partner is told the
+// peer is down (not for an enrollment offer, which is for nobody by name).
+fn to_one(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 }, fp: string, f: string) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    sequence
         _: boolean <- case e.found of {
-            true -> cast(e.ref, (:send, segment_of(f)) impl ActorMessage {});
+            true -> wired(e.ref, segment_of(f));
             false -> case length_bytes(fp) > 0 of {
-                true -> partner_told(:pqc_link_down, fp, "");
+                true -> partner_told(:pqc_link_down, fp, "", 0);
                 false -> false
             }
         }
     produces
         pure st
+    end
+}
+
+// A handshake frame that answers a frame which came on connection e: it goes there and nowhere else. It is
+// dropped when that connection is gone or speaks for another fingerprint, and :pqc_partner is told nothing (the
+// connection had proved nothing, so its end ends nothing). A connection that is sent a message 2 (type 2) may
+// send a transport frame from then on: the confirmation.
+fn answered_on(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fp: string, f: string, e: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case e.found and e.up and e.fp == fp of {
+        false -> st;
+        true -> {
+            _: boolean <- wired(e.ref, segment_of(f));
+            case byte_of(f, 1) == 2 and e.stage == 0 of {
+                true -> with_conns(st, answered_2(st.conns, e.n));
+                false -> st
+            }
+        }
+    }
+}
+
+// A handshake frame that answers nothing (this device begins: its program sends, or :pqc_partner's clock makes a
+// call or a hail go again): it goes to the connection bound to fp (b), when there is one. Otherwise it goes only
+// where the program dialed: to the newest dialed connection that speaks for fp or, when none does, to the newest
+// dialed connection that has not spoken yet. An accepted connection that is not bound is never sent it, whatever
+// fingerprint it speaks for: anyone can open one. With nowhere to go the frame is dropped, and :pqc_partner is
+// told the peer is down.
+fn by_fingerprint(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 }, fp: string, f: string, b: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 }) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], clock: int64, ticking: boolean, mark: int64 } {
+    case b.found of {
+        true -> to_one(st, b, fp, f);
+        false -> {
+            d: { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } <- conn_with_fp(st.conns, fp, true);
+            case d.found of {
+                true -> to_one(st, d, fp, f);
+                false -> to_one(st, conn_with_fp(st.conns, "", true), fp, f)
+            }
+        }
+    }
+}
+
+fn wired(who: actor_ref, segment: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(who, (:send, segment) impl ActorMessage {})
+    produces
+        pure r
     end
 }
 
@@ -438,69 +770,63 @@ fn first_of(xs: List[string, mem(normal)]) -> string {
     }
 }
 
-// The connection a frame for fp goes to (see "Which connection a frame goes to" in the header).
-fn route_for(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], fp: string) -> { found: boolean, fp: string, ref: actor_ref } {
-    case length_bytes(fp) > 0 of {
-        false -> newest_dialed(conns);
-        true -> {
-            held: { found: boolean, fp: string, ref: actor_ref } <- held_route(conns, fp);
-            case held.found of {
-                true -> held;
-                false -> conn_with_fp(conns, "", true)
-            }
-        }
-    }
-}
-
-// The connection that is up and holds fp: one the program dialed (the newest) before one it accepted. None for
-// an empty fp.
-fn held_route(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], fp: string) -> { found: boolean, fp: string, ref: actor_ref } {
-    case length_bytes(fp) > 0 of {
-        false -> nothing();
-        true -> {
-            d: { found: boolean, fp: string, ref: actor_ref } <- conn_with_fp(conns, fp, true);
-            case d.found of {
-                true -> d;
-                false -> conn_with_fp(conns, fp, false)
-            }
-        }
-    }
-}
-
-// The newest connection that is up, dialed or accepted as asked, whose fingerprint is fp (the list is newest
-// first). An empty fp: one that holds no fingerprint yet.
-fn conn_with_fp(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], fp: string, dialed: boolean) -> { found: boolean, fp: string, ref: actor_ref } {
+// The connection that is up and bound to fp (the newest, if a binding is being replaced). None for an empty fp.
+fn bound_conn(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], fp: string) -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> nothing();
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.up and e.dialed == dialed and e.fp == fp of {
-            true -> { found: true, fp: e.fp, ref: e.ref };
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> nothing();
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.up and e.stage == 2 and length_bytes(fp) > 0 and e.fp == fp of {
+            true -> hit(e);
+            false -> bound_conn(rest, fp)
+        }
+    }
+}
+
+// The newest connection that is up, dialed or accepted as asked, that speaks for fp (the list is newest first).
+// An empty fp: one that has not spoken yet.
+fn conn_with_fp(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], fp: string, dialed: boolean) -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> nothing();
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.up and e.dialed == dialed and e.fp == fp of {
+            true -> hit(e);
             false -> conn_with_fp(rest, fp, dialed)
         }
     }
 }
 
 // The newest connection the program dialed that is up.
-fn newest_dialed(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]) -> { found: boolean, fp: string, ref: actor_ref } {
+fn newest_dialed(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> nothing();
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.up and e.dialed of {
-            true -> { found: true, fp: e.fp, ref: e.ref };
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> nothing();
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.up and e.dialed of {
+            true -> hit(e);
             false -> newest_dialed(rest)
         }
     }
 }
 
-fn nothing() -> { found: boolean, fp: string, ref: actor_ref } {
+fn nothing() -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
     sequence proc[concurrency]
         z: actor_ref <- self()
     produces
-        pure { found: false, fp: "", ref: z }
+        pure { found: false, n: 0, fp: "", ref: z, up: false, dialed: false, stage: 0 }
     end
 }
 
-fn conn_first(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] {
+fn hit(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }) -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
+    { found: true, n: e.n, fp: e.fp, ref: e.ref, up: e.up, dialed: e.dialed, stage: e.stage }
+}
+
+// Every prepend in this file is given a list made in the same call: a copy (fresh_conns, fresh_waits), or the result of a
+// call that builds its list from the empty one. Silica v0.1.6 on Linux x86-64 loses an entry otherwise. Its
+// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
+// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
+// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
+// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
+// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
+// frame that is given back. The copy has the same entries (they are not copied, only the list is).
+fn conn_first(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
     sequence proc[mem(normal)]
-        l: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] <- prepend[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)](e, rest)
+        l: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- prepend[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)](e, fresh_conns(rest))
     produces
         pure l
     end
@@ -508,71 +834,102 @@ fn conn_first(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: bo
 
 fn wait_first(w: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     sequence proc[mem(normal)]
-        l: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](w, rest)
+        l: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](w, fresh_waits(rest))
     produces
         pure l
     end
 }
 
-// --- the connections -----------------------------------------------------------------------------------------------
-
-fn conn_of(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], n: int64) -> { found: boolean, fp: string, ref: actor_ref } {
+// The same connections, and the same waiting requests, as lists of their own (see conn_first).
+fn fresh_conns(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> nothing();
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.n == n of {
-            true -> { found: true, fp: e.fp, ref: e.ref };
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> {
+            sequence proc[mem(normal)]
+                none: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- empty[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]()
+            produces
+                pure none
+            end
+        };
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> {
+            sequence proc[mem(normal)]
+                copy: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- prepend[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)](e, fresh_conns(rest))
+            produces
+                pure copy
+            end
+        }
+    }
+}
+
+fn fresh_waits(waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
+    case waits of {
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> {
+            sequence proc[mem(normal)]
+                none: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]()
+            produces
+                pure none
+            end
+        };
+        [w: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> {
+            sequence proc[mem(normal)]
+                copy: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](w, fresh_waits(rest))
+            produces
+                pure copy
+            end
+        }
+    }
+}
+
+// --- the connections -----------------------------------------------------------------------------------------------
+// A connection: its number n, the fingerprint it speaks for (fp, empty until its first frame is taken), its actor
+// (ref), whether it is up, whether the program dialed it, its stage (0: not bound; 1: not bound, and sent a
+// message 2; 2: bound to fp), and the tick at which its time began (born).
+
+fn conn_of(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], n: int64) -> { found: boolean, n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64 } {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> nothing();
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.n == n of {
+            true -> hit(e);
             false -> conn_of(rest, n)
         }
     }
 }
 
-// Whether connection n is one the program dialed.
-fn dialed_conn(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], n: int64) -> boolean {
+fn marked_up(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], n: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> false;
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.n == n of {
-            true -> e.dialed;
-            false -> dialed_conn(rest, n)
-        }
-    }
-}
-
-// A connection that holds fp (48 bytes), up or not.
-fn holder_of(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], fp: string) -> { found: boolean, fp: string, ref: actor_ref } {
-    case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> nothing();
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.fp == fp of {
-            true -> { found: true, fp: e.fp, ref: e.ref };
-            false -> holder_of(rest, fp)
-        }
-    }
-}
-
-fn marked_up(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], n: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] {
-    case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> conns;
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.n == n of {
-            true -> conn_first({ n: e.n, fp: e.fp, ref: e.ref, up: true, dialed: e.dialed }, rest);
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> conns;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.n == n of {
+            true -> conn_first({ n: e.n, fp: e.fp, ref: e.ref, up: true, dialed: e.dialed, stage: e.stage, born: e.born }, rest);
             false -> conn_first(e, marked_up(rest, n))
         }
     }
 }
 
-// Connection n holds fp from now on.
-fn learned(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], n: int64, fp: string) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] {
+// Connection n speaks for fp from now on.
+fn learned(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], n: int64, fp: string) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> conns;
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.n == n of {
-            true -> conn_first({ n: e.n, fp: fp, ref: e.ref, up: e.up, dialed: e.dialed }, rest);
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> conns;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.n == n of {
+            true -> conn_first({ n: e.n, fp: fp, ref: e.ref, up: e.up, dialed: e.dialed, stage: e.stage, born: e.born }, rest);
             false -> conn_first(e, learned(rest, n, fp))
         }
     }
 }
 
-fn without_conn(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], n: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] {
+// Connection n was sent a message 2.
+fn answered_2(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], n: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
     case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)] -> conns;
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)]] -> case e.n == n of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> conns;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.n == n of {
+            true -> conn_first({ n: e.n, fp: e.fp, ref: e.ref, up: e.up, dialed: e.dialed, stage: 1, born: e.born }, rest);
+            false -> conn_first(e, answered_2(rest, n))
+        }
+    }
+}
+
+fn without_conn(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)], n: int64) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
+    case conns of {
+        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> conns;
+        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> case e.n == n of {
             true -> rest;
             false -> conn_first(e, without_conn(rest, n))
         }
@@ -601,10 +958,6 @@ fn without(waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, 
     }
 }
 
-fn without_waits(st: { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] }, n: int64) -> { attached: boolean, conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean }, mem(normal)], next: int64, waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] } {
-    { attached: st.attached, conns: st.conns, next: st.next, waits: without(st.waits, n) }
-}
-
 // An answer goes to reply_to or, when that is :none, to reply.
 fn answer(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, outcome: atom, info: string, n: int64) -> boolean {
     sequence proc[concurrency]
@@ -619,19 +972,21 @@ fn answer(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: at
     end
 }
 
-fn partner_told(op: atom, fp: string, f: string) -> boolean {
+// To :pqc_partner: a frame (with the number n of its connection), or a fingerprint that is down.
+fn partner_told(op: atom, fp: string, f: string, n: int64) -> boolean {
     sequence proc[concurrency]
         me: actor_ref <- self();
-        r: boolean <- cast_registered(:pqc_partner, { op: op, id: 0, reply_to: :none, reply: me, answer: :none, data: f, key: fp, info: "", nonce: "", length: 0, key_id: 0 } impl ActorMessage {})
+        r: boolean <- cast_registered(:pqc_partner, { op: op, id: 0, reply_to: :none, reply: me, answer: :none, data: f, key: fp, info: "", nonce: "", length: 0, key_id: n } impl ActorMessage {})
     produces
         pure r
     end
 }
 
-fn told_serve(owner: actor_ref, op: atom, n: int64, f: string, info: string, fd: int64) -> boolean {
+// From a connection's actor, or a listener's, to serve, with the link's mark (see "the mark").
+fn told_serve(owner: actor_ref, mark: int64, op: atom, n: int64, f: string, info: string, fd: int64) -> boolean {
     sequence proc[concurrency]
         me: actor_ref <- self();
-        r: boolean <- cast(owner, { op: op, id: 0, reply_to: :none, reply: me, answer: :none, data: f, key: "", info: info, nonce: "", length: fd, key_id: n } impl ActorMessage {})
+        r: boolean <- cast(owner, { op: op, id: mark, reply_to: :none, reply: me, answer: :none, data: f, key: "", info: info, nonce: "", length: fd, key_id: n } impl ActorMessage {})
     produces
         pure r
     end
@@ -639,7 +994,7 @@ fn told_serve(owner: actor_ref, op: atom, n: int64, f: string, info: string, fd:
 
 // --- a connection: wire_end --------------------------------------------------------------------------------------
 
-fn wire_end(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom) | (:send, string) | :close, st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }) -> (:no_reply, { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }) {
+fn wire_end(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom) | (:send, string) | :close, st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }) -> (:no_reply, { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }) {
     case msg of {
         (:link_up, info: string) -> (:no_reply, was_up(st, info));
         (:rx, chunk: string) -> (:no_reply, arrived(st, chunk));
@@ -648,36 +1003,36 @@ fn wire_end(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx
         // The connection ended, and its carrier with it: serve is told, and this actor ends too (stop_self takes
         // effect when this dispatch returns), so that connections that come and go leave no actors behind.
         (:link_down, _why2: atom) -> {
-            ended: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } <- was_down(st);
+            ended: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } <- was_down(st);
             sequence proc[concurrency]
                 _: atom <- stop_self(:normal)
             produces
                 pure (:no_reply, ended)
             end
         };
-        (:send, segment: string) -> (:no_reply, flushed({ car: st.car, owner: st.owner, n: st.n, rx: st.rx, credit: st.credit, out: concat(st.out, segment) }));
+        (:send, segment: string) -> (:no_reply, flushed({ car: st.car, owner: st.owner, n: st.n, rx: st.rx, credit: st.credit, out: concat(st.out, segment), mark: st.mark }));
         :close -> (:no_reply, closing(st))
     }
 }
 
-fn was_up(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }, info: string) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
+fn was_up(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }, info: string) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
     sequence proc[concurrency]
         _: boolean <- cast(st.car, (:credit, 4) impl ActorMessage {});
-        _: boolean <- told_serve(st.owner, :pqc_tcp_up, st.n, "", info, 0)
+        _: boolean <- told_serve(st.owner, st.mark, :pqc_tcp_up, st.n, "", info, 0)
     produces
         pure st
     end
 }
 
-fn was_down(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
+fn was_down(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
     sequence
-        _: boolean <- told_serve(st.owner, :pqc_tcp_down, st.n, "", "", 0)
+        _: boolean <- told_serve(st.owner, st.mark, :pqc_tcp_down, st.n, "", "", 0)
     produces
         pure st
     end
 }
 
-fn closing(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
+fn closing(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
     sequence proc[concurrency]
         _: boolean <- cast(st.car, :close impl ActorMessage {})
     produces
@@ -685,12 +1040,12 @@ fn closing(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mod
     end
 }
 
-fn with_credit(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }, credit: int64) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
-    { car: st.car, owner: st.owner, n: st.n, rx: st.rx, credit: credit, out: st.out }
+fn with_credit(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }, credit: int64) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
+    { car: st.car, owner: st.owner, n: st.n, rx: st.rx, credit: credit, out: st.out, mark: st.mark }
 }
 
 // What waits to be written goes to the carrier, all at once, when it has a credit.
-fn flushed(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
+fn flushed(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
     case length_bytes(st.out) > 0 and st.credit > 0 of {
         false -> st;
         true -> {
@@ -698,14 +1053,14 @@ fn flushed(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mod
                 me: actor_ref <- self();
                 _: boolean <- cast(st.car, (:tx, st.out, me) impl ActorMessage {})
             produces
-                pure { car: st.car, owner: st.owner, n: st.n, rx: st.rx, credit: st.credit - 1, out: "" }
+                pure { car: st.car, owner: st.owner, n: st.n, rx: st.rx, credit: st.credit - 1, out: "", mark: st.mark }
             end
         }
     }
 }
 
 // Bytes arrived: the carrier gets its credit back, and every whole frame goes to serve.
-fn arrived(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }, chunk: string) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
+fn arrived(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }, chunk: string) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
     sequence proc[concurrency]
         _: boolean <- cast(st.car, (:credit, 1) impl ActorMessage {})
     produces
@@ -713,12 +1068,12 @@ fn arrived(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mod
     end
 }
 
-fn unframed(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string }, r: (:more, { mode: atom, expected: int64, pending: string }) | (:frame, string, { mode: atom, expected: int64, pending: string }) | (:rejected, atom)) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string } {
+fn unframed(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 }, r: (:more, { mode: atom, expected: int64, pending: string }) | (:frame, string, { mode: atom, expected: int64, pending: string }) | (:rejected, atom)) -> { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mode: atom, expected: int64, pending: string }, credit: int64, out: string, mark: int64 } {
     case r of {
-        (:more, rx1: { mode: atom, expected: int64, pending: string }) -> { car: st.car, owner: st.owner, n: st.n, rx: rx1, credit: st.credit, out: st.out };
+        (:more, rx1: { mode: atom, expected: int64, pending: string }) -> { car: st.car, owner: st.owner, n: st.n, rx: rx1, credit: st.credit, out: st.out, mark: st.mark };
         (:frame, f: string, rx2: { mode: atom, expected: int64, pending: string }) -> {
-            _: boolean <- told_serve(st.owner, :pqc_tcp_frame, st.n, f, "", 0);
-            unframed({ car: st.car, owner: st.owner, n: st.n, rx: rx2, credit: st.credit, out: st.out }, wireframe@unframe(rx2, "", max_frame()))
+            _: boolean <- told_serve(st.owner, st.mark, :pqc_tcp_frame, st.n, f, "", 0);
+            unframed({ car: st.car, owner: st.owner, n: st.n, rx: rx2, credit: st.credit, out: st.out, mark: st.mark }, wireframe@unframe(rx2, "", max_frame()))
         };
         // A stream that breaks the framing (a length beyond the largest frame) cannot be read further: it is closed.
         (:rejected, _why: atom) -> closing(st)
@@ -727,18 +1082,18 @@ fn unframed(st: { car: dangerous_actor_ref, owner: actor_ref, n: int64, rx: { mo
 
 // --- a listener: door ----------------------------------------------------------------------------------------------
 
-fn door(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom) | (:accepted, int64, string), st: { owner: actor_ref, n: int64 }) -> (:no_reply, { owner: actor_ref, n: int64 }) {
+fn door(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom) | (:accepted, int64, string), st: { owner: actor_ref, n: int64, mark: int64 }) -> (:no_reply, { owner: actor_ref, n: int64, mark: int64 }) {
     case msg of {
         (:link_up, info: string) -> {
-            _: boolean <- told_serve(st.owner, :pqc_tcp_listening, st.n, "", info, 0);
+            _: boolean <- told_serve(st.owner, st.mark, :pqc_tcp_listening, st.n, "", info, 0);
             (:no_reply, st)
         };
         (:accepted, fd: int64, _peer: string) -> {
-            _: boolean <- told_serve(st.owner, :pqc_tcp_accepted, st.n, "", "", fd);
+            _: boolean <- told_serve(st.owner, st.mark, :pqc_tcp_accepted, st.n, "", "", fd);
             (:no_reply, st)
         };
         (:link_down, _why: atom) -> {
-            _: boolean <- told_serve(st.owner, :pqc_tcp_listen_failed, st.n, "", "", 0);
+            _: boolean <- told_serve(st.owner, st.mark, :pqc_tcp_listen_failed, st.n, "", "", 0);
             (:no_reply, st)
         };
         (:rx, _c: string) -> (:no_reply, st);

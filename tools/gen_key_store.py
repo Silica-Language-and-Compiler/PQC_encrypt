@@ -44,6 +44,7 @@ PLAN = "{ op: atom, a: int64, b: int64 }"
 # big-endian words each (zero when not asked for), and the KEKs the actor holds itself (the board form only).
 KEKS = ("{ answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, "
         f"held: {TBL} }}")
+WORD = "{ ok: boolean, v: int64 }"
 
 
 KEY_STORE_KEEPS = """\
@@ -160,7 +161,8 @@ def header(form):
 //                        record is wrapped again under a new KEK, the old KEK is destroyed, and the blocks
 //                        that held the old records are released: what was wrapped under the old KEK, the
 //                        forgotten secret with it, can no longer be opened by anyone (crypto-erasure). Then
-//                        the program is answered :pqc_done.
+//                        the program is answered :pqc_done: only when the platform has said that the old KEK
+//                        is gone. If it has not, the answer is :pqc_key_store_not_erased (below).
 //   :pqc_store_restore   from the group's helper when the group has started, and from an owner when it was
 //                        started again alone. length: the kind it owns. Each record of that
 //                        kind is opened and handed to it, and then :pqc_restore_done (length 0: all are back;
@@ -169,7 +171,8 @@ def header(form):
 //                        0: one kind); data: the new records of those kinds, each its kind (1 byte), its handle
 //                        (4), its length (4) and its bytes. Every record of those kinds is replaced by these, and
 //                        every other is wrapped again, in a new generation, as a forget does. answer, id, reply_to
-//                        and reply: what to answer with, and where (:pqc_done once the change is durable).
+//                        and reply: what to answer with, and where (:pqc_done once the change is durable and the
+//                        old KEK destroyed; :pqc_key_store_not_erased as for a forget).
 // A request waits while the one before it is done: the actor does one at a time, in the order they came.
 //
 // The log. The store is the carrier's log of records, each one of
@@ -181,6 +184,18 @@ def header(form):
 // the generation before and releases the blocks below. After a crash at any point the store is either the old
 // generation (the forget was not answered) or the new one; at its start the actor destroys the KEKs of the
 // generations just below and just above the current one, which a crash may have left.
+//
+// A KEK that the platform does not destroy. The answer to a forget, and to a change of kinds, depends on the
+// platform's answer to the destroy (the wrapper reads the platform again and answers ok only when the KEK is no
+// longer there). When the platform fails it, the request is answered :pqc_key_store_not_erased and the store is
+// left like this: it is in the new generation, which is durable and does not hold the forgotten secret (its
+// owner has dropped it too, so the handle answers :pqc_unknown_key); the blocks of the old generation are
+// released; the old KEK may still be in the platform, so a copy of the old records could still be opened by
+// whoever can read both; and the store is out of use (every later request is answered
+// :pqc_key_store_unavailable) until the program starts again. At its start the actor destroys the KEK of the
+// generation just below the current one, which is that KEK, and it does not go on until the platform has said
+// that it is gone: a start at which the destroy fails leaves the store out of use again. So the store never
+// works past a KEK it could not destroy, and at most one such KEK exists, always where the next start looks.
 //
 // Checked when the store is read. Every record of the current generation is opened under its KEK when the
 // actor starts: one that fails (it was changed, or made by someone without the KEK) puts the store out of use,
@@ -436,8 +451,13 @@ fn verified(st: @STATE@, k: {KEKS}) -> @STATE@ {{
     }}
 }}
 
+// The KEKs a crash, or a destroy that failed, may have left are gone: the store is ready. If the platform did not
+// destroy them, the store stays out of use: it does not work past a KEK that should not exist.
 fn tidied(st: @STATE@, k: {KEKS}) -> @STATE@ {{
-    ready_next(in_phase(st, :ready))
+    case k.answer == :pqc_done of {{
+        true -> ready_next(in_phase(st, :ready));
+        false -> failed(st, :pqc_key_store_not_erased)
+    }}
 }}
 
 // The store is ready: the request at the head of the queue, if any, begins.
@@ -578,11 +598,23 @@ fn kept(st: @STATE@, req: {REQ}) -> @STATE@ {{
     answered_and_next({{ token: st.token, id: st.id, phase: :ready, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), first_key(st.found)), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}, req, :pqc_done)
 }}
 
-// The new generation is durable and the old KEK destroyed (plan asked for it with this :synced): the blocks
-// of the old generation are released.
+// The new generation is durable, and plan asked the platform to destroy the old KEK with this :synced: the blocks
+// of the old generation are released, and the store is in the new generation. The answer is :pqc_done only if
+// the platform said the old KEK is gone (k.answer). If it did not, the request is answered
+// :pqc_key_store_not_erased and the store goes out of use until the program starts again, when :tidy destroys
+// that KEK before anything else is done (the header, "A KEK that the platform does not destroy").
 fn rekeyed(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
     _: boolean <- to_carrier_trim(st.car, st.mark);
-    answered_and_next({{ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}, req, :pqc_done)
+    moved: @STATE@ <- {{ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }};
+    case k.answer == :pqc_done of {{
+        true -> answered_and_next(moved, req, :pqc_done);
+        false -> not_erased(moved, req)
+    }}
+}}
+
+fn not_erased(st: @STATE@, req: {REQ}) -> @STATE@ {{
+    _: boolean <- answer_program(req, :pqc_key_store_not_erased);
+    failed(done_with_head(st), :pqc_key_store_not_erased)
 }}
 
 fn on_tx_failed(st: @STATE@) -> @STATE@ {{
@@ -866,6 +898,9 @@ fn kek_words(rk: region(LK, normal), kek: buf(LK, normal, uint8, 32), w0: int64,
 // The 64 bits of v as a uint64. Silica has no type conversions: v's eight bytes, low first (bytes_of keeps the low
 // byte of each value), make an ETF SMALL_BIG_EXT of 8 digits, which the wire decoder reads in its own type. The
 // same steps whatever v is, so it carries the words of a KEK.
+//
+// The decoder cannot refuse that frame. Were it to, there is no word to give: a 0 in its place would make part of
+// a KEK zeros, and records would be sealed under a key anyone can guess. So that arm fails the actor (no_word).
 fn word_of_int(v: int64) -> uint64 {{
     sequence proc[mem(normal), transport]
         parts: List[int64, mem(normal)] <- [110, 8, 0, v, v sar 8, v sar 16, v sar 24, v sar 32, v sar 40, v sar 48, v sar 56];
@@ -873,9 +908,16 @@ fn word_of_int(v: int64) -> uint64 {{
     produces
         pure case wire_etf@dec_uint64(frame, 0) of {{
             (:ok, u: uint64, _: int64) -> u;
-            (:rejected, _: atom) -> 0
+            (:rejected, _: atom) -> no_word(v)
         }}
     end
+}}
+
+// Never answers: it fails the actor that runs it, with an integer division by zero (Silica's specification,
+// section 14.4.2; a plain function may not call fail_self, E2091). The divisor is v - v, which is 0 whatever v is.
+fn no_word(v: int64) -> uint64 {{
+    _: int64 <- 1 / (v - v);
+    0
 }}
 
 fn text_of_16(ri: region(LI, normal), drawn: buf(LI, normal, uint8, 16)) -> string {{
@@ -991,7 +1033,7 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {{
         a: int64 <- byte_at(given, i);
         b: int64 <- byte_at(token, i)
     produces
-        pure case a == b of {{ true -> 0; false -> 1 }}
+        pure (a - b) * (a - b)
     end
 }}
 
@@ -1092,6 +1134,81 @@ fn one_request(req: {REQ}) -> {QUEUE} {{
     end
 }}
 """
+
+# The table's two functions as the hosted stores have them, in place of the ones in SHARED (which the boards keep).
+TABLE_PLAIN = f"""fn with_key(keys: {TBL}, id: int64, key: string) -> {TBL} {{
+    sequence proc[mem(normal)]
+        longer: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)]({{ id: id, key: key }}, keys)
+    produces
+        pure longer
+    end
+}}
+
+fn without(keys: {TBL}, id: int64) -> {TBL} {{
+    case keys of {{
+        []: {TBL} -> keys;
+        [k: {{ id: int64, key: string }}, rest: {TBL}] -> case k.id == id of {{
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
+        }}
+    }}
+}}
+"""
+
+TABLE_OWN = f"""// Every prepend of the hosted stores is given a list made in the same call: a copy (fresh_keys), or the result of a
+// call that builds its list from the empty one. Silica v0.1.6 on Linux x86-64 loses an entry otherwise. Its
+// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
+// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
+// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
+// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
+// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
+// frame that is given back. The copy has the same entries (they are not copied, only the list is).
+fn with_key(keys: {TBL}, id: int64, key: string) -> {TBL} {{
+    sequence proc[mem(normal)]
+        longer: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)]({{ id: id, key: key }}, fresh_keys(keys))
+    produces
+        pure longer
+    end
+}}
+
+fn without(keys: {TBL}, id: int64) -> {TBL} {{
+    case keys of {{
+        []: {TBL} -> fresh_keys(keys);
+        [k: {{ id: int64, key: string }}, rest: {TBL}] -> case k.id == id of {{
+            true -> fresh_keys(rest);
+            false -> {{
+                sequence proc[mem(normal)]
+                    shorter: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)](k, without(rest, id))
+                produces
+                    pure shorter
+                end
+            }}
+        }}
+    }}
+}}
+
+// The same table as a list of its own (see with_key).
+fn fresh_keys(keys: {TBL}) -> {TBL} {{
+    case keys of {{
+        []: {TBL} -> {{
+            sequence proc[mem(normal)]
+                none: {TBL} <- empty[{{ id: int64, key: string }}, mem(normal)]()
+            produces
+                pure none
+            end
+        }};
+        [k: {{ id: int64, key: string }}, rest: {TBL}] -> {{
+            sequence proc[mem(normal)]
+                copy: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)](k, fresh_keys(rest))
+            produces
+                pure copy
+            end
+        }}
+    }}
+}}
+"""
+assert TABLE_PLAIN in SHARED
+
 MEMORY_BEHAVIOR = f"""
 // The behavior: a request with the group's token is done at once; anything else is dropped.
 fn store(msg: (:pqc, {REQ}) | (:step, int64), state: @STATE@) -> (:no_reply, @STATE@) {{
@@ -1196,6 +1313,10 @@ fn store(msg: {MSG}, state: @STATE@) -> (:no_reply, @STATE@) {{
         ra1: {{ tag: int64, value: int64, error_code: int64 }} <- case loaded of {{ true -> dangerous_pqc_platform_key@word(1); false -> none_res() }};
         ra2: {{ tag: int64, value: int64, error_code: int64 }} <- case loaded of {{ true -> dangerous_pqc_platform_key@word(2); false -> none_res() }};
         ra3: {{ tag: int64, value: int64, error_code: int64 }} <- case loaded of {{ true -> dangerous_pqc_platform_key@word(3); false -> none_res() }};
+        wa0: {WORD} <- kek_word(recreate(ra0.tag), recreate(ra0.value));
+        wa1: {WORD} <- kek_word(recreate(ra1.tag), recreate(ra1.value));
+        wa2: {WORD} <- kek_word(recreate(ra2.tag), recreate(ra2.value));
+        wa3: {WORD} <- kek_word(recreate(ra3.tag), recreate(ra3.value));
         r_gone_b: {{ tag: int64, value: int64, error_code: int64 }} <- case do_destroy_b of {{ true -> dangerous_pqc_platform_key@destroy(name_b); false -> none_res() }};
         r_create: {{ tag: int64, value: int64, error_code: int64 }} <- case do_create of {{ true -> dangerous_pqc_platform_key@create(name_b); false -> none_res() }};
         created: boolean <- clean_int(recreate(r_create.tag)) == 0;
@@ -1203,10 +1324,16 @@ fn store(msg: {MSG}, state: @STATE@) -> (:no_reply, @STATE@) {{
         rb1: {{ tag: int64, value: int64, error_code: int64 }} <- case created of {{ true -> dangerous_pqc_platform_key@word(1); false -> none_res() }};
         rb2: {{ tag: int64, value: int64, error_code: int64 }} <- case created of {{ true -> dangerous_pqc_platform_key@word(2); false -> none_res() }};
         rb3: {{ tag: int64, value: int64, error_code: int64 }} <- case created of {{ true -> dangerous_pqc_platform_key@word(3); false -> none_res() }};
+        wb0: {WORD} <- kek_word(recreate(rb0.tag), recreate(rb0.value));
+        wb1: {WORD} <- kek_word(recreate(rb1.tag), recreate(rb1.value));
+        wb2: {WORD} <- kek_word(recreate(rb2.tag), recreate(rb2.value));
+        wb3: {WORD} <- kek_word(recreate(rb3.tag), recreate(rb3.value));
         r_gone_a: {{ tag: int64, value: int64, error_code: int64 }} <- case do_destroy_a of {{ true -> dangerous_pqc_platform_key@destroy(name_a); false -> none_res() }};
         gone_a: boolean <- clean_int(recreate(r_gone_a.tag)) == 0;
         gone_b: boolean <- clean_int(recreate(r_gone_b.tag)) == 0;
-        k: {KEKS} <- {{ answer: step_answer(p.op, loaded, created, gone_a or not do_destroy_a, gone_b or not do_destroy_b or do_create), a0: clean_int(recreate(ra0.value)), a1: clean_int(recreate(ra1.value)), a2: clean_int(recreate(ra2.value)), a3: clean_int(recreate(ra3.value)), b0: clean_int(recreate(rb0.value)), b1: clean_int(recreate(rb1.value)), b2: clean_int(recreate(rb2.value)), b3: clean_int(recreate(rb3.value)), held: state.keks }}
+        had_a: boolean <- loaded and wa0.ok and wa1.ok and wa2.ok and wa3.ok;
+        had_b: boolean <- created and wb0.ok and wb1.ok and wb2.ok and wb3.ok;
+        k: {KEKS} <- {{ answer: step_answer(p.op, had_a, had_b, gone_a or not do_destroy_a, gone_b or not do_destroy_b or do_create), a0: wa0.v, a1: wa1.v, a2: wa2.v, a3: wa3.v, b0: wb0.v, b1: wb1.v, b2: wb2.v, b3: wb3.v, held: state.keks }}
     produces
         pure stepped(msg, state, k)
     end
@@ -1216,6 +1343,8 @@ fn none_res() -> {{ tag: int64, value: int64, error_code: int64 }} {{
     {{ tag: 2, value: 0, error_code: 0 }}
 }}
 
+// A wrapper's tag as a Silica value. One that cannot be recreated is -1, which is no tag the wrapper gives: every
+// caller compares the tag with 0 (ok), so it counts as a failure.
 fn clean_int(r: (:ok, int64) | (:rejected, atom)) -> int64 {{
     case r of {{
         (:ok, v: int64) -> v;
@@ -1223,7 +1352,22 @@ fn clean_int(r: (:ok, int64) | (:rejected, atom)) -> int64 {{
     }}
 }}
 
-// Whether the platform did what was asked. A KEK that cannot be had is :pqc_key_store_no_platform_key.
+// One word of a KEK, from the wrapper's answer to word(i): ok only when its tag is 0 and both the tag and the
+// value could be recreated. A KEK is used only when all four of its words are ok (had_a, had_b above), so a word
+// the wrapper did not give (tag 1: the thread holds no KEK) or that Silica could not read never stands in a KEK
+// as a 0; the step is then answered :pqc_key_store_no_platform_key.
+fn kek_word(tag: (:ok, int64) | (:rejected, atom), value: (:ok, int64) | (:rejected, atom)) -> {WORD} {{
+    case tag of {{
+        (:rejected, why: atom) -> {{ ok: false, v: 0 }};
+        (:ok, t: int64) -> case value of {{
+            (:rejected, why: atom) -> {{ ok: false, v: 0 }};
+            (:ok, v: int64) -> {{ ok: t == 0, v: v }}
+        }}
+    }}
+}}
+
+// Whether the platform did what was asked. A KEK that cannot be had is :pqc_key_store_no_platform_key, and so is
+// one that could not be destroyed, here: tidied and rekeyed, which asked for the destroy, say what follows.
 fn step_answer(op: atom, loaded: boolean, created: boolean, gone_a: boolean, gone_b: boolean) -> atom {{
     case op of {{
         :load -> case loaded of {{ true -> :pqc_done; false -> :pqc_key_store_no_platform_key }};
@@ -1336,7 +1480,7 @@ def render(form, behavior):
         common = answers + section(SHARED, "// ---- the token, the table and the queue ----", "fn no_request(")
         text = header(form) + MEMORY_BEHAVIOR + "\n" + common
     else:
-        text = header(form) + behavior + SHARED + HOSTED_CARRIER.replace("{{", "{").replace("}}", "}")
+        text = header(form) + behavior + SHARED.replace(TABLE_PLAIN, TABLE_OWN) + HOSTED_CARRIER.replace("{{", "{").replace("}}", "}")
     owner_of = "\n".join(f"        {kind} -> {name};" for kind, name in form["owner_of"]) + f"\n        _: int64 -> {form['default_owner']}"
     return with_transport(text.replace("@STATE@", st).replace("@REF@", form["ref"]).replace("@NAME@", form["name"]).replace("@OWNER_OF@", owner_of))
 

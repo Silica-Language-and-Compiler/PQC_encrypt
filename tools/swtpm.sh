@@ -10,6 +10,9 @@
 # The key store's KEKs (docs/key-store.md) are kept in the TPM's NV memory, so a swtpm's state folder holds
 # them: keep it for as long as the store. A swtpm protects nothing a real TPM would: its state is a file. It is how to run, and
 # test, the Linux key store on a machine with no TPM, such as a Raspberry Pi; see docs/key-store.md.
+#
+# A program reads PQC_TPM_TCTI only when it was built to: tools/build_app.sh with PQC_TPM_TCTI_FROM_ENV=1, as the
+# Makefile builds the tests. A program built without it uses the machine's TPM and never this one.
 set -euo pipefail
 
 die() { echo "swtpm.sh: $*" >&2; exit 1; }
@@ -77,5 +80,5 @@ case "${1:-}" in
         rm -rf "$dir"
         exit $status
         ;;
-    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

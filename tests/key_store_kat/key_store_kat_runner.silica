@@ -16,9 +16,12 @@
 -}
 
 // The actor that runs the test of the key store (docs/key-store.md) through :pqc_session and :pqc_signer, whose
-// secrets it keeps under kinds 1 and 2, each owner numbering its handles from 1. The program is run twice
-// on the same store (pqc_keys.sildat in the working directory, its KEKs in the Keychain); what the first run keeps
-// and forgets, the second must find kept and forgotten.
+// secrets it keeps under kinds 1 and 2, each owner numbering its handles from 1. The program is run four times
+// on the same store (pqc_keys.sildat in the working directory, its KEKs in the Keychain or the TPM); what the
+// first run keeps and forgets, the second must find kept and forgotten. The second run leaves the store empty, so
+// the third makes the first run's requests again, against a platform that does not destroy a KEK
+// (PQC_KEK_TEST_KEEP, make key_store_kat), and the fourth the second's, on what the third left (expected.py says
+// what those two must show: a forget that is not answered :pqc_done, and the store in use again after a start).
 //
 // A line is
 //   <request id> <operation> from <the actor that answered>: <answer> handle=<handle> data=<n> bytes
@@ -30,7 +33,8 @@
 //   2 to 4     three identities, handles 1, 2 and 3: each answered only when its record is durable
 //   5          identity 1 forgotten: every other record is wrapped again under a new KEK, and the old KEK destroyed
 //   6, 7       1 is gone, 2 is there
-//   8          pqKK begun from identity 2 to identity 3's key: the identity kept is one that works
+//   8          pqKK begun from identity 2 to identity 3's key: the identity kept is one that works. The
+//              handshake's handle is not kept, and is not counted from the identities': it is 2^32 or more
 //   9, 10      two ML-DSA-87 key pairs, signer handles 1 and 2 (beside the session's 1 to 3)
 //   11         signer key 1 forgotten
 //   12, 13     key 2 signs; key 1 is gone
@@ -188,11 +192,33 @@ fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer:
         print(": ");
         print(atom_name(answer.answer));
         print(" handle=");
-        _: atom <- print_int64(answer.key_id);
+        _: atom <- show_handle(answer.key_id);
         print(" data=");
         _: atom <- print_int64(length_bytes(answer.data));
         o: atom <- println(" bytes")
     produces
         pure o
+    end
+}
+
+// A handle the key store keeps (an identity, a signing key) counts up from 1, is the same after a restart, and is
+// printed. Any other (the handshake of request 8) begins at a number its actor draws each time it starts, 2^32 or
+// more, so that it is never one the store gives back, nor one from before a restart: that is all the line says.
+fn show_handle(handle: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- case handle >= 4294967296 of {
+            true -> shown_text("2^32 or more");
+            false -> print_int64(handle)
+        }
+    produces
+        pure :pqc_done
+    end
+}
+
+fn shown_text(text: string) -> atom {
+    sequence proc[device_io]
+        print(text)
+    produces
+        pure :pqc_done
     end
 }

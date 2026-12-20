@@ -41,7 +41,7 @@ Actors (--actors):
   hasher         :pqc_hasher        PqcDigests  SHA-384 and SHA-512, the hashes of CNSA 2.0
   kem            :pqc_kem           PqcKeys     ML-KEM-1024 key generation, encapsulation and decapsulation; keeps decapsulation keys; hands shared secrets to :pqc_key_deriver [brings key_deriver]
   key_deriver    :pqc_key_deriver   PqcKeys     keeps secrets under handles; HKDF and HMAC with SHA-384 or SHA-512; hands derived keys to :pqc_cipher [brings cipher]
-  partner        :pqc_partner       PqcKeys     the partner protocol: frames, sessions with listed and temporary peers, enrollment, the controller's commands [brings session, signer]
+  partner        :pqc_partner       PqcKeys     the partner protocol: frames, sessions with listed and temporary peers, enrollment, the controller's commands [brings session, signer, kem, key_deriver]
   session        :pqc_session       PqcKeys     PQNoise handshakes pqKK and pqIK (ML-KEM-1024, AES-256-GCM, SHA-512) and the sessions they establish; keeps identities, handshakes and sessions by handle
   signer         :pqc_signer        PqcKeys     ML-DSA-87 key generation, signing and verification; keeps private keys by handle
 Function modules (--functions, nucleo only):
@@ -172,7 +172,8 @@ group's helper asks each store to give each of its owners their records back, ki
    **Linking on Linux.** The same two archives, the platform pack's from
    `platforms/linux/dangerous_exposure_source/platform_key/silica_pqc_platform_key.c` (it needs the tpm2-tss
    headers: `libtss2-dev`), and `-ltss2-esys -ltss2-tctildr`. `tools/build_app.sh` stops with an error on a machine
-   where no TPM 2.0 answers; such a machine runs a software TPM and names it in `PQC_TPM_TCTI` (docs/key-store.md).
+   where no TPM 2.0 answers; such a machine runs a software TPM, names it in `PQC_TPM_TCTI`, and builds with
+   `PQC_TPM_TCTI_FROM_ENV=1`, without which a program does not read that variable (docs/key-store.md).
 
 2. **Start the extension, then wait for it.** Register the failure reporter first, whichever way you start it.
 
@@ -260,9 +261,9 @@ The buffer functions are called as `module@function`. Two rules of the current c
 |---|---|
 | `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension's root and waits with `PqcReady`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
-| `key_store_kat` | macOS and Linux: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run twice on one store). |
+| `key_store_kat` | macOS and Linux: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run four times on one store); a forget whose key-encryption key the platform does not destroy is answered `:pqc_key_store_not_erased`, and the store is in use again after the next start. |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
-| `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. |
+| `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. Not part of `make test`: the Nucleo is not currently supported (README, "Supported platforms"). |
 
 ## Adding an actor to the extension
 

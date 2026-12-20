@@ -204,7 +204,7 @@ These calls are the ones of the PQNoise authors' own implementation (the Go pack
 - **A direction's key is used for at most 2^32 messages** (decided 2026-12-10). That is the bound of NIST SP 800-38D for an AES-GCM key, and `:pqc_session` enforces it: after 4,294,967,296 messages sealed, or opened, under one key it answers `:pqc_noise_session_used_up`, and the program starts a new session. The buffer functions of `pqc_pqnoise` keep only Noise's own limit, the counter 2^64 - 1. No test reaches 2^32 messages, so the actor's refusal is not exercised.
 - **The byte format is the Noise-style one, and that is accepted** (decided 2026-12-10). The paper's proofs are over its abstract form; the format here is the one both independent implementations use.
 - **SEEC stays the simple form** (decided 2026-12-10): AES-256 on each 16-byte block of the random bytes, not a wide-block mode.
-- **One handle, then the session.** A handshake's handle names the session once the handshake is done. A handshake that fails is over and its handle is forgotten; a request that is merely wrong (out of turn, a bad length) changes nothing.
+- **One handle, then the session.** A handshake's handle names the session once the handshake is done. A responder's handshake that fails is over and its handle is forgotten; an initiator's stays as it was through a message 2 that does not open, so that a false one cannot end it (2026-12-19); a request that is merely wrong (out of turn, a bad length) changes nothing.
 - **Erasing.** The ephemeral decapsulation key, the copy of the long-term key and the SEEC key are cleared from the handshake state as soon as the last step that needs them is done, and the whole state is cleared by `Split` or by a failed step.
 
 ### What protects each payload
@@ -217,7 +217,7 @@ From Table 2 of the paper, where a message's number is its stage. It is the same
 | Payload of message 2 | everyone but the holder of the initiator's long-term key who also holds the ephemeral key | Yes, once the initiator has erased the ephemeral key, which it does on reading message 2 | Yes: the initiator knows the responder wrote it | No: it answers one ephemeral key |
 | Transport messages | everyone but the two parties | Yes | Yes, in both directions, once the responder has opened its first | No: each opens once, in order |
 
-- An application that puts something in the payload of message 1 that must be used only once, such as a token, **must refuse repeats itself**. In pqIK the same weak protection is all that covers the initiator's long-term public key on its way.
+- An application that puts something in the payload of message 1 that must be used only once, such as a token, **must refuse repeats itself** (`:pqc_partner` does, with its watchword: "The watchword"). In pqIK the same weak protection is all that covers the initiator's long-term public key on its way.
 - The responder writes the payload of message 2 before it knows who the initiator is. Only the holder of the initiator's key can read it, but the responder should put nothing there that is meant for a peer it has authenticated.
 
 ### What the handshake and the session do not include
@@ -253,7 +253,7 @@ The controller sends its commands over its own authenticated session with each d
 | `trust_list` | Replaces the list of peers it may talk to: each peer's identity, ML-KEM public key, ML-DSA public key if the peer signs, and permissions |
 | `rekey` | Ends a named session, or all of them, and starts new handshakes |
 | `revoke` | Removes a peer and ends any session with it at once |
-| `new_controller` | Replaces the controller pin with a new controller's key. This is how the role moves to another device |
+| `new_controller` | Replaces the controller pin with a new controller's key. This is how the role moves to another device. The trust list is emptied, and every session the old controller authorised (its own, listed peers', temporary peers') ends |
 | `wipe` | Erases the device's keys and pins. The device must then be enrolled again |
 
 The controller also sends trust lists to both sides of any pair it approves, so each knows the other's public key before their first handshake.
@@ -300,11 +300,11 @@ A frame is what a link carries. Every integer is big-endian.
 | Bytes | Field |
 |---|---|
 | 1 | version, 1 |
-| 1 | type: 1 pqKK message 1, 2 message 2, 3 transport message, 4 enrollment offer, 5 enrollment answer, 6 refusal, 7 pqIK message 1 (a temporary peer) |
+| 1 | type: 1 pqKK message 1 with its tag, 2 message 2, 3 transport message, 4 enrollment offer, 5 enrollment answer, 6 refusal, 7 pqIK message 1 (a temporary peer) after the device's watchword, 8 call, 9 challenge, 10 hail (a temporary peer), 11 watchword |
 | 48 | the sender's fingerprint |
-| 8 | the session number, which the initiator draws at random (0 in frames 4 and 5) |
+| 8 | the session number, which the initiator draws at random (0 in frames 4, 5, 9 and 11) |
 | 4 | the length of the body |
-| n | the body: a PQNoise message, an enrollment record, or one byte for a refusal |
+| n | the body: a PQNoise message (message 1 of pqKK followed by a tag of 48 bytes; message 1 of pqIK after the watchword's 8 bytes), an enrollment record, one byte for a refusal, nothing for a call or a hail, an ML-KEM-1024 ciphertext for a challenge, 8 bytes for a watchword |
 
 A body is at most 65,535 bytes, Noise's limit, so a frame is at most **65,597 bytes**. That replaces the 4,096
 of "The link interface", which is too small for one handshake message (3,152 to 4,736 bytes, and more with a
@@ -312,7 +312,8 @@ token). A link that needs smaller pieces cuts a frame and joins it again itself,
 
 A refusal's byte says why: 1 the sender is not trusted, 2 the device is busy with another handshake, 3 the device
 is already enrolled, 4 there is no such session, 5 the token is not good. A refusal is not authenticated: anyone
-can send one. It ends only a handshake that has not finished, which anyone on the path could stop anyway.
+who has seen a session number can send one. So it ends nothing, neither a session nor a handshake: see "What a
+frame can do" and "Time".
 
 **The header is bound to the handshake.** The prologue of every handshake is
 `"PQC_encrypt partner v1" ‖ initiator fingerprint ‖ responder fingerprint ‖ session number`, so a handshake whose
@@ -321,13 +322,18 @@ is not authenticated by itself: changing it only sends the message to a session 
 
 **The link.** It attaches itself with `:pqc_link_attach` and gives the partner every frame it receives as
 `:pqc_link_frame`. The partner casts `:pqc_link_send` to it with the frame and the fingerprint it is for (empty
-for "whoever is on the cable", in enrollment). Which connection a fingerprint is on is the link's business; it
-learns that from the sender field of the frames it carries. When it loses a peer it says `:pqc_link_down`.
+for "whoever is on the cable", in enrollment). When it loses a peer it says `:pqc_link_down`. A link that keeps
+several connections which anyone can open (the TCP link) names the connection of every frame it gives the
+partner (`key_id`); the partner sends what it answers back with that number, and when a handshake is finished and
+the peer authenticated it tells the link that the connection is that peer's (`:pqc_link_bound`). That is the only
+thing a link is told about who is on a connection: a frame's sender field proves nothing. A link with one cable
+names no connection (0), and none of this concerns it.
 
 ### What a transport message carries
 
 Its plaintext begins with one byte, the channel: 0 a program's data, 1 a controller command, 2 the answer to a
-command, 3 the initiator's confirmation. So a program's message is at most 65,518 bytes.
+command, 3 the initiator's confirmation, 4 a probe and 5 its answer (both empty; see "Time"). So a program's
+message is at most 65,518 bytes.
 
 The initiator sends a **confirmation**, an empty message on channel 3, as soon as its handshake is finished. That
 is the responder's stage 3 (see "Security properties"), so the responder knows who called at once and does not
@@ -338,15 +344,158 @@ and obeys nothing from that session, and messages waiting for that peer stay wai
 
 - **pqKK** between devices whose trust lists hold each other, and between a device and its controller. Message
   1 and message 2 carry empty payloads.
-- **One session per peer.** If two devices begin at once, the handshake begun by the device whose fingerprint is
-  lower, byte by byte, goes on, and the other is abandoned.
-- **A responder takes one handshake at a time.** It refuses message 1 from a fingerprint that is neither its
-  controller's nor in its trust list before any ML-KEM work (refusal 1), and message 1 while another handshake is
-  under way (refusal 2). A forged message 1 from a listed fingerprint still costs a decapsulation and two
-  encapsulations, but only one at a time.
+- **One session per peer.** A device begins a handshake with a peer only when it holds nothing with that peer.
+  If two devices begin at once, the handshake begun by the device whose fingerprint is lower, byte by byte, goes
+  on: the lower device drops the other's message 1, and the higher keeps its own handshake until the lower's is
+  confirmed, and abandons it then.
+- **A pqKK handshake begins with a call**, so that the responder reads message 1 only from the peer itself: see
+  "The call" below. A responder refuses a call and a message 1 from a fingerprint that is neither its controller's
+  nor in its trust list before any work (refusal 1). Listed peers' handshakes are read side by side, at most one
+  for each peer.
+- **What a message waits for.** A message for a peer with no session waits while a handshake is under way that
+  the device began, or that a listed peer began (which is held only once its tag was checked, so it is the
+  peer's). It does not wait for a temporary peer's handshake: a pqIK message 1 proves nothing until its
+  confirmation opens, and anyone who has hailed the device has its watchword and can make it hold one for a
+  moment under any fingerprint, a listed peer's and the controller's included. Before 2026-12-19 (second review)
+  such a frame, arriving just before the program's message, left the message waiting with no handshake of the
+  device's own and no answer. Now the device begins its handshake as if the unproved one were not there, and
+  whatever ends a handshake a peer began without a session (it failed, or its time is up) lets what waited begin
+  one or be answered.
 - A transport message that does not open is dropped, and the session goes on (as `:pqc_session` does).
 - A session ends when the program ends it, when the link loses the peer, on `rekey` or `revoke`, when a trust list
-  no longer holds the peer, on `wipe`, and when either side restarts. Nothing of a session is kept.
+  no longer holds the peer, on `new_controller` (everything the old controller authorised: see "Commands from the
+  controller") and `wipe`, when either side restarts (or `:pqc_session` alone: the partner forgets a session
+  that `:pqc_session` no longer has when a seal or an open in it says so, and tells the listener), and
+  when a new handshake with the same peer is finished and authenticated, and when the peer does not answer a probe
+  inside it ("Time"). Nothing of a session is kept.
+
+#### The call: a challenge before message 1
+
+PQNoise's message 1 can be made by anyone who has the two public keys. The responder learns who made it only from
+the confirmation, after it has done the ML-KEM work and holds a handshake. Until 2026-12-19 that left three things
+to someone on the link who holds no key: keeping the responder busy; putting a false handshake in the place of a
+peer's real one before its confirmation (one unconfirmed handshake is held for a peer); and, where a device held
+no session with a peer, making its messages for that peer wait for a confirmation that never came. A clock alone
+does not close them (whoever sends again after each limit keeps them open), so the handshake has two frames more,
+before PQNoise's and outside it:
+
+```
+initiator                                              responder
+  call (8): session number, no body             →
+                                                ←      challenge (9): ct (1,568 bytes)
+  message 1 (1): PQNoise message 1 ‖ tag (48)   →
+                                                ←      message 2 (2)
+  confirmation (3, channel 3)                   →
+```
+
+- The **challenge** is an ML-KEM-1024 ciphertext the responder encapsulated to the caller's long-term key, the
+  one its controller listed. It makes one for a fingerprint when that fingerprint first calls, and sends the same
+  one to every call until a message 1 has used it or its time is up: a challenge lasts 16 ticks from the
+  fingerprint's first call, and is also forgotten when a check under it finds its key gone from
+  `:pqc_key_deriver` (which was started again). The next call has a new one made. So a call, which anyone can send, costs the responder nothing
+  but sending 1,630 bytes, at most 4 times a second for one fingerprint.
+- The **tag** is HMAC-SHA-384 over the session number and PQNoise's message 1, under a key derived with
+  HKDF-SHA-384 from the challenge's shared secret (salt `"PQC_encrypt partner v1 call"`, info the initiator's
+  fingerprint and then the responder's, 48 bytes). Only the holder of the caller's decapsulation key can make it.
+- The responder checks the tag first, with one HMAC, and drops a message 1 that fails: no ML-KEM work, no
+  handshake, nothing waits and nothing gives way. When the tag is good it forgets the challenge, so neither that
+  message 1 nor a recording of it is taken again, and reads the message as before.
+- The initiator sends its call again every second until message 2 is read. A false challenge costs it one
+  decapsulation and a message 1 that its peer drops; it answers at most 4 between two calls.
+- PQNoise is as published: the same two messages, prologue and keys. The handshake's own authentication does not
+  rest on the tag; the tag only decides whether the responder spends anything on a message 1. The algorithms are
+  CNSA 2.0's (ML-KEM-1024, HKDF and HMAC with SHA-384). The secrets are where the extension keeps secrets
+  (`:pqc_kem`, `:pqc_session`, `:pqc_key_deriver`); `:pqc_partner` handles ciphertexts, tags and handles.
+- pqIK has no call. The responder does not know a temporary peer's key before it has read message 1, so there is
+  nothing to encapsulate to: it reads one pqIK message 1 at a time (refusal 2 for another meanwhile; the caller
+  hails again every second and sends its message 1 again when it is answered). It has the watchword instead (next).
+
+#### The watchword: a recorded message 1 of pqIK
+
+PQNoise reads a recorded message 1 again, and a token is good until an epoch passes it. Without more, every message 1
+a temporary peer ever sent could be sent again by anyone and would be read and found good; before 2026-12-19 such a
+recording took the place of that peer's handshake that waited for its confirmation (specification §12.5.4).
+
+- The device has a **watchword**: a random number it draws when it starts. A temporary peer **hails** (type 10) and
+  is sent it (type 11); message 1 goes after the watchword in the frame (type 7), and the watchword is the last
+  part of the handshake's prologue. PQNoise's pqIK is as published.
+- The device reads a pqIK message 1 only when the frame's watchword is its own now and it has not taken that message
+  before. It remembers, for the watchword of now, the fingerprint and session number of each message 1 whose token
+  was good; with 32 remembered it draws a new watchword and forgets them, since the watchword refuses them then. A
+  restart draws another. So the memory is 32 entries of 56 bytes, nothing is kept in a store, and a message 1 the
+  device took once is never read again.
+- No handshake of a temporary peer gives way to another: a message 1 with a good token is held beside that
+  fingerprint's session and beside one other handshake that waits (a third is refused, 2), and becomes the session
+  when its confirmation opens.
+- A memory of what was read cannot do this alone and stay bounded (what it forgets is good again, or what fills it
+  locks the peer out, and a restart empties it); giving way only on confirmation stops the displacement but lets
+  recordings fill the places of handshakes that wait; a counter needs both sides to keep state. The specification
+  gives the reasons in full.
+
+#### Time
+
+Silica gives an actor no clock, but it has `send_after`: `:pqc_partner` sends itself a tick every second while it
+holds something that has a time, and counts them (specification §12.5.3).
+
+- A handshake a device began ends by itself when message 2 is not read within 8 ticks: what waited for it is
+  answered `:pqc_partner_no_answer`.
+- A handshake a peer began is forgotten when its confirmation does not open within 12 ticks; messages that waited
+  for it then begin a handshake of the device's own.
+- A challenge kept for a caller is forgotten after 16 ticks, with its key, whether or not it was used or even
+  finished: a caller still calling is sent a new one.
+- At the start, when `:pqc_session` has not been given its identities back yet as the partner asks for the
+  device's key, the partner asks again every tick until it is answered.
+- **A refusal ends nothing.** One that names a handshake the device began is noted, and its reason is given with
+  `:pqc_partner_no_answer` if the handshake then runs out of time. A false refusal costs nothing; a true one costs
+  the program 8 seconds.
+- **The probe.** Refusal 4 with a session's number may be true (the peer was started again) or anyone's. The
+  device asks the peer inside the session: an empty message on channel 4, which a peer that has the session
+  answers on channel 5. An answer that opens can only be the peer's, and then the program hears nothing. If none
+  opens within 4 ticks the session is ended and the listener is told (`:pqc_partner_no_session`). It is ended
+  rather than left because whatever was sent in it afterwards would be read by nobody; ended, the next message to
+  a peer the device may call begins a new handshake, and a temporary peer's program calls again. Only silence
+  causes this, so someone who can only add frames to the link cannot. One probe is out at a time for a session,
+  and at most one goes a second.
+
+#### What a frame can do
+
+Frames come from a link, and whoever can reach the link can send any frame under any fingerprint, having seen
+every frame. Nothing such a frame says ends or replaces a session (decided 2026-12-19; before, a message 1 under a
+peer's fingerprint replaced its session at once, and refusal 4 with the session's number ended it, so anyone on
+the network could cut a device off from its controller whenever they liked), and nothing it says stops a
+handshake or makes a message wait (the call and the limits of time, the same day):
+
+- **Message 1 ends nothing, and a false one is not read.** Without the tag of the challenge it is dropped. With
+  it, while the device has a session or a handshake of its own with that peer, it is read and answered as a
+  handshake *beside* it. The session goes on carrying messages. The new session takes its place only when the
+  initiator's **confirmation** opens in it, which is the moment the responder knows who began it. A device holds
+  at most one such unconfirmed handshake for a peer: the peer's later message 1 takes the place of its earlier
+  one. A message 1 that repeats the session number of something held with that peer is dropped.
+- **A message 2 that does not open ends nothing.** `:pqc_session` reads message 2 in a copy of the handshake, and
+  the handshake stays as it was when the message is not the responder's; the responder's own is read when it comes.
+- **A message that does not open ends nothing**, whether altered, sent again, out of order or forged. It is
+  dropped. `:pqc_session` moves no counter for it (Noise's rule: a failed decryption leaves the nonce where it
+  was), so the message that is due still opens. A frame that names no session of that peer is dropped too.
+- **A refusal ends nothing** ("Time").
+- **A device that lost a session says so with a handshake, not a refusal.** A device that is started again holds
+  no sessions, while its peers still do. When a transport message arrives from a peer it holds nothing with, and
+  it may talk to that peer (its controller, a listed peer), it begins a handshake with it. The peer can check
+  that, and replaces its old session when the new one is finished. Only for a peer it cannot call (a temporary
+  peer, a stranger) does it still answer refusal 4, which that peer checks with a probe.
+
+What is left to someone who can read the link and put frames on it without a key is work in proportion to the
+frames sent, which ends when they do: one HMAC for a false message 1, a decapsulation for a false challenge (at
+most 4 a second, and only at a device that is calling), at most two for a false message 2, one for a pqIK message
+1. Two things beyond that. Someone who, after every call of a handshake and before the responder's challenge
+arrives, puts 4 false challenges on the link keeps that one handshake from being answered for as long as they
+keep it up; the program is told after 8 seconds and sends again. The same goes for a temporary peer's call and
+a false watchword after each of its hails. A recorded pqIK message 1 that the device took does nothing. One it
+never took (the link lost it, or the device was busy until the caller gave up) is read once if it is sent while
+the watchword is the same, and holds one of that fingerprint's two places for at most 12 seconds; someone who
+holds a temporary peer's token and public key can hold both places with messages 1 of their own, which cannot be
+confirmed, for as long as they send them. Neither takes the place of a session or a handshake. A session depends on no frame being lost, because its counters are
+implicit: a link that loses one reports the peer down, and someone who can remove frames from a link can stop
+anything on it.
 - There is no limit on how many sessions are held, as in `:pqc_session`; the link or the program limits
   connections.
 
@@ -364,7 +513,8 @@ The signature is pure ML-DSA-87 (FIPS 204) with the context `PQC_encrypt token v
 ML-DSA-87 key, which the device was given with its pin. A token is 6,260 bytes.
 
 - **The handshake is pqIK** (frame type 7), with the token as the payload of message 1. The token is thus
-  encrypted, so an eavesdropper does not learn the temporary peer's key, which is what pqIK is for.
+  encrypted, so an eavesdropper does not learn the temporary peer's key, which is what pqIK is for. The peer
+  hails the device first and makes message 1 with the device's watchword ("The watchword").
 - **The device checks**, after reading message 1 (one decapsulation) and before any other ML-KEM work: that the
   key message 1 carried hashes to the frame's sender fingerprint; that the token names its controller and that
   same key; that its epoch is not past the token's last epoch; and the signature (through `:pqc_signer`). A device
@@ -387,13 +537,21 @@ On the bench, over a cable, as "Identities and enrollment" says. Frames 4 and 5 
 safety is the cable's.
 
 1. The controller sends an **offer**: its encapsulation key, the length of its ML-DSA-87 public key (2 bytes,
-   0 or 2,592) and the key, and a random 8-byte enrollment number.
-2. A device that is set up and has no pin keeps the controller's keys as its **pin**, its epoch at 0, and only
-   when that is durable answers with its encapsulation key, the same number, and its manifest (at most 2,048
+   0 or 2,592) and the key, a random 8-byte enrollment number, and **its epoch** (8 bytes).
+2. A device that is set up and has no pin keeps the controller's keys as its **pin**, with the offer's epoch as
+   its own, and only when that is durable answers with its encapsulation key, the same number, and its manifest (at most 2,048
    bytes, given by the program at setup). A device that has a pin refuses an offer (refusal 3). Only `wipe` and
    `new_controller` change the pin.
 3. The controller checks the number, records the device in its registry, and tells its program the device's
    fingerprint and manifest.
+
+**Why the offer carries the epoch (2026-12-19, second review).** A token is good at a device until that device's
+epoch passes the token's last epoch, and a device's epoch moves only with a command to it. A device that began at
+0 therefore took every token its controller had ever signed, including those the controller had long ended at the
+devices it had then, until its first command. Now it begins where its controller is. What is left: a token whose
+last epoch the controller itself has not reached is good at a newly enrolled device, as at any device the
+controller has not commanded since; and an offer is not authenticated (its safety is the cable's), so whoever can
+enroll the device chooses its epoch as it chooses its controller.
 
 ### Commands from the controller
 
@@ -407,12 +565,52 @@ the device's own, and keeps the new epoch before it answers.
 | 1 `trust_list` | a count (4 bytes), then for each peer its encapsulation key (1,568) and its permissions (8) | replaces the trust list; sessions with peers no longer listed end |
 | 2 `rekey` | empty for all, or a fingerprint | those sessions end; new ones begin when there is something to send |
 | 3 `revoke` | a fingerprint | removed from the list; its session ends |
-| 4 `new_controller` | the new controller's encapsulation key, then the length of its ML-DSA-87 key (2 bytes) and the key | the new pin; the epoch starts again from 0; the session with the old controller ends after the answer |
-| 5 `wipe` | empty | the device's identity is forgotten in `:pqc_session` and in the store, and its pin, epoch and trust list in the partner store; every session ends. It must be set up and enrolled again |
+| 4 `new_controller` | the new controller's encapsulation key, then the length of its ML-DSA-87 key (2 bytes) and the key, then the new controller's epoch (8 bytes) | the new pin; the epoch becomes the new controller's; the trust list is emptied; after the answer, everything the old controller authorised ends (below) |
+| 5 `wipe` | empty | the device's pin, epoch and trust list are emptied in the partner store, then every session ends and its identity is forgotten in `:pqc_session` and erased in the key store; the answer follows (below). It must be set up and enrolled again |
+
+**What `new_controller` ends.** The trust list and the tokens were the old controller's decisions, and before
+2026-12-19 they outlasted it: a temporary peer under an old token, and every listed peer, kept its session and
+its deliveries until a restart (the epoch began again at 0, so no token's last epoch was passed). Now the device
+keeps the new pin, the new controller's epoch (which the command carries, for the reason an offer does: the program
+of the old controller gives it with `:pqc_controller_move`) and an empty trust list together, and when that is durable it answers, tells its
+listener (`:pqc_partner_obeyed`, command 4), and forgets the old controller's session, every session and
+unfinished handshake with a listed peer, and every one of a temporary peer it took. Messages of the program that
+waited for those peers are answered `:pqc_partner_ended`. A session the device began itself as another device's
+temporary peer stays (that device's controller authorised it), and so do a controller's sessions with the devices
+it enrolled. Until the new controller sends a trust list, the device talks to the new controller only. A token of
+the old controller's is refused (5) from then on, since its signature is not the new controller's.
 
 The device answers each command on channel 2 of the same session: the command, its epoch, and one byte, 0 done,
-1 the epoch is old, 2 the command is malformed, 3 the store failed. The answer to `wipe` is sealed before the
-identity is forgotten.
+1 the epoch is old, 2 the command is malformed, 3 the store failed.
+
+**A change the store refuses (2026-12-19, second review).** The device makes a command's change in its own memory
+and writes it to the partner store, and the answer waits for the store. Before, when the store refused, the
+memory kept the change: a trust list and an epoch the store did not have, a new controller's key under the old
+one's fingerprint with an empty list, or no record at all after a setup that failed on an enrolled device, which
+then heard nothing until it was started again. Now a refusal is answered (3) and the device reads its records back
+from the store, as when it starts, so that it goes on with what the store has. While it reads, it is not ready
+(`:pqc_key_store_not_ready`; frames are dropped, so a command that arrives in that moment is not answered, and the
+controller's program sends it again). If the store cannot give the records back, it is out of use (a change it
+wrote and could not finish, docs/key-store.md), and the device says so to every request
+(`:pqc_key_store_unavailable`) until the program starts again.
+
+**`wipe` is answered when it is done.** Before, the answer "done" was sealed first, and the two erasures were sent
+without waiting for either: the controller took the device off its registry and the listener was told
+`:pqc_partner_wiped` even when the key store answered that the identity was not erased. Now:
+
+1. the partner store empties the device's records. If it refuses, the answer is 3, and the device is as it was, or
+   out of use until the program starts again (and wiped then) when the store wrote the change and could not
+   destroy the old records' key;
+2. the device ends every session and forgets its pin, list and identity, and `:pqc_session` forgets the identity
+   and has the key store erase it. The controller's session is kept aside for the answer, and nothing else;
+3. when the key store answers `:pqc_done`, the answer is 0 and the listener is told `:pqc_partner_wiped`. When it
+   answers anything else (`:pqc_key_store_not_erased`: the identity is out of use, but the platform did not destroy
+   the key it was wrapped under), the answer is 3 and the listener's event carries the key store's answer in the
+   place of `:pqc_partner_wiped`. The device is wiped in either case.
+
+So the controller is told "done" only for a wipe that is complete, and keeps a device it was answered 3 for in its
+registry: it cannot tell a device that is as it was from one that is wiped and whose medium may still give the
+identity up, and its operator must see to the device before dropping it.
 
 ### What is kept, and where
 
@@ -444,13 +642,18 @@ To `:pqc_partner`, from the device's program:
 | `:pqc_partner_listen` | the answer route (`reply_to`, or `reply`) | `:pqc_done`; from then on messages and events go there |
 | `:pqc_partner_send` | `key`: a peer's fingerprint; `data`: the message | `:pqc_done` once the frame is with the link, after a handshake if one was needed |
 | `:pqc_partner_call` | `key`: the device's encapsulation key; `info`: a token; `data`: the message | as `:pqc_partner_send`, as a temporary peer |
-| `:pqc_partner_end` | `key`: a peer's fingerprint | `:pqc_done`; the session is forgotten |
+| `:pqc_partner_end` | `key`: a peer's fingerprint | `:pqc_done`; the session and any handshake with the peer are forgotten |
 | `:pqc_partner_status` | | `data`: the device's fingerprint; `key`: the pin's; `length`: the epoch; `info`: the listed fingerprints |
 
 What the listener is sent: `:pqc_partner_received` (`key` the sender, `data` the message, `length` the
 permissions; `answer` `:pqc_done` from a listed peer or the controller, `:pqc_partner_temporary` from a temporary
 one), and `:pqc_partner_event` (`answer` `:pqc_partner_enrolled`, `:pqc_partner_obeyed` with the command in
-`length`, or `:pqc_partner_wiped`).
+`length`, `:pqc_partner_wiped` (a wipe that is complete; the key store's own answer in its place when the identity
+was not confirmed erased), or `:pqc_partner_no_session` with the peer in `key`: the peer did not answer a
+probe inside its session, or `:pqc_session` no longer has it, and the session is ended; a refusal alone never
+causes it). A message whose handshake
+is not answered within 8 seconds is answered `:pqc_partner_no_answer` (`length`: the reason of a refusal that came
+for it, or 0); there is no `:pqc_partner_refused` any more.
 
 To `:pqc_controller`, from the controller's program:
 
@@ -462,37 +665,76 @@ To `:pqc_controller`, from the controller's program:
 | `:pqc_controller_trust` | `key`: a device; `data`: the fingerprints of the enrolled devices it may talk to; `length`: their permissions | the device's answer |
 | `:pqc_controller_rekey` | `key`: a device; `data`: empty or a fingerprint | the device's answer |
 | `:pqc_controller_revoke` | `key`: a device; `data`: a fingerprint | the device's answer |
-| `:pqc_controller_move` | `key`: a device; `data`: the new controller's encapsulation key; `info`: its ML-DSA-87 key | the device's answer |
-| `:pqc_controller_wipe` | `key`: a device | the device's answer; on `:pqc_done` the device leaves the registry |
+| `:pqc_controller_move` | `key`: a device; `data`: the new controller's encapsulation key; `info`: its ML-DSA-87 key; `length`: the new controller's epoch now (what its `:pqc_controller_devices` answers) | the device's answer |
+| `:pqc_controller_wipe` | `key`: a device | the device's answer; on `:pqc_done` the device leaves the registry, on `:pqc_controller_device_store_failed` it stays |
 | `:pqc_controller_drop` | `key`: a device | `:pqc_done`; the device leaves the registry without being told (a lost device) |
-| `:pqc_controller_token` | `key`: the temporary peer's encapsulation key; `length`: permissions; `key_id`: how many more commands it survives (0: it ends at a device with the next command there) | `data`: the token |
+| `:pqc_controller_token` | `key`: the temporary peer's encapsulation key; `length`: permissions; `key_id`: how many more commands it survives (0: it ends at a device with the next command there), 0 to 65,535, any other being refused `:pqc_controller_malformed` | `data`: the token |
 
 ### Tests
 
 `tests/partner_actor_kat` (`make partner_actor_kat`): one program, the extension behind a link on standard input and
 output, and `driver.py`, which plays everything outside it with the Python references of the other tests (PQNoise,
 checked against Clatter; ML-KEM-1024; ML-DSA-87) and nothing from `lib/`. So frames, prologues, commands and tokens are
-checked against a second implementation written from this document. Two scenarios, 57 checks, each scenario with a
-restart of the program:
+checked against a second implementation written from this document. Three scenarios, 106 checks, each scenario
+with at least one restart of the program:
 
-- **A device.** Setup; enrollment and a second offer refused; the controller's session and every command, with an
-  old epoch and a malformed one; a session each way with a listed peer, the confirmation first; a stranger, a busy
-  responder, crossed handshakes; a temporary peer with a good token and with each kind of bad one; a token ended by a
-  command; revoke; after a restart, the pin, the epoch and the trust list back and a peer's session working;
-  new_controller; wipe, after which the identity is gone.
+- **A device.** Setup; enrollment at the controller's epoch, a token the controller had ended before it refused,
+  and a second offer refused; the controller's session and every command, with an
+  old epoch and a malformed one; a session each way with a listed peer, the device's call, the challenge and the tag
+  of its message 1, the confirmation first; a stranger; two listed peers at once; crossed handshakes; what someone
+  on the link without a key sends, after each of which the session must still carry a message each way (calls,
+  message 1 under a peer's fingerprint with no tag and with a false one, a session's own message 1 again, refusals
+  with a session's number, which the peer's answer to the probe makes come to nothing, a transport message again,
+  altered and out of order); the same against handshakes: a false message 1 between a peer's message 1 and its
+  confirmation, one where there is no session and a message is then sent, refusals and a false message 2 with the
+  number of a handshake the device began; a pqIK message 1 under a listed peer's fingerprint just before a
+  message for that peer, which must not wait for it; the link losing a peer in the middle of that peer's own
+  handshake, which must stay; a challenge answered after its 16 ticks, and the new one; the limits of time: a handshake nobody answers, a peer's handshake that
+  is never confirmed, a probe that is not answered, after which the session is ended, the listener told, and the
+  next message begins a new handshake; a peer's new handshake, which takes the session's place only once confirmed,
+  the newest only; temporary peers: each kind of bad token, a busy responder, a good token, and a message 1 under
+  the peer's fingerprint that carries no good token and must not put its handshake aside; the watchword: a
+  message 1 with another watchword, a recorded message 1 sent again while the peer has a session and while its new
+  handshake waits, two handshakes that wait side by side and a third refused, the watchword changed after 32
+  handshakes and after a restart, and the program as a temporary peer (its hail, its message 1 with the watchword
+  it was given, and message 1 made again for another watchword); a token ended by a
+  command; revoke; after a restart, the pin, the epoch and the trust list back, a message in a lost session
+  answered with a new handshake, and a peer's session working;
+  a link that names connections (answers go back with the frame's connection, and the link is told whose it is
+  only once the confirmation opens); new_controller, after which a listed peer's session and a temporary peer's
+  are ended, the trust list is empty and its peer refused, the epoch is the new controller's and a token it had
+  ended is refused, also after a restart; wipe, after which the identity is gone.
 - **A controller.** Setup; two enrollments; a trust list, rekey and revoke sent in a session with the right epochs,
   and the devices' answers back; an unknown device refused; a token checked field by field and its signature
-  verified; after a restart, the registry and the epoch back; move, wipe and drop.
+  verified; after a restart, the registry and the epoch back, and an offer that carries that epoch; move (with
+  the new controller's epoch), wipe and drop.
+- **Stores that fail.** A device whose platform does not destroy a KEK (the wrapper's test hook, as
+  `key_store_kat` uses): a wipe the partner store cannot finish is answered 3 and the listener is not told of a
+  wipe; the device then says its store is out of use and does not go on; a handle that is not kept is 2^32 or
+  more and another after a restart; an identity the key store cannot erase
+  is not answered done; started with both stores out of use, `:pqc_partner` and `:pqc_session` both answer
+  `:pqc_key_store_unavailable`, not "not set up" or "unknown key"; started again with the stores in use, the
+  device has what its store kept.
 
 `tests/tcp_link_kat` (`make tcp_link_kat`): three programs over TCP on 127.0.0.1, a controller and two devices, with
-nothing between them but the link. 24 checks: the controller enrolls both devices and gives each a trust list naming
+nothing between them but the link. 36 checks: the controller enrolls both devices and gives each a trust list naming
 the other, in sessions over TCP; one device connects to the other and they exchange messages, each delivered from the
 right fingerprint with the right permissions; a closed connection is reported, a message with no connection is
 refused, and a new connection carries a new handshake. Then the test connects to the links' ports itself, as anyone
-on the network can: a connection that claims a connected peer's fingerprint is turned out and the peer still gets its
-messages; a short frame does not make a connection forget its fingerprint; an enrollment offer goes only where the
-controller dialed; a link keeps no more than 32 accepted connections; and neither a connection that is reset nor a
-dial that fails ends the program.
+on the network can: a connection that speaks for a connected peer's fingerprint gets none of its session; a transport
+frame from a connection that finished no handshake is dropped; a short frame changes nothing; a stranger that speaks
+for a peer's fingerprint is sent none of the calls and hails the device makes to that peer; a peer that has only
+opened a connection cannot be called (link down, at once), and its own call is answered there; two devices that
+dial each other and begin at once settle on one session; a stranger that speaks
+for a peer's fingerprint while the peer is away does not shut it out when it comes. The test is also a temporary
+peer, with a token of the controller's and the references' PQNoise: its handshake is finished on its own connection
+although a stranger spoke for its fingerprint first, what the device sends it goes to that connection and to no
+other, and a frame on it under another fingerprint is dropped. A stranger's call passes the link and is refused by
+the partner; an enrollment offer goes only where the controller dialed; 40 strangers cannot fill the link (the
+first of them make room for the last, and the bound connections stay and carry messages); the strangers that stayed
+are closed after 30 seconds whatever they send, and the bound connection is not; ticks and connection ends that
+the device's own program sends the link are not taken (no connection is closed or lost); and neither a connection
+that is reset nor a dial that fails ends the program.
 
 ### The TCP link
 
@@ -503,28 +745,88 @@ Nothing it carries is secret to it, and a frame that is changed on the way fails
 prologue; plain TCP is enough below the protocol, and the link adds no cryptography. What is left to the link is
 that peers stay reachable. A listener on `listen:any:<port>` can be reached from every network the host is on, and
 whoever connects has proved nothing: the partner refuses frames from anyone it does not trust, but the link has
-already had to decide where that connection's frames go and what is sent to it. Its rules (docs/specification.md
-§12.4.1 has them in full, with what an unauthenticated connection can and cannot do):
+to decide where that connection's frames go and what is sent to it.
 
-- **A connection holds one fingerprint**, the sender of its first well-formed frame, and never another. A frame that
-  is not well formed (too short, a wrong version or type, a body length that is not the length of the rest) is
-  dropped before the partner sees it and changes nothing; a frame from another sender is dropped.
-- **First come, first kept.** An accepted connection that claims a fingerprint another connection holds is turned
-  out: its frame is dropped and it is closed. So a stranger cannot take a connected peer's frames, cannot put a
-  forged message 1 before the partner in that peer's name (which would end the peer's session), and cannot end the
-  session by leaving.
-- **The program's dials are trusted, accepted connections are not.** A dialed connection is never turned out. A
-  frame for a fingerprint goes to a connection that holds it, a dialed one first; with none, to the newest dialed
-  connection that holds no fingerprint yet. An enrollment offer (no fingerprint) goes to the newest dialed
-  connection, so a controller connects to a device and then enrolls it, and nobody who connects to the controller
-  can receive the offer and be enrolled in the device's place.
-- **At most 32 accepted connections.** One more is closed at once.
+**Decision (2026-12-19): the link works by connection,** as protocols with one session to a connection do. Until
+then it routed by the sender field of each frame, first come first kept, and three things were left: a stranger
+could hold the fingerprint of a peer that was not connected and shut it out when it came; 32 idle connections
+filled the link; and a dialed peer was believed. The link cannot check a fingerprint, but the partner can, by
+finishing a handshake, so the partner now tells the link which connection a handshake was finished on
+(`:pqc_link_bound`), and the link's rules are (docs/specification.md §12.4.1 has them in full, with what an
+unauthenticated connection can and cannot do):
 
-What remains: a stranger can hold the fingerprint of a peer that is not connected, and cut that peer off for as long
-as it stays; it can fill the 32 connections; and it can enroll a device that has no controller yet, if it reaches
-the device's port first. The first two need the partner to tell the link which connection finished a handshake,
-which is not built. So a listening port belongs behind a firewall or on a trusted network, and enrollment on a
-network where only the controller reaches the device.
+- **A connection is nobody until a handshake is finished on it.** Then it is bound to that peer's fingerprint. A
+  peer's session traffic (transport frames) goes to its bound connection and to no other, and only the end of a
+  bound connection is reported to the partner (`:pqc_link_down`).
+- **Answers go back where the question came from.** Every frame goes to the partner with its connection's number,
+  and the partner's answer (a challenge, a watchword, a refusal, message 2) returns on that connection. So a
+  peer's handshake is answered on the peer's own connection, whoever else says it is that peer.
+- **A connection speaks for one fingerprint,** its binding or, before that, the sender of its first frame; other
+  senders' frames on it are dropped. Speaking for a fingerprint reserves nothing: any number of connections may,
+  and none is turned out. A frame that is not well formed is dropped before the partner sees it.
+- **No transport frame from a connection that cannot have a session:** one is taken only from a bound connection,
+  or from one that was sent a message 2 and may be confirming.
+- **Time and room.** An accepted connection that is not bound after 30 seconds is closed. The link keeps 32
+  accepted connections; one more makes it close the unbound connection that was accepted first, and only when all
+  32 are bound is the newcomer closed. Refusing newcomers instead would let 32 idle connections, reopened whenever
+  they time out, keep every peer out for good; closing the oldest lets a peer in at once, and it loses its place
+  only if 32 more connections arrive before its handshake is finished. A peer has one bound connection (a new
+  handshake on another moves the binding), so authenticated peers cannot be pushed out.
+- **The program's dials.** With no bound connection, what the device begins with (its calls and hails) goes only
+  where the program dialed: to the dialed connection that speaks for the fingerprint, or to one that has not spoken
+  (a program dials a peer and then speaks to it), and never to an accepted connection, whatever fingerprint it
+  speaks for. With no dialed connection the program is answered `:pqc_partner_link_down`. An enrollment offer (no fingerprint) goes to the newest dialed connection, so a
+  controller connects to a device and then enrolls it, and nobody who connects to the controller can receive the
+  offer and be enrolled in the device's place.
+
+The retired rules: "first come, first kept" (a second claimant was turned out), the empty frame sent to a holder
+to find a dead connection, and "a dialed connection is never turned out". The binding does their work without
+their cost.
+
+What remains: someone who connects 32 times faster than a peer's handshake takes keeps new peers out for as long
+as they keep it up (a firewall limits connections by address); someone on
+the path, who can hold a peer's frames back and replay them on a connection of their own, can have that
+connection bound, and gains nothing over dropping the frames (they also see every frame's header, which is not
+encrypted: who calls whom, when, and the session number); and a stranger can enroll a device that has no
+controller yet, if it reaches the device's port first. So enrollment belongs on a network where only the
+controller reaches the device.
+
+**Decision (2026-12-19, later): what a device begins goes only where its program dialed.** Until then a call or a
+hail with no bound connection went to every connection that spoke for the fingerprint, so that two peers who began
+at once over one connection found each other. So a stranger who connected and sent one frame under a peer's
+fingerprint was sent the device's calls and hails to that peer: it learned from the device itself that the device
+was calling that peer, when, and the session number, and could time false challenges and watchwords by it. Now such
+a frame goes to the peer's bound connection or to a dialed one, and a stranger is sent nothing the device begins.
+
+- **Two peers that begin at once** still settle on one session. Each one's call goes out on the connection its own
+  program dialed and is answered on the connection it arrives on. The partner with the lower fingerprint drops the
+  other's message 1, as before, so the lower one's handshake is finished, on the connection the lower one dialed,
+  and both links bind that one. When only one of the two has dialed, the other's call has nowhere to go: its
+  program is answered `:pqc_partner_link_down` and its handshake forgotten, and the dialer's handshake is finished:
+  `:pqc_link_down` ends the session with a peer and a handshake the device began with it, and leaves a handshake
+  that peer began and has not confirmed, which lives on the peer's own connection. (Before 2026-12-19, second
+  review, it ended that too: when the answer came between the dialer's message 1 and its confirmation, the
+  dialer's handshake was lost with it, and its first message with it.)
+- **What is given up:** a device cannot begin a handshake with a peer over a connection that peer opened, while
+  the peer says nothing. If the program has dialed that peer, the call goes there. If not, the program is answered
+  `:pqc_partner_link_down` at once, as with no connection (before, it waited for `:pqc_partner_no_answer` when an
+  unbound connection spoke for the peer). It dials the peer, or sends again once the peer has begun.
+- **Unchanged:** a dialed connection that has not spoken is still sent the first frames for a peer. Only the
+  program opens such a connection, so no stranger can place one; whoever answers at the dialed address does learn
+  of the call. With several dialed connections that have not spoken, the first call goes to the newest, and goes
+  again a second later.
+
+**The link's own messages (2026-12-19, second review).** A connection's actor and a listener's tell the link what
+happens (`:pqc_tcp_up`, `:pqc_tcp_frame`, `:pqc_tcp_down`, `:pqc_tcp_listening`, `:pqc_tcp_listen_failed`,
+`:pqc_tcp_accepted`), and the link sends itself its tick (`:pqc_tcp_tick`). They are the link's own actors, not
+Silica's carrier, so they can carry something of the link's: the link draws a random number when it handles its
+first message, the **mark**, gives it to every actor it starts, and takes those messages only with it. Before, any
+actor of the program could send them: a frame no connection brought, the end of a peer's connection, and ticks,
+each of which also began a tick stream of its own that never ended, so that the 30 seconds shrank for good. A tick
+now also carries the count it was asked for at, and only that one is taken. The program starts the link with
+`mark: 0`. What passes between the link and `:pqc_partner` (`:pqc_link_send`, `:pqc_link_bound`, `:pqc_link_frame`,
+`:pqc_link_down`, `:pqc_link_attach`) has no mark, since the two share no secret: no actor of the program may send
+those (docs/developer-responsibilities.md, section 7).
 
 A program that uses the link drops the failure reports of the link's connections (`:normal`, and the carrier's
 `(:explicit, :link_lost)`, `(:explicit, :link_timeout)`, `(:explicit, :link_unavailable)`): a program that ends on
@@ -661,7 +963,7 @@ These apply to every design here. Those marked **(clusters)** apply to the clust
 5. On the Nucleo, write the UART link. (The pack's ML-KEM, SHA-512 and Keccak are done and tested on the board; HMAC and HKDF could be made smaller if the protocol needs the room.) Test Nucleo to ESP32-S3 bridge to pix.
 6. ~~Write LMS verification.~~ Done: `pqc_lms`, tested on macOS, Linux AArch64 and the Nucleo. It is offered to hardware makers and nothing else in this plan uses it: there is no firmware command (see "Firmware").
 7. Add ML-DSA signing to the ESP32-S3 pack.
-8. Have `tools/package.py` read `pack.json`, and lay variants over packs.
+8. Have `tools/package.py` read `pack.json`, and lay variants over packs. **Deferred (2026-12-19)** with the boards, which are not currently supported.
 
 ## Open questions
 

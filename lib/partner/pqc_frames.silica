@@ -29,7 +29,7 @@
 use pqc_numbers, pqc_sha512, pqc_strings;
 
 export frame/4, frame_ok/1, frame_type/1, frame_sender/1, frame_session/1, frame_body/1, max_body/0;
-export fingerprint/1, prologue/3, same_bytes/2, lower/2, be/2, be_at/3, piece/3, joined/1, random_number/0;
+export fingerprint/1, prologue/3, prologue_ik/4, same_bytes/2, lower/2, be/2, be_at/3, piece/3, joined/1, random_number/0;
 export cat2/2, cat3/3, cat4/4, cat5/5, cat6/6, cat7/7, cat8/8;
 export token_body/4, token_ok/1, token_signed/1, token_signature/1, token_controller/1, token_key/1;
 export token_permissions/1, token_last_epoch/1, token_context/0, refusal/1;
@@ -59,7 +59,7 @@ fn frame(kind: int64, sender: string, session: int64, body: string) -> string {
 fn frame_ok(f: string) -> boolean {
     case length_bytes(f) >= header_length() of {
         false -> false;
-        true -> be_at(f, 0, 1) == 1 and frame_type(f) >= 1 and frame_type(f) <= 7 and be_at(f, 58, 4) == length_bytes(f) - header_length() and be_at(f, 58, 4) <= max_body()
+        true -> be_at(f, 0, 1) == 1 and frame_type(f) >= 1 and frame_type(f) <= 11 and be_at(f, 58, 4) == length_bytes(f) - header_length() and be_at(f, 58, 4) <= max_body()
     }
 }
 
@@ -107,6 +107,17 @@ fn fingerprint(ek: string) -> string {
 fn prologue(initiator: string, responder: string, session: int64) -> string {
     sequence proc[mem(normal), transport]
         parts: List[string, mem(normal)] <- ["PQC_encrypt partner v1", initiator, responder, be(session, 8)];
+        p: string <- join_bytes(parts)
+    produces
+        pure p
+    end
+}
+
+// The prologue of a pqIK handshake (a temporary peer's): the same, and then the watchword of the device that is
+// called, as it was when message 1 was made (8). A message 1 made for another watchword does not open.
+fn prologue_ik(initiator: string, responder: string, session: int64, word: int64) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- ["PQC_encrypt partner v1", initiator, responder, be(session, 8), be(word, 8)];
         p: string <- join_bytes(parts)
     produces
         pure p
