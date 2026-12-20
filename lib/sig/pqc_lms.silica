@@ -54,7 +54,7 @@
 // itself, with the index advanced by the result of a leaf function that does one step. The compiler turns that self
 // call into a jump, so the recursion runs in constant stack.
 
-use pqc_sha256;
+use pqc_numbers, pqc_sha256;
 
 export verify_n32/8, verify_n24/8;
 
@@ -64,7 +64,7 @@ fn byte_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(w, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
@@ -72,14 +72,14 @@ fn get(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i
     sequence proc[mem(normal)]
         v: uint32 <- read_buf_be32(w, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u32(v)
     end
 }
 
 // Writes the low byte of v to w[i]. Returns 1.
 fn put(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(w, i, to_uint8(v % 256))
+        _: atom <- write_buf(w, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
@@ -87,7 +87,7 @@ fn put(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i
 
 fn set(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- write_buf_be32(w, i, to_uint32(v))
+        _: atom <- write_buf_be32(w, i, pqc_numbers@u32_of(v))
     produces
         pure :pqc_done
     end
@@ -95,9 +95,50 @@ fn set(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i
 
 fn set16(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- write_buf_be16(w, i, to_uint16(v % 65536))
+        _: atom <- write_buf_be16(w, i, pqc_numbers@u16_of(v % 65536))
     produces
         pure :pqc_done
+    end
+}
+
+// One byte copied, as a uint8: no other type comes between. Each returns 1.
+fn moved_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), from: int64, to: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, to, read_buf(w, from))
+    produces
+        pure 1
+    end
+}
+
+fn moved_in(rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, to, read_buf(sig, i))
+    produces
+        pure 1
+    end
+}
+
+fn moved_p60(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, 112 + i, read_buf(pub, i))
+    produces
+        pure 1
+    end
+}
+
+fn moved_p52(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, 112 + i, read_buf(pub, i))
+    produces
+        pure 1
+    end
+}
+
+fn moved_o(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> int64 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(w, to, read_buf(out, i))
+    produces
+        pure 1
     end
 }
 
@@ -105,7 +146,7 @@ fn set16(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n),
 fn copy_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), from: int64, to: int64, n: int64) -> atom {
     case n <= 0 of {
         true -> :pqc_done;
-        false -> copy_w(rw, msg_n, w, from + 1, to + 1, n - put(rw, msg_n, w, to, byte_w(rw, msg_n, w, from)))
+        false -> copy_w(rw, msg_n, w, from + 1, to + 1, n - moved_w(rw, msg_n, w, from, to))
     }
 }
 
@@ -113,46 +154,22 @@ fn copy_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)
 fn copy_in(rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> atom {
     case i >= sig_n of {
         true -> :pqc_done;
-        false -> copy_in(rs, sig_n, sig, rw, msg_n, w, to, i + put(rw, msg_n, w, to + i, byte_s(rs, sig_n, sig, i)))
+        false -> copy_in(rs, sig_n, sig, rw, msg_n, w, to, i + moved_in(rs, sig_n, sig, rw, msg_n, w, to + i, i))
     }
-}
-
-fn byte_s(rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), i: int64) -> int64 {
-    sequence proc[mem(normal)]
-        v: uint8 <- read_buf(sig, i)
-    produces
-        pure to_int64(v)
-    end
 }
 
 fn copy_pub60(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> atom {
     case i >= 60 of {
         true -> :pqc_done;
-        false -> copy_pub60(rp, pub, rw, msg_n, w, i + put(rw, msg_n, w, 112 + i, byte_p60(rp, pub, i)))
+        false -> copy_pub60(rp, pub, rw, msg_n, w, i + moved_p60(rp, pub, rw, msg_n, w, i))
     }
-}
-
-fn byte_p60(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), i: int64) -> int64 {
-    sequence proc[mem(normal)]
-        v: uint8 <- read_buf(pub, i)
-    produces
-        pure to_int64(v)
-    end
 }
 
 fn copy_pub52(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> atom {
     case i >= 52 of {
         true -> :pqc_done;
-        false -> copy_pub52(rp, pub, rw, msg_n, w, i + put(rw, msg_n, w, 112 + i, byte_p52(rp, pub, i)))
+        false -> copy_pub52(rp, pub, rw, msg_n, w, i + moved_p52(rp, pub, rw, msg_n, w, i))
     }
-}
-
-fn byte_p52(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), i: int64) -> int64 {
-    sequence proc[mem(normal)]
-        v: uint8 <- read_buf(pub, i)
-    produces
-        pure to_int64(v)
-    end
 }
 
 // The parameters of the current level.
@@ -464,19 +481,15 @@ fn h_final(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), ro: region(L
     pqc_sha256@final(rc, cx, ro, out)
 }
 
-fn byte_o(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> int64 {
-    sequence proc[mem(normal)]
-        v: uint8 <- read_buf(out, i)
-    produces
-        pure to_int64(v)
-    end
-}
-
 // Copies the first n bytes of the digest (n = 32 or 24: SHA-256 or SHA-256/192) to w[to ..].
 fn out_to_w(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> atom {
-    case i >= n_of(rw, msg_n, w) of {
+    out_to_w_upto(ro, out, rw, msg_n, w, to, i, n_of(rw, msg_n, w))
+}
+
+fn out_to_w_upto(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64, stop: int64) -> atom {
+    case i >= stop of {
         true -> :pqc_done;
-        false -> out_to_w(ro, out, rw, msg_n, w, to, i + put(rw, msg_n, w, to + i, byte_o(ro, out, i)))
+        false -> out_to_w_upto(ro, out, rw, msg_n, w, to, i + moved_o(ro, out, rw, msg_n, w, to + i, i), stop)
     }
 }
 

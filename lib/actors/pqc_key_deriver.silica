@@ -33,14 +33,16 @@
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
 //
 // Requests (a request is cast; the answer is cast back to the actor named in reply_to or, when reply_to is :none, to the reference in reply, with op and id echoed)
-//   :pqc_hkdf_extract_sha384/512     key_id: the input keying material; data: the salt (may be empty).
+//   :pqc_hkdf_extract_sha384/512     key_id: keying material; data: the salt (may be empty).
 //                                    Keeps the PRK. Answer key_id: its handle.
-//   :pqc_hkdf_expand_sha384/512      key_id: a PRK (48 or 64 bytes); info: the context; length: bytes wanted.
-//                                    Keeps the output. Answer key_id: its handle.
-//   :pqc_derive_cipher_key_sha384/512  key_id: a PRK; info: the context. Expands to a 32-byte AES-256 key
-//                                    and hands it to :pqc_cipher. Answer key_id: its handle there.
-//   :pqc_hmac_sha384/512             key_id: the key; data: the message. Answer data: the tag.
-//   :pqc_hmac_verify_sha384/512      key_id: the key; data: the message; info: the tag to check.
+//   :pqc_hkdf_expand_sha384/512      key_id: a PRK of that hash; info: the context; length: bytes wanted, 32 or more.
+//                                    Keeps the output, as keying material. Answer key_id: its handle.
+//   :pqc_derive_cipher_key_sha384/512  key_id: a PRK of that hash; info: the context. Expands to a 32-byte AES-256
+//                                    key and hands it to :pqc_cipher. Answer key_id: its handle there.
+//   :pqc_derive_mac_key_sha384/512   key_id: a PRK of that hash; info: the context. Expands to a MAC key as long as
+//                                    the hash's output (48 or 64 bytes) and keeps it. Answer key_id: its handle.
+//   :pqc_hmac_sha384/512             key_id: a MAC key of that hash; data: the message. Answer data: the tag.
+//   :pqc_hmac_verify_sha384/512      key_id: a MAC key of that hash; data: the message; info: the tag to check.
 //                                    Answer :pqc_done or :pqc_hmac_tag_mismatch.
 //   :pqc_forget_key                  key_id: a handle. Removes that secret from this actor.
 //
@@ -51,15 +53,52 @@
 // the extension's own actors. A program cannot make one, because it does not have the token: a message marked
 // as a hand-over without it is answered :pqc_unknown_operation and nothing is kept.
 //
+// Every secret is kept for one purpose
+//   A secret is kept with the purpose it was made for, and a request that names a secret of another purpose is
+//   answered :pqc_wrong_key_purpose. There are three purposes here, and a fourth in :pqc_cipher:
+//     keying material   a shared secret from :pqc_kem, or the output of :pqc_hkdf_expand_*.
+//                       Taken by :pqc_hkdf_extract_* only.
+//     a PRK             the output of :pqc_hkdf_extract_*. Taken by :pqc_hkdf_expand_*, :pqc_derive_cipher_key_*
+//                       and :pqc_derive_mac_key_* only.
+//     a MAC key         the output of :pqc_derive_mac_key_*. Taken by :pqc_hmac_* and :pqc_hmac_verify_* only.
+//     a cipher key      the output of :pqc_derive_cipher_key_*. It is not kept here: :pqc_cipher keeps it.
+//   :pqc_forget_key takes a secret of any purpose. So a program gets a MAC key by deriving one from a PRK, as it
+//   gets a cipher key, and nothing is ever derived from a MAC key.
+//
+//   Why. Tags are the only bytes computed from a secret that this actor gives a program (the cipher gives
+//   ciphertexts and plaintexts), and HKDF is made of HMAC: HKDF-Expand(PRK, info, n) begins with
+//   HMAC(PRK, info || 0x01). If :pqc_hmac_* took any kept secret, as it once did, a program that named a PRK
+//   and sent info || 0x01 as the message would be answered with the cipher key derived from that PRK and info,
+//   and with every other key expanded from it. With purposes, the key of a tag is always a MAC key, and a MAC
+//   key is never a PRK: no request computes HMAC with a key-derivation key on bytes a program chose and
+//   answers with the result. The output of :pqc_hkdf_expand_* is keying material, not a PRK or a MAC key, for the same
+//   reason: were it a PRK, a program could expand a PRK to keying material and to a MAC key with one info, get the
+//   same bytes under both purposes, and have the tags of the MAC key reveal what is expanded from the other.
+//   As keying material it is only ever the message of an HMAC (HKDF-Extract is HMAC(salt, keying material)),
+//   never its key, so a MAC key of the same bytes says nothing about what is extracted from it.
+//
+//   Why :pqc_hkdf_expand_* gives no fewer than 32 bytes. HKDF-Expand does not bind the length: with one PRK and
+//   one info, a shorter output is the beginning of a longer one, and so of the cipher key and the MAC key. An
+//   output of one byte, extracted and derived into a MAC key, would give tags from which that byte is found in
+//   256 guesses, then the next byte from an output of two, and so on to the whole cipher key. An output of 32
+//   bytes or more leaves nothing to guess. A program should still give each key it derives from one PRK an info
+//   of its own (RFC 5869, section 3.2): the rules above keep secrets in when it does not, and distinct infos
+//   make the keys independent of one another.
+//
+//   The derivations are those of RFC 5869 and nothing else, so the other side of a connection derives the same
+//   keys with any HKDF: a cipher key is HKDF-Expand(PRK, info, 32) and a MAC key HKDF-Expand(PRK, info, 48 or 64).
+//
 // Answers other than :pqc_done
 //   :pqc_unknown_key            this actor keeps nothing under key_id
-//   :pqc_bad_key_length         the PRK is not as long as the hash's output
-//   :pqc_length_out_of_range    a negative length
+//   :pqc_wrong_key_purpose      the secret under key_id was not made for this request (see above)
+//   :pqc_bad_key_length         the PRK or the MAC key is not as long as the output of the request's hash
+//                               (it was made with the other hash)
+//   :pqc_length_out_of_range    a length under 32
 //   :pqc_hkdf_output_too_long   more than 255 blocks of output (RFC 5869)
 //   :pqc_hmac_tag_mismatch      the tag is not the message's
 //   :pqc_unknown_operation      op is none of the above
 //
-// Handles count up from 1. A handle names a secret in the actor that keeps it: a key handed to :pqc_cipher is
+// Handles count up from a number this actor draws each time it starts (begun_at). A handle names a secret in the actor that keeps it: a key handed to :pqc_cipher is
 // forgotten there, with a :pqc_forget_key request to :pqc_cipher.
 
 use pqc_hmac, pqc_hkdf, pqc_strings;
@@ -68,6 +107,22 @@ export serve/2;
 
 // The behavior: one request in, one answer cast back, and the new state.
 fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    handled(request, begun_at(state))
+}
+
+// Where this actor's handles begin is drawn when it starts, and so again each time it is started alone: a handle
+// a program still holds from before then names nothing, and never a secret made since; nor does a key handed
+// to :pqc_cipher after a restart take the place of one handed to it before, since :pqc_cipher keeps a key under
+// the handle this actor gives (see the group's source, and pqc_strings, "handles"). The group gives 0 for "not
+// drawn yet". A handle is below 2^61, so entry_id, four times the handle plus a purpose, is an int64.
+fn begun_at(state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] } {
+    case state.next == 0 of {
+        true -> { next: pqc_strings@first_handle(), keys: state.keys };
+        false -> state
+    }
+}
+
+fn handled(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case is_handover(request, state.keys) of {
         true -> taken_over(request, state);
         false -> case request.answer == :pqc_handoff of {
@@ -85,8 +140,14 @@ fn serve(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answe
 // sees the token: no answer carries it and no request reaches handle 0.
 
 fn token_of(keys: List[{ id: int64, key: string }, mem(normal)]) -> string {
-    held: { found: boolean, key: string } <- find_in(keys, 0);
-    held.key
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> "";
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 of {
+            true -> k.key;
+            false -> token_of(rest)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> ""
+    }
 }
 
 // Whether a message is a hand-over from an actor of this group: marked as one and carrying the group's token.
@@ -122,13 +183,13 @@ fn byte_difference(given: string, token: string, i: int64) -> int64 {
 }
 
 // A hand-over from another actor of the extension (:pqc_kem): the secret is in `key`, and op, id, reply_to and
-// data are the requester's. Keeps the secret and answers the requester in the other actor's place, with the
-// handle and the data.
+// data are the requester's. Keeps the secret, as keying material, and answers the requester in the other
+// actor's place, with the handle and the data.
 fn taken_over(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, :pqc_done, request.data, state.next)
     produces
-        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, request.key) })
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, entry_id(state.next, for_extracting()), request.key) })
     end
 }
 
@@ -140,6 +201,8 @@ fn served(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answ
         :pqc_hkdf_expand_sha512 -> with_secret(request, state, :pqc_expand, :pqc_sha512);
         :pqc_derive_cipher_key_sha384 -> with_secret(request, state, :pqc_cipher_key, :pqc_sha384);
         :pqc_derive_cipher_key_sha512 -> with_secret(request, state, :pqc_cipher_key, :pqc_sha512);
+        :pqc_derive_mac_key_sha384 -> with_secret(request, state, :pqc_mac_key, :pqc_sha384);
+        :pqc_derive_mac_key_sha512 -> with_secret(request, state, :pqc_mac_key, :pqc_sha512);
         :pqc_hmac_sha384 -> with_secret(request, state, :pqc_mac, :pqc_sha384);
         :pqc_hmac_sha512 -> with_secret(request, state, :pqc_mac, :pqc_sha512);
         :pqc_hmac_verify_sha384 -> with_secret(request, state, :pqc_verify, :pqc_sha384);
@@ -170,70 +233,169 @@ fn refuse(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answ
 // --- the key table ---------------------------------------------------------------------------------------------
 // The state is { next, keys }: keys is the table, a list of { id, key }, and next is the handle the next key
 // kept here will get. A table holds a handful of session keys, so it is a list searched from the front.
+//
+// The state's record is the one all the actors of the group PqcKeys have, and it has no field for a purpose. So
+// an entry's id carries both the handle and the purpose of its secret: id = 4 * handle + purpose, where the
+// purpose is 1 (keying material, for extracting), 2 (a PRK, for expanding) or 3 (a MAC key, for tags). A program names a secret by its handle alone and
+// never sees or sets the purpose: the purpose is written when the secret is made, by the request that made
+// it, and is read from the table.
 
-// Handle 0 is not a key. It is where the group's supervisor puts the hand-over token when it starts this actor
-// (see the group's source), so no request may reach it: a request that names handle 0 finds nothing.
-fn find(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
-    case id == 0 of {
-        true -> { found: false, key: "" };
-        false -> find_in(keys, id)
+fn for_extracting() -> int64 {
+    1
+}
+
+fn for_expanding() -> int64 {
+    2
+}
+
+fn for_tags() -> int64 {
+    3
+}
+
+fn entry_id(handle: int64, purpose: int64) -> int64 {
+    4 * handle + purpose
+}
+
+// The purpose a kind of work needs its secret to have. Forgetting takes any (with_secret does not ask).
+fn purpose_for(work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget) -> int64 {
+    case work of {
+        :pqc_extract -> for_extracting();
+        :pqc_expand -> for_expanding();
+        :pqc_cipher_key -> for_expanding();
+        :pqc_mac_key -> for_expanding();
+        :pqc_mac -> for_tags();
+        :pqc_verify -> for_tags();
+        :pqc_forget -> 0
     }
 }
 
-fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> { found: boolean, key: string } {
+// The secret under a handle, and its purpose. No request reaches the entry with id 0, which is not a key. It is
+// where the group's supervisor puts the hand-over token when it starts this actor (see the group's source). A
+// handle of 0 or less finds nothing, and neither does one of 2^61 or more, which this actor never gives: four
+// times such a handle is not an int64.
+fn find(keys: List[{ id: int64, key: string }, mem(normal)], handle: int64) -> { found: boolean, purpose: int64, key: string } {
+    case handle < 1 or handle >= 2305843009213693952 of {
+        true -> { found: false, purpose: 0, key: "" };
+        false -> find_in(keys, handle)
+    }
+}
+
+fn find_in(keys: List[{ id: int64, key: string }, mem(normal)], handle: int64) -> { found: boolean, purpose: int64, key: string } {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> { found: true, key: k.key };
-            false -> find_in(rest, id)
+        []: List[{ id: int64, key: string }, mem(normal)] -> { found: false, purpose: 0, key: "" };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id / 4 == handle of {
+            true -> { found: true, purpose: k.id % 4, key: k.key };
+            false -> find_in(rest, handle)
         };
-        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, key: "" }
+        _: List[{ id: int64, key: string }, mem(normal)] -> { found: false, purpose: 0, key: "" }
     }
 }
 
-// The table with one more key at its front.
+// The table with one more entry at its front. id is the entry's id (entry_id), not a handle.
+// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
+// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
+// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
+// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
+// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
+// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
+// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
+// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, fresh_keys(keys))
     produces
         pure longer
     end
 }
 
-// The table without the key that has this handle. The runtime clears the memory of a key that is no longer
-// part of the state (Silica clears all memory on release).
-fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+// The table without the key that has this handle (1 or more, so the token stays). The runtime clears the memory
+// of a key that is no longer part of the state (Silica clears all memory on release).
+fn without(keys: List[{ id: int64, key: string }, mem(normal)], handle: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> rest;
-            false -> with_key(without(rest, id), k.id, k.key)
+        []: List[{ id: int64, key: string }, mem(normal)] -> fresh_keys(keys);
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id / 4 == handle of {
+            true -> fresh_keys(rest);
+            false -> {
+                sequence proc[mem(normal)]
+                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, without(rest, handle))
+                produces
+                    pure shorter
+                end
+            }
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
     }
 }
 
-// Keeps a secret and answers with its handle.
-fn kept(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, secret: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+// The same table as a list of its own (see with_key).
+fn fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    case keys of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> {
+            sequence proc[mem(normal)]
+                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
+            produces
+                pure none
+            end
+        };
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
+            sequence proc[mem(normal)]
+                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, fresh_keys(rest))
+            produces
+                pure copy
+            end
+        }
+    }
+}
+
+// Keeps a secret for one purpose and answers with its handle.
+fn kept(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, purpose: int64, secret: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     sequence
         _: atom <- reply(request, :pqc_done, "", state.next)
     produces
-        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, state.next, secret) })
+        pure (:no_reply, { next: state.next + 1, keys: with_key(state.keys, entry_id(state.next, purpose), secret) })
     end
 }
 
-// Every other request works on the secret that key_id names: find it, or say that there is none.
-fn with_secret(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
-    held: { found: boolean, key: string } <- find(state.keys, request.key_id);
+// Every other request works on the secret that key_id names: find it, or say that there is none; and, unless it
+// is to be forgotten, do the work only when the secret was made for it.
+fn with_secret(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    held: { found: boolean, purpose: int64, key: string } <- find(state.keys, request.key_id);
     case held.found of {
         false -> refuse(request, state, :pqc_unknown_key);
-        true -> case work of {
-            :pqc_extract -> kept(request, state, extract(hash, request.data, held.key));
-            :pqc_expand -> expanded(request, state, hash, held.key, request.length);
-            :pqc_cipher_key -> expanded(request, state, hash, held.key, 32);
-            :pqc_mac -> answered(request, state, :pqc_done, hmac(hash, held.key, request.data));
-            :pqc_verify -> answered(request, state, verified(hash, held.key, request.data, request.info), "");
-            :pqc_forget -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, :pqc_done, "")
+        true -> case work == :pqc_forget of {
+            true -> answered(request, { next: state.next, keys: without(state.keys, request.key_id) }, :pqc_done, "");
+            false -> case held.purpose == purpose_for(work) of {
+                false -> refuse(request, state, :pqc_wrong_key_purpose);
+                true -> worked(request, state, work, hash, held.key)
+            }
+        }
+    }
+}
+
+// The work, on a secret of the right purpose.
+fn worked(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384, secret: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case work of {
+        :pqc_extract -> kept(request, state, for_expanding(), extract(hash, request.data, secret));
+        :pqc_expand -> case request.length < 32 of {
+            true -> refuse(request, state, :pqc_length_out_of_range);
+            false -> expanded(request, state, work, hash, secret, request.length)
+        };
+        :pqc_cipher_key -> expanded(request, state, work, hash, secret, 32);
+        :pqc_mac_key -> expanded(request, state, work, hash, secret, digest_bytes(hash));
+        :pqc_mac -> tagged(request, state, work, hash, secret);
+        :pqc_verify -> tagged(request, state, work, hash, secret);
+        :pqc_forget -> refuse(request, state, :pqc_unknown_operation)
+    }
+}
+
+// A tag made or checked with a MAC key, which is as long as the output of the hash it was derived with: a MAC
+// key of the other hash is refused.
+fn tagged(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384, key: string) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+    case length_bytes(key) == digest_bytes(hash) of {
+        false -> refuse(request, state, :pqc_bad_key_length);
+        true -> case work == :pqc_verify of {
+            true -> answered(request, state, verified(hash, key, request.data, request.info), "");
+            false -> answered(request, state, :pqc_done, hmac(hash, key, request.data))
         }
     }
 }
@@ -253,33 +415,33 @@ fn digest_bytes(hash: :pqc_sha512 | :pqc_sha384) -> int64 {
     }
 }
 
-// HKDF-Expand from the PRK. The output is kept here, or, for a cipher key, handed to :pqc_cipher.
-fn expanded(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+// HKDF-Expand from the PRK. The output is kept here, as keying material or as a MAC key, or, for a cipher key,
+// handed to :pqc_cipher. A PRK is as long as the output of the hash it was extracted with: a PRK of the other
+// hash is refused.
+fn expanded(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length_bytes(prk) == digest_bytes(hash) of {
         false -> refuse(request, state, :pqc_bad_key_length);
-        true -> case length < 0 of {
-            true -> refuse(request, state, :pqc_length_out_of_range);
-            false -> within_limit(request, state, hash, prk, length)
-        }
+        true -> within_limit(request, state, work, hash, prk, length)
     }
 }
 
 // RFC 5869 allows at most 255 blocks of output. A longer request is refused here, before anything is allocated
 // for it: the length comes from the request, so allocating first would let any sender make this actor allocate
 // as much as it asked for (on a board, more than it has).
-fn within_limit(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn within_limit(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget, hash: :pqc_sha512 | :pqc_sha384, prk: string, length: int64) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case length > 255 * digest_bytes(hash) of {
         true -> refuse(request, state, :pqc_hkdf_output_too_long);
-        false -> expanded_to(request, state, expand(hash, prk, request.info, length))
+        false -> expanded_to(request, state, work, expand(hash, prk, request.info, length))
     }
 }
 
-fn expanded_to(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, made: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
+fn expanded_to(request: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }, work: :pqc_extract | :pqc_expand | :pqc_cipher_key | :pqc_mac_key | :pqc_mac | :pqc_verify | :pqc_forget, made: { answer: atom, data: string }) -> (:no_reply, { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }) {
     case made.answer == :pqc_done of {
         false -> refuse(request, state, made.answer);
-        true -> case request.op == :pqc_derive_cipher_key_sha384 or request.op == :pqc_derive_cipher_key_sha512 of {
-            true -> handed_over(request, state, made.data);
-            false -> kept(request, state, made.data)
+        true -> case work of {
+            :pqc_cipher_key -> handed_over(request, state, made.data);
+            :pqc_mac_key -> kept(request, state, for_tags(), made.data);
+            _: atom -> kept(request, state, for_extracting(), made.data)
         }
     }
 }

@@ -14,7 +14,7 @@
 
 [package]
 name = "PQC_encrypt"               # the repository and release zip name: letters, digits, - _ .
-version = "0.1.1"                  # the lowest version the next release may take
+version = "0.2.0"                  # the lowest version the next release may take
 description = "The CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, LMS verification, AES-256, SHA-384/512, HMAC, HKDF), PQNoise sessions and a partner protocol with a controller, as a supervised tree of Silica actors."
 license = "Apache-2.0"
 repository = "Silica-Language-and-Compiler/PQC_encrypt"   # GitHub owner/name
@@ -34,9 +34,11 @@ source = "dist/hosted"             # the hosted package (tools/package.py) for m
 exports = ["dangerous_PqcEncrypt", "PqcReady"]   # the modules programs `use`: the root, which starts the actors, and its wait
 
 [dependencies]
-# None. The extension uses only the Silica standard library: Supervisor, and the storage carriers the key store
-# uses (Carrier, storelog, and dangerous_store and dangerous_store_backing_carrier on macOS, store_memory_carrier
-# elsewhere).
+# None. The extension uses only the Silica standard library: Supervisor; the ETF wire format (WireFormat,
+# wire_etf), which moves bytes between strings and buffers without a type conversion; and the storage carriers the
+# key store uses (Carrier, storelog, and dangerous_store and dangerous_store_backing_carrier on macOS and Linux). The
+# TCP link (lib/links/dangerous_pqc_tcp_link.silica), which a program starts itself, uses wireframe,
+# dangerous_sockets and dangerous_tcp_carrier.
 
 [release]
 # A release is source code: the files git tracks under these paths, without compiled files

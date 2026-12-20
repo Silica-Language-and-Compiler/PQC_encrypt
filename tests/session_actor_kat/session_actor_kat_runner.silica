@@ -47,7 +47,9 @@
 //   30 to 32   message 1 sent a second time. B reads it, as it must: message 1 proves nothing. Whoever
 //              replayed it cannot go on, shown here by a transport message of the first session not opening
 //              in this one
-//   33 to 35   an old message 2 given to a new handshake of A: refused, and the handshake is over
+//   33 to 35   an old message 2 given to a new handshake of A: refused, and the handshake is still there (a
+//              message 2 that does not open is not the responder's, and must not end the handshake): it is
+//              forgotten, which answers :pqc_done
 //   36 to 42   requests out of turn (answer on the initiator's side, seal on a handshake, finish on the
 //              responder's side), after which the same handshake still completes
 //   43 to 46   pqIK between A and B: B is not given A's key, and gets it from message 1
@@ -71,13 +73,14 @@ export run/2;
 
 // The state is the id of the last answer acted on, and what earlier answers gave that later requests need,
 // under these numbers: 1, 2, 3 the encapsulation keys of A, B and C; 4 a message 1; 5 a message 2; 6 another
-// message 1; 7, 8 and 10 transport messages; 9 a handshake hash.
+// message 1; 7, 8 and 10 transport messages; 9 a handshake hash. Under numbers below 0 it keeps the handles
+// the answers brought (see "handles").
 fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
     case message.op == :pqc_kat_start of {
         true -> (:no_reply, asked(state, message));
         false -> case message.answer == :pqc_key_store_not_ready of {
             true -> (:no_reply, asked_again(state, message));
-            false -> (:no_reply, shown_then_asked(remembered(state, message), message))
+            false -> (:no_reply, shown_then_asked(remembered({ last: state.last, kept: noted(state.kept, "s", message) }, message), message))
         }
     }
 }
@@ -123,13 +126,29 @@ fn find(kept: List[{ id: int64, key: string }, mem(normal)], id: int64) -> strin
     }
 }
 
-// The newest value under a number is the one found, so a value is replaced by putting another in front of it.
+// One value is kept under a number: a new one takes the place of the one before. The handshake messages kept here
+// are 3 to 5 KB each, and a board has no room to keep those that are no longer needed.
 fn keep(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, id: int64, value: string) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
+    { last: state.last, kept: before({ id: id, key: value }, without(state.kept, id)) }
+}
+
+fn before(k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: value }, state.kept)
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, rest)
     produces
-        pure { last: state.last, kept: longer }
+        pure longer
     end
+}
+
+fn without(kept: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> kept;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
+            true -> rest;
+            false -> before(k, without(rest, id))
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> kept
+    }
 }
 
 fn remembered(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
@@ -203,7 +222,7 @@ fn row(id: int64) -> string {
         32 -> "06 06 3 00007 0000 000 0 00000 0000 000 0";
         33 -> "01 01 0 00000 0000 000 3 00002 0000 000 1";
         34 -> "04 07 3 00005 0000 000 0 00000 0000 000 0";
-        35 -> "04 07 3 00005 0000 000 0 00000 0000 000 0";
+        35 -> "09 07 0 00000 0000 000 0 00000 0000 000 0";
         36 -> "01 01 0 00000 0000 000 3 00002 0000 000 1";
         37 -> "03 08 0 00000 0000 000 0 00000 0000 000 0";
         38 -> "05 08 2 00005 0001 000 0 00000 0000 000 0";
@@ -261,7 +280,7 @@ fn next_request(state: { last: int64, kept: List[{ id: int64, key: string }, mem
 }
 
 fn asked_row(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, id: int64, r: string) -> atom {
-    ask(id, op_of(number(r, 0, 2)), number(r, 3, 2), { data: value_of(state, answer, r, 6), key: value_of(state, answer, r, 23), info: info_of(number(r, 40, 1)) })
+    ask(id, op_of(number(r, 0, 2)), real_of(state.kept, "s", number(r, 3, 2)), { data: value_of(state, answer, r, 6), key: value_of(state, answer, r, 23), info: info_of(number(r, 40, 1)) })
 }
 
 // The value whose kind is in column `at`, followed by n, m and a.
@@ -461,7 +480,7 @@ fn show(state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)
         print(": ");
         print(atom_name(answer.answer));
         print(" handle=");
-        _: atom <- print_int64(answer.key_id);
+        _: atom <- print_int64(script_of(state.kept, "s", answer.key_id));
         print(" data=");
         _: atom <- show_data(whole(answer.id), answer.data);
         print(" key=");
@@ -558,5 +577,75 @@ fn nibble(x: int64) -> string {
         13 -> "d";
         14 -> "e";
         _: int64 -> "f"
+    }
+}
+
+// --- handles ---------------------------------------------------------------------------------------------------
+// An actor's handles begin at a number it draws each time it starts, so the script cannot name one beforehand.
+// The script names a handle by the order in which its actor gave it: 1 is the first handle that actor answered
+// with, 2 the second, and so on (the numbers the handles had when actors counted from 1). The runner keeps every
+// handle a :pqc_done brought, under minus the handle, with a letter for the actor that keeps it; it writes the
+// handle a request names as the real one (real_of), and prints the handle of an answer as the script's number
+// (script_of). A number that is no handle's (99, 0, a negative one) goes and is printed as it is.
+
+fn noted(kept: List[{ id: int64, key: string }, mem(normal)], who: string, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> List[{ id: int64, key: string }, mem(normal)] {
+    case (answer.answer == :pqc_done or answer.answer == :pqc_done_initiator_unauthenticated) and answer.key_id > 0 and not is_noted(kept, who, answer.key_id) of {
+        true -> noted_first({ id: 0 - answer.key_id, key: who }, kept);
+        false -> kept
+    }
+}
+
+fn noted_first(k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, rest)
+    produces
+        pure longer
+    end
+}
+
+fn is_noted(kept: List[{ id: int64, key: string }, mem(normal)], who: string, real: int64) -> boolean {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> false;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 - real and k.key == who of {
+            true -> true;
+            false -> is_noted(rest, who, real)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> false
+    }
+}
+
+// How many handles of this actor's are kept.
+fn count_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> 0;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id < 0 and k.key == who of {
+            true -> 1 + count_of(rest, who);
+            false -> count_of(rest, who)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> 0
+    }
+}
+
+// The script's number for a handle: the newest is first in the table, so a handle's number is one more than the
+// count of this actor's handles after it.
+fn script_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string, real: int64) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> real;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 - real and real > 0 and k.key == who of {
+            true -> 1 + count_of(rest, who);
+            false -> script_of(rest, who, real)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> real
+    }
+}
+
+fn real_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string, number: int64) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> number;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id < 0 and k.key == who and 1 + count_of(rest, who) == number of {
+            true -> 0 - k.id;
+            false -> real_of(rest, who, number)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> number
     }
 }

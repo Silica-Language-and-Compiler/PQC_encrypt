@@ -32,8 +32,11 @@ PQC_encrypt has that. Following these rules makes the design compatible with it.
 | 1, an identity | The ML-KEM-1024 seed `d ‖ z` (64 bytes, FIPS 203 `ML-KEM.KeyGen_internal`), then the SEEC key (32 bytes) | `:pqc_session` |
 | 2, an ML-DSA-87 key pair | The seed `ξ` (32 bytes, FIPS 204 `ML-DSA.KeyGen_internal`) | `:pqc_signer` |
 
-Each owner numbers its handles from 1, so the store tells two secrets apart by kind and handle together. A record's
-header holds both.
+Each owner numbers the secrets the store keeps for it from 1 (a record's header holds a handle in four bytes), so
+the store tells two secrets apart by kind and handle together. A record's header holds both. A kept handle is the
+same after a restart, and a new one is numbered past every one the store gave back. The owners' other handles (handshakes, sessions, keys that are not kept) begin at 2^32 or
+above, at a number the owner draws each time it starts, so no handle from before a restart comes to name
+something made after it (docs/specification.md, sections 2.3 and 4.1).
 
 **The partner store.** The partner protocol's records (kinds 3, 4 and 5: a device's pin, epoch and trust list, and a
 controller's registry) are kept by a second store, `:pqc_partner_store`, which is this store's code
@@ -86,7 +89,7 @@ useless instead:
    written.
 2. When that is durable, the **old KEK is destroyed** on the platform, and the blocks of generation `g` are
    released.
-3. Only then is the program answered `:pqc_done`.
+3. Only then is the program answered `:pqc_done`, and only if the platform said that the old KEK is gone.
 
 From then on, what was wrapped under the old KEK can't be opened by anyone, and that includes the forgotten key.
 This also defeats a rollback: an old copy of the file holds only records whose KEK no longer exists.
@@ -97,6 +100,28 @@ it is released, so the expanded key is overwritten as well.
 **After a crash.** The store is either still at the old generation (the forget was not answered) or at the new
 one. When the store starts, it destroys the KEKs of the generations just below and just above the current one,
 which a crash may have left behind.
+
+**If the platform does not destroy the KEK.** The wrapper's destroy deletes the KEK and then reads the platform
+again: it answers ok only when no KEK of that name is left (macOS: the Keychain is asked for the item again; Linux:
+the TPM's indices are read again). The store's answer to a forget, and to a change of whole kinds in the partner
+store, depends on it. When the destroy fails:
+
+- the request is answered **`:pqc_key_store_not_erased`**, never `:pqc_done`;
+- the store is in generation `g + 1`, which is durable and does not hold the forgotten record, and the blocks of
+  generation `g` are released. The owner has dropped the secret too, so the handle answers `:pqc_unknown_key`;
+- the old KEK may still be in the platform. Until it is gone, a copy of the old records could be opened by whoever
+  can read both the copy and the KEK: the erasure is not finished;
+- the store is **out of use until the program starts again**: every later request is answered
+  `:pqc_key_store_unavailable`. It does not go on to another generation, because a start destroys only the KEK
+  just below the current generation, and a second forget would put the one that was left out of its reach;
+- at the next start the store destroys that KEK before anything else (the step for a crash, above). If the
+  platform fails again, the store stays out of use, and so on at every start until the destroy works.
+
+So the store never works past a KEK it could not destroy, and at most one such KEK exists. What a program does
+with `:pqc_key_store_not_erased`: put the platform in order (an unlocked Keychain, a TPM that answers) and start
+again. `make key_store_kat` shows all of this: its third run is against a platform that does not destroy a KEK
+(a hook that only a test build of the wrapper has, `PQC_KEK_TEST_KEEP`), and its fourth run finds the store in
+use again with the forgotten identity gone.
 
 ### Checks when the store is read
 
@@ -138,18 +163,30 @@ and the program sends the request again. A program keeps only the handle of its 
 `:pqc_session_identity` with that handle answers with the identity's public key once it is back (or
 `:pqc_unknown_key` if it was forgotten), and so also tells the program that `:pqc_session` is ready.
 
+**When the store cannot give them back.** `:pqc_restore_done` says whether it could (`length` 0) or not (1: the
+store is out of use, see "Forgetting: crypto-erasure" and the checks at its start). An owner that is told it could
+not does not go on as if it had no records: `:pqc_session` then answers every request except
+`:pqc_session_check_peer_key`, and `:pqc_signer` every request except `:pqc_mldsa_verify`, with
+`:pqc_key_store_unavailable`, until the program starts again. Before 2026-12-19 they answered as owners that had
+restored nothing, so that an identity the store still held was answered `:pqc_unknown_key`, and a program could
+take that for "no identity" and make another. The partner store's owners do the same (`:pqc_partner`,
+`:pqc_controller`: docs/specification.md, section 4.4).
+
 **Forgetting.** Forgetting an identity goes the same way: `:pqc_session` forgets it at once and sends
-`:pqc_store_forget`. The store answers the program when the identity can no longer be read from the medium either.
+`:pqc_store_forget`. The store answers the program `:pqc_done` when the identity can no longer be read from the
+medium either, which it knows from the platform's answer to the destroy of the old KEK, and
+`:pqc_key_store_not_erased` when the platform did not destroy it ("Forgetting: crypto-erasure").
 
 **Answers a program can now get:**
 
 | Answer | Meaning |
 |---|---|
 | `:pqc_key_store_not_ready` | The identities are not back yet; send the request again. |
-| `:pqc_key_store_unavailable` | The store could not be opened. For example, another program holds the file. |
+| `:pqc_key_store_unavailable` | The store could not be opened (for example, another program holds the file), or it is out of use and could not give the identities back: from `:pqc_session` then, for every request. |
 | `:pqc_key_store_damaged` | A record failed its checks. |
 | `:pqc_key_store_no_platform_key` | The platform would not give or make a KEK. |
 | `:pqc_key_store_full` | The store has no room for the record. |
+| `:pqc_key_store_not_erased` | A forget is durable, but the platform did not destroy the old KEK. The store is out of use until the program starts again, when the destroy is tried again. |
 
 ## Each target
 
@@ -217,13 +254,20 @@ a tag, the KEK's name (`PQC_encrypt/<store identifier>/<generation>`) and the KE
 the name, with the 31 handles after it tried in turn; an index there that is another program's (another size or
 other attributes) or holds another name is passed over. Silica reads a KEK as four 64-bit words, as on macOS, and
 the wrapper wipes its copies. A forget writes zeros over the old generation's index and then undefines it, so the
-TPM no longer holds that KEK. It uses the tpm2-tss libraries `libtss2-esys` and `libtss2-tctildr` (Debian and
+TPM no longer holds that KEK; the wrapper then reads the TPM again and answers ok only if no index holds that name. It uses the tpm2-tss libraries `libtss2-esys` and `libtss2-tctildr` (Debian and
 Ubuntu: `libtss2-dev` to build).
 
-**Which TPM.** The TCTI that `PQC_TPM_TCTI` names (for example `swtpm:host=127.0.0.1,port=2321`), and otherwise
-`device:/dev/tpmrm0`, the kernel's resource manager. The program's user must be able to open it: on most systems,
-be in the group `tss`. The owner hierarchy's authorization must be empty, as it is by default; nothing else falls
-back.
+**Which TPM.** `device:/dev/tpmrm0`, the kernel's resource manager. The program's user must be able to open it: on
+most systems, be in the group `tss`. The owner hierarchy's authorization must be empty, as it is by default; nothing
+else falls back.
+
+**`PQC_TPM_TCTI` is read only by a build that asks for it.** A program built as `tools/build_app.sh` builds it by
+default does not read its environment to find the TPM, so whoever starts it, or sets its environment, cannot point
+it at a software TPM whose state they hold. The wrapper reads the environment variable `PQC_TPM_TCTI` (a TCTI, for
+example `swtpm:host=127.0.0.1,port=2321`) only when it is compiled with `-DPQC_TPM_TCTI_FROM_ENV`, which
+`tools/build_app.sh` does when it is run with `PQC_TPM_TCTI_FROM_ENV=1`. Two builds are made that way: the tests
+(the `Makefile` sets it for every test), and a program for a machine with no TPM (below). A program built so is
+only as safe as its environment: do not use such a build where the machine has a TPM.
 
 **What the TPM protects, and what it does not.** The store's file alone, copied to another machine, opens nothing,
 and a destroyed KEK cannot be brought back. The index is not bound to PCRs, so an update of the firmware or the
@@ -234,11 +278,13 @@ matters only for a discrete TPM whose bus an attacker can probe.
 
 **No TPM.** A program for Linux is built only where a TPM 2.0 answers: `tools/build_app.sh` stops with an error
 otherwise. A machine without one, such as a Raspberry Pi, runs a software TPM, swtpm (Debian and Ubuntu:
-`apt install swtpm swtpm-tools libtss2-dev`), and names it in `PQC_TPM_TCTI`:
+`apt install swtpm swtpm-tools libtss2-dev`), names it in `PQC_TPM_TCTI`, and builds the program to read that
+variable:
 
 ```
 PQC_TPM_TCTI="$(tools/swtpm.sh start /var/lib/my_app/swtpm)"   # before the program starts, after each boot
 export PQC_TPM_TCTI
+PQC_TPM_TCTI_FROM_ENV=1 tools/build_app.sh my_app               # the build: this program reads PQC_TPM_TCTI
 ```
 
 `tools/swtpm.sh` starts swtpm on two free local ports with its state in the folder (made on the first start, kept
@@ -247,9 +293,13 @@ A software TPM's state is a file, so it protects nothing a real TPM would: the K
 makes the program run, and it is how `make` tests the store on pix. Keep the folder for as long as the store: if it
 is lost, the store's KEKs are lost with it, and the store answers `:pqc_key_store_no_platform_key`.
 
-**Tests.** On Linux `make` builds and runs each test that uses the store against a fresh software TPM, which it
-removes afterwards (`tools/swtpm.sh run`). `PQC_TPM_TCTI=device:/dev/tpmrm0 make key_store_kat` runs the store's
+**Tests.** On Linux `make` builds each test that uses the store to read `PQC_TPM_TCTI` (`PQC_TPM_TCTI_FROM_ENV=1`,
+set in the `Makefile`) and runs it against a fresh software TPM, which it removes afterwards (`tools/swtpm.sh run`).
+`PQC_TPM_TCTI=device:/dev/tpmrm0 make key_store_kat` runs the store's
 test against the machine's own TPM; `tools/forget_test_store.py` then removes the KEKs the test left there.
+`make key_store_kat` also builds the wrapper with its one test hook (`PQC_KEK_TEST_HOOKS=1`: with
+`PQC_KEK_TEST_KEEP` set, a destroy of a KEK that exists fails and leaves it), on macOS and on Linux; no other build
+has that code.
 
 **Linking.** As on macOS, with `-ltss2-esys -ltss2-tctildr` in place of the frameworks. `tools/build_app.sh` does it.
 

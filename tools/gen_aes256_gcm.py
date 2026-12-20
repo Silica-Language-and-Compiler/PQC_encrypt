@@ -195,11 +195,36 @@ fn fold_{tag}({GX}, {R}, off: int64, j: int64) -> atom {{
     }}
 }}
 
+// Byte i of {tag} as a uint64. Silica has no type conversions, so the byte is read inside a big-endian word of
+// {tag} and shifted out of it: the same steps whatever the byte is. A {tag} of fewer than 8 bytes has no such
+// word, and its byte goes through an 8-byte buffer instead.
 fn byte_of_{tag}({R}, i: int64) -> uint64 {{
+    case {tag}_n >= 8 of {{
+        true -> byte_in_word_{tag}({A}, i, case i + 8 <= {tag}_n of {{ true -> i; false -> {tag}_n - 8 }});
+        false -> byte_through_buffer_{tag}({A}, i)
+    }}
+}}
+
+fn byte_in_word_{tag}({R}, i: int64, j: int64) -> uint64 {{
     sequence proc[mem(normal)]
-        b: uint8 <- read_buf({tag}, i)
+        w: uint64 <- read_buf_be64({tag}, j);
+        sh: int64 <- 8 * (7 - (i - j))
     produces
-        pure to_uint64(b)
+        pure (w shr sh) band 255
+    end
+}}
+
+fn byte_through_buffer_{tag}({R}, i: int64) -> uint64 {{
+    sequence proc[mem(normal)]
+        LS: lifetime <- fresh_lifetime();
+        rs: region(LS, normal) <- alloc_region(normal);
+        s: buf(LS, normal, uint8, 8) <- alloc_buf(rs, 8);
+        _: atom <- fill_buf(s, 0);
+        _: atom <- write_buf(s, 0, read_buf({tag}, i));
+        w: uint64 <- read_buf_le64(s, 0);
+        _: atom <- zeroize(rs, s)
+    produces
+        pure w
     end
 }}
 """
@@ -274,6 +299,8 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 // Recursion. Silica has no loops: repeated work is tail recursion, a function whose last act is to call itself,
 // with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
 // into a jump, so the recursion runs in constant stack however long the message is.
+
+use pqc_numbers;
 
 export start/7, aad/6, seal/8, open/8, wipe/3, block_key/4, block_encrypt/4, block_wipe/2;
 
@@ -628,7 +655,7 @@ fn start({BOTH}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: re
 // or open, or not at all.
 fn aad({BOTH}, ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n)) -> atom {{
     sequence proc[mem(normal)]
-        _: atom <- write_buf(gx, 8, to_uint64(aad_n));
+        _: atom <- write_buf(gx, 8, pqc_numbers@u64_of(aad_n));
         _: atom <- absorb_aad(rc, gx, ra, aad_n, aad, 0)
     produces
         pure :pqc_done
@@ -645,7 +672,7 @@ fn seal({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8
 
 fn seal_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_message_too_long {{
     sequence proc[mem(normal)]
-        _: atom <- write_buf(gx, 9, to_uint64(msg_n));
+        _: atom <- write_buf(gx, 9, pqc_numbers@u64_of(msg_n));
         _: atom <- crypt(rc, cx, rm, msg_n, msg, 0);
         _: atom <- absorb_msg(rc, gx, rm, msg_n, msg, 0);
         _: atom <- make_tag(rc, cx, gx, rt, tag)
@@ -665,7 +692,7 @@ fn open({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8
 
 fn open_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     sequence proc[mem(normal)]
-        _: atom <- write_buf(gx, 9, to_uint64(msg_n));
+        _: atom <- write_buf(gx, 9, pqc_numbers@u64_of(msg_n));
         _: atom <- absorb_msg(rc, gx, rm, msg_n, msg, 0);
         same: uint64 <- tag_matches(rc, cx, gx, rt, tag)
     produces

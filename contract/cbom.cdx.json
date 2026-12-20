@@ -206,10 +206,6 @@
             "symbol": "fn seal("
           },
           {
-            "location": "boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica",
-            "symbol": "fn seal("
-          },
-          {
             "location": "lib/actors/pqc_cipher.silica",
             "symbol": "pqc_aes256_gcm@"
           },

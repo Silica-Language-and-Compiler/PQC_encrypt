@@ -15,7 +15,7 @@
    limitations under the License.
 -}
 
-// The actor that runs the test of :pqc_key_deriver and :pqc_cipher. It works through a script of 39 requests,
+// The actor that runs the test of :pqc_key_deriver and :pqc_cipher. It works through a script of 66 requests,
 // one after another: each answer is printed and then brings the next request, so the lines come out in one
 // order although three actors answer. tests/key_actor_kat/expected.py prints the lines the script must give.
 //
@@ -25,14 +25,27 @@
 // shared secret that the extension makes and keeps twice: :pqc_kem makes a key pair (1), encapsulates to it (2)
 // and decapsulates the ciphertext (3), which leaves the same secret under handles 1 and 2 of :pqc_key_deriver.
 // Everything is then done once from each handle, and the two chains must agree: both are extracted (4, 5) and
-// expanded (6, 7); a tag made with the key of one chain (8) is checked with the key of the other (9), and
-// against another message, which must fail (10); a cipher key is derived in each chain (11, 12), a message
-// sealed under one (13) is opened under the other (14), and not with other additional data (15); and a second
-// message sealed under a key has a count one higher in its nonce (16). Requests 17 to 29 are the refusals. Two
-// of them ask an actor to take a secret from the program (26, 27), which neither does. 30 to 35 are SHA-512.
-// 36 and 37 imitate the hand-over by which the extension's actors pass a secret to one another: neither actor
+// expanded (6, 7); a MAC key is derived in each chain (8, 9), and a tag made with the key of one chain (10) is
+// checked with the key of the other (11), and against another message, which must fail (12); a cipher key is
+// derived in each chain (13, 14), a message sealed under one (15) is opened under the other (16), and not with
+// other additional data (17); and a second message sealed under a key has a count one higher in its nonce (18).
+// Requests 19 to 29 are refusals. Two of them ask an actor to take a secret from the program (28, 29), which
+// neither does.
+//
+// 30 to 42 are the purposes: a secret is used only for what it was made for. 30 is what a program would ask to
+// learn a cipher key: a tag from the PRK of request 4 over the info of the cipher key of request 13 and a byte
+// 0x01, which is the first block of HKDF-Expand, and so that cipher key. It is refused, as is checking a tag
+// with a PRK (31), a tag from an expanded output (32) or from the shared secret (33), expanding from an expanded
+// output (34) or from the shared secret (35), deriving from a MAC key (36) or from an expanded output (37), and
+// extracting from a PRK (38) or a MAC key (39). An expanded output is 32 bytes or more (40, 41), and a MAC key
+// is for the hash it was derived with (42). What an expanded output is for is shown in 43 to 48: the two of 6
+// and 7 are extracted, a MAC key is derived from each, and a tag of one chain is good in the other.
+//
+// A forgotten key is unknown (49, 50). 51 to 60 are SHA-512: cipher keys, and MAC keys and a tag of 64 bytes.
+// 61 and 62 imitate the hand-over by which the extension's actors pass a secret to one another: neither actor
 // takes the secret, because the messages do not carry the group's token, and nothing is kept under the handle
-// one of them named (38). Handle 0, where the token is kept, is not a key (39).
+// one of them named (63). Handle 0, where the token is kept, is not a key, to use (64) or to forget (66), and
+// no handle is negative (65).
 //
 // What is made from the random secret cannot be known beforehand: for it a line gives a length, and for a
 // sealed message the nonce's length and count too. An opened message is the plaintext the script sealed, so its
@@ -43,73 +56,100 @@
 
 export run/2;
 
-// The state is the id of the last answer acted on.
-fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, last: int64) -> (:no_reply, int64) {
+// The state is the id of the last answer acted on, and the handles the answers brought (see "handles").
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
     case message.op == :pqc_kat_start of {
-        true -> (:no_reply, last + step_after(message));
-        false -> (:no_reply, shown_then_next(message))
+        true -> (:no_reply, { last: state.last + step_after(state.kept, message), kept: state.kept });
+        false -> (:no_reply, shown_then_next(noted(state.kept, owner(message.reply_to), message), message))
     }
 }
 
-fn shown_then_next(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn shown_then_next(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
-        _: atom <- show(answer)
+        _: atom <- show(kept, answer)
     produces
-        pure step_after(answer)
+        pure { last: step_after(kept, answer), kept: kept }
     end
 }
 
 // Sends the request, or the two requests, that follow this answer; after the last answer, ends the program.
 // Returns the id of the answer it acted on.
-fn step_after(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn step_after(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     sequence
-        _: atom <- next_request(answer)
+        _: atom <- next_request(kept, answer)
     produces
         pure answer.id
     end
 }
 
-fn next_request(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn next_request(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id of {
-        0 -> ask(:pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
-        1 -> ask(:pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
-        2 -> ask(:pqc_kem, request(3, :pqc_mlkem_decaps, 1, answer.data, "", "", 0, ""));
-        3 -> both(ask(:pqc_key_deriver, request(4, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, "")), ask(:pqc_key_deriver, request(5, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, "")));
+        0 -> ask(kept, :pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
+        1 -> ask(kept, :pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
+        2 -> ask(kept, :pqc_kem, request(3, :pqc_mlkem_decaps, 1, answer.data, "", "", 0, ""));
+        3 -> both(ask(kept, :pqc_key_deriver, request(4, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, "")), ask(kept, :pqc_key_deriver, request(5, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, "")));
         4 -> :pqc_done;
-        5 -> both(ask(:pqc_key_deriver, request(6, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 48, "")), ask(:pqc_key_deriver, request(7, :pqc_hkdf_expand_sha384, 4, "", pattern(10, 13, 4), "", 48, "")));
+        5 -> both(ask(kept, :pqc_key_deriver, request(6, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 48, "")), ask(kept, :pqc_key_deriver, request(7, :pqc_hkdf_expand_sha384, 4, "", pattern(10, 13, 4), "", 48, "")));
         6 -> :pqc_done;
-        7 -> ask(:pqc_key_deriver, request(8, :pqc_hmac_sha384, 5, pattern(50, 7, 3), "", "", 0, ""));
-        8 -> both(ask(:pqc_key_deriver, request(9, :pqc_hmac_verify_sha384, 6, pattern(50, 7, 3), answer.data, "", 0, "")), ask(:pqc_key_deriver, request(10, :pqc_hmac_verify_sha384, 6, pattern(51, 7, 3), answer.data, "", 0, "")));
-        9 -> :pqc_done;
-        10 -> both(ask(:pqc_key_deriver, request(11, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, "")), ask(:pqc_key_deriver, request(12, :pqc_derive_cipher_key_sha384, 4, "", pattern(12, 13, 4), "", 0, "")));
+        7 -> both(ask(kept, :pqc_key_deriver, request(8, :pqc_derive_mac_key_sha384, 3, "", pattern(10, 13, 4), "", 0, "")), ask(kept, :pqc_key_deriver, request(9, :pqc_derive_mac_key_sha384, 4, "", pattern(10, 13, 4), "", 0, "")));
+        8 -> :pqc_done;
+        9 -> ask(kept, :pqc_key_deriver, request(10, :pqc_hmac_sha384, 7, pattern(50, 7, 3), "", "", 0, ""));
+        10 -> both(ask(kept, :pqc_key_deriver, request(11, :pqc_hmac_verify_sha384, 8, pattern(50, 7, 3), answer.data, "", 0, "")), ask(kept, :pqc_key_deriver, request(12, :pqc_hmac_verify_sha384, 8, pattern(51, 7, 3), answer.data, "", 0, "")));
         11 -> :pqc_done;
-        12 -> ask(:pqc_cipher, request(13, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
-        13 -> both(ask(:pqc_cipher, request(14, :pqc_aes256_gcm_open, 8, answer.data, pattern(20, 11, 2), answer.nonce, 0, "")), ask(:pqc_cipher, request(15, :pqc_aes256_gcm_open, 8, answer.data, pattern(21, 11, 2), answer.nonce, 0, "")));
-        14 -> :pqc_done;
-        15 -> ask(:pqc_cipher, request(16, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
-        16 -> ask(:pqc_cipher, request(17, :pqc_aes256_gcm_seal, 99, pattern(100, 7, 3), "", "", 0, ""));
-        17 -> ask(:pqc_cipher, request(18, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), "", pattern(12, 9, 7), 0, ""));
-        18 -> ask(:pqc_cipher, request(19, :pqc_aes256_gcm_open, 8, pattern(40, 7, 3), "", pattern(11, 9, 7), 0, ""));
-        19 -> ask(:pqc_cipher, request(20, :pqc_aes256_gcm_open, 8, pattern(5, 7, 3), "", pattern(12, 9, 7), 0, ""));
-        20 -> ask(:pqc_cipher, request(21, :pqc_forget_key, 7, "", "", "", 0, ""));
-        21 -> ask(:pqc_cipher, request(22, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), "", "", 0, ""));
-        22 -> ask(:pqc_key_deriver, request(23, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 12241, ""));
-        23 -> ask(:pqc_key_deriver, request(24, :pqc_hkdf_expand_sha384, 1, "", pattern(10, 13, 4), "", 48, ""));
-        24 -> ask(:pqc_key_deriver, request(25, :pqc_not_an_operation, 3, "", "", "", 0, ""));
-        25 -> ask(:pqc_key_deriver, request(26, :pqc_keep_secret, 0, "", "", "", 0, pattern(22, 3, 9)));
-        26 -> ask(:pqc_cipher, request(27, :pqc_cipher_keep_key, -1, "", "", "", 0, pattern(32, 5, 1)));
-        27 -> ask(:pqc_key_deriver, request(28, :pqc_forget_key, 5, "", "", "", 0, ""));
-        28 -> ask(:pqc_key_deriver, request(29, :pqc_hmac_sha384, 5, pattern(50, 7, 3), "", "", 0, ""));
-        29 -> both(ask(:pqc_key_deriver, request(30, :pqc_hkdf_extract_sha512, 1, pattern(13, 11, 2), "", "", 0, "")), ask(:pqc_key_deriver, request(31, :pqc_hkdf_extract_sha512, 2, pattern(13, 11, 2), "", "", 0, "")));
-        30 -> :pqc_done;
-        31 -> both(ask(:pqc_key_deriver, request(32, :pqc_derive_cipher_key_sha512, 9, "", pattern(12, 13, 4), "", 0, "")), ask(:pqc_key_deriver, request(33, :pqc_derive_cipher_key_sha512, 10, "", pattern(12, 13, 4), "", 0, "")));
-        32 -> :pqc_done;
-        33 -> ask(:pqc_cipher, request(34, :pqc_aes256_gcm_seal, 11, pattern(33, 7, 3), "", "", 0, ""));
-        34 -> ask(:pqc_cipher, request(35, :pqc_aes256_gcm_open, 12, answer.data, "", answer.nonce, 0, ""));
-        35 -> ask(:pqc_key_deriver, forged(36, :pqc_mlkem_decaps, 0, pattern(32, 3, 9)));
-        36 -> ask(:pqc_cipher, forged(37, :pqc_cipher_keep_key, 50, pattern(32, 5, 1)));
-        37 -> ask(:pqc_cipher, request(38, :pqc_aes256_gcm_seal, 50, pattern(100, 7, 3), "", "", 0, ""));
-        38 -> ask(:pqc_key_deriver, request(39, :pqc_hmac_sha384, 0, pattern(50, 7, 3), "", "", 0, ""));
+        12 -> both(ask(kept, :pqc_key_deriver, request(13, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, "")), ask(kept, :pqc_key_deriver, request(14, :pqc_derive_cipher_key_sha384, 4, "", pattern(12, 13, 4), "", 0, "")));
+        13 -> :pqc_done;
+        14 -> ask(kept, :pqc_cipher, request(15, :pqc_aes256_gcm_seal, 9, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
+        15 -> both(ask(kept, :pqc_cipher, request(16, :pqc_aes256_gcm_open, 10, answer.data, pattern(20, 11, 2), answer.nonce, 0, "")), ask(kept, :pqc_cipher, request(17, :pqc_aes256_gcm_open, 10, answer.data, pattern(21, 11, 2), answer.nonce, 0, "")));
+        16 -> :pqc_done;
+        17 -> ask(kept, :pqc_cipher, request(18, :pqc_aes256_gcm_seal, 9, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
+        18 -> ask(kept, :pqc_cipher, request(19, :pqc_aes256_gcm_seal, 99, pattern(100, 7, 3), "", "", 0, ""));
+        19 -> ask(kept, :pqc_cipher, request(20, :pqc_aes256_gcm_seal, 9, pattern(100, 7, 3), "", pattern(12, 9, 7), 0, ""));
+        20 -> ask(kept, :pqc_cipher, request(21, :pqc_aes256_gcm_open, 10, pattern(40, 7, 3), "", pattern(11, 9, 7), 0, ""));
+        21 -> ask(kept, :pqc_cipher, request(22, :pqc_aes256_gcm_open, 10, pattern(5, 7, 3), "", pattern(12, 9, 7), 0, ""));
+        22 -> ask(kept, :pqc_cipher, request(23, :pqc_forget_key, 9, "", "", "", 0, ""));
+        23 -> ask(kept, :pqc_cipher, request(24, :pqc_aes256_gcm_seal, 9, pattern(100, 7, 3), "", "", 0, ""));
+        24 -> ask(kept, :pqc_key_deriver, request(25, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 12241, ""));
+        25 -> ask(kept, :pqc_key_deriver, request(26, :pqc_hkdf_expand_sha512, 3, "", pattern(10, 13, 4), "", 48, ""));
+        26 -> ask(kept, :pqc_key_deriver, request(27, :pqc_not_an_operation, 3, "", "", "", 0, ""));
+        27 -> ask(kept, :pqc_key_deriver, request(28, :pqc_keep_secret, 0, "", "", "", 0, pattern(22, 3, 9)));
+        28 -> ask(kept, :pqc_cipher, request(29, :pqc_cipher_keep_key, -1, "", "", "", 0, pattern(32, 5, 1)));
+        29 -> ask(kept, :pqc_key_deriver, request(30, :pqc_hmac_sha384, 3, joined(pattern(12, 13, 4), pattern(1, 0, 1)), "", "", 0, ""));
+        30 -> ask(kept, :pqc_key_deriver, request(31, :pqc_hmac_verify_sha384, 3, joined(pattern(12, 13, 4), pattern(1, 0, 1)), pattern(48, 1, 0), "", 0, ""));
+        31 -> ask(kept, :pqc_key_deriver, request(32, :pqc_hmac_sha384, 5, pattern(50, 7, 3), "", "", 0, ""));
+        32 -> ask(kept, :pqc_key_deriver, request(33, :pqc_hmac_sha384, 1, pattern(50, 7, 3), "", "", 0, ""));
+        33 -> ask(kept, :pqc_key_deriver, request(34, :pqc_hkdf_expand_sha384, 5, "", pattern(10, 13, 4), "", 48, ""));
+        34 -> ask(kept, :pqc_key_deriver, request(35, :pqc_hkdf_expand_sha384, 1, "", pattern(10, 13, 4), "", 48, ""));
+        35 -> ask(kept, :pqc_key_deriver, request(36, :pqc_derive_cipher_key_sha384, 7, "", pattern(12, 13, 4), "", 0, ""));
+        36 -> ask(kept, :pqc_key_deriver, request(37, :pqc_derive_mac_key_sha384, 5, "", pattern(10, 13, 4), "", 0, ""));
+        37 -> ask(kept, :pqc_key_deriver, request(38, :pqc_hkdf_extract_sha384, 3, pattern(13, 11, 2), "", "", 0, ""));
+        38 -> ask(kept, :pqc_key_deriver, request(39, :pqc_hkdf_extract_sha384, 7, pattern(13, 11, 2), "", "", 0, ""));
+        39 -> ask(kept, :pqc_key_deriver, request(40, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 31, ""));
+        40 -> ask(kept, :pqc_key_deriver, request(41, :pqc_hkdf_expand_sha384, 3, "", pattern(10, 13, 4), "", 32, ""));
+        41 -> ask(kept, :pqc_key_deriver, request(42, :pqc_hmac_sha512, 7, pattern(50, 7, 3), "", "", 0, ""));
+        42 -> both(ask(kept, :pqc_key_deriver, request(43, :pqc_hkdf_extract_sha384, 5, pattern(13, 11, 2), "", "", 0, "")), ask(kept, :pqc_key_deriver, request(44, :pqc_hkdf_extract_sha384, 6, pattern(13, 11, 2), "", "", 0, "")));
+        43 -> :pqc_done;
+        44 -> both(ask(kept, :pqc_key_deriver, request(45, :pqc_derive_mac_key_sha384, 12, "", pattern(10, 13, 4), "", 0, "")), ask(kept, :pqc_key_deriver, request(46, :pqc_derive_mac_key_sha384, 13, "", pattern(10, 13, 4), "", 0, "")));
+        45 -> :pqc_done;
+        46 -> ask(kept, :pqc_key_deriver, request(47, :pqc_hmac_sha384, 14, pattern(50, 7, 3), "", "", 0, ""));
+        47 -> ask(kept, :pqc_key_deriver, request(48, :pqc_hmac_verify_sha384, 15, pattern(50, 7, 3), answer.data, "", 0, ""));
+        48 -> ask(kept, :pqc_key_deriver, request(49, :pqc_forget_key, 7, "", "", "", 0, ""));
+        49 -> ask(kept, :pqc_key_deriver, request(50, :pqc_hmac_sha384, 7, pattern(50, 7, 3), "", "", 0, ""));
+        50 -> both(ask(kept, :pqc_key_deriver, request(51, :pqc_hkdf_extract_sha512, 1, pattern(13, 11, 2), "", "", 0, "")), ask(kept, :pqc_key_deriver, request(52, :pqc_hkdf_extract_sha512, 2, pattern(13, 11, 2), "", "", 0, "")));
+        51 -> :pqc_done;
+        52 -> both(ask(kept, :pqc_key_deriver, request(53, :pqc_derive_cipher_key_sha512, 16, "", pattern(12, 13, 4), "", 0, "")), ask(kept, :pqc_key_deriver, request(54, :pqc_derive_cipher_key_sha512, 17, "", pattern(12, 13, 4), "", 0, "")));
+        53 -> :pqc_done;
+        54 -> ask(kept, :pqc_cipher, request(55, :pqc_aes256_gcm_seal, 18, pattern(33, 7, 3), "", "", 0, ""));
+        55 -> ask(kept, :pqc_cipher, request(56, :pqc_aes256_gcm_open, 19, answer.data, "", answer.nonce, 0, ""));
+        56 -> both(ask(kept, :pqc_key_deriver, request(57, :pqc_derive_mac_key_sha512, 16, "", pattern(10, 13, 4), "", 0, "")), ask(kept, :pqc_key_deriver, request(58, :pqc_derive_mac_key_sha512, 17, "", pattern(10, 13, 4), "", 0, "")));
+        57 -> :pqc_done;
+        58 -> ask(kept, :pqc_key_deriver, request(59, :pqc_hmac_sha512, 20, pattern(50, 7, 3), "", "", 0, ""));
+        59 -> ask(kept, :pqc_key_deriver, request(60, :pqc_hmac_verify_sha512, 21, pattern(50, 7, 3), answer.data, "", 0, ""));
+        60 -> ask(kept, :pqc_key_deriver, forged(61, :pqc_mlkem_decaps, 0, pattern(32, 3, 9)));
+        61 -> ask(kept, :pqc_cipher, forged(62, :pqc_cipher_keep_key, 50, pattern(32, 5, 1)));
+        62 -> ask(kept, :pqc_cipher, request(63, :pqc_aes256_gcm_seal, 50, pattern(100, 7, 3), "", "", 0, ""));
+        63 -> ask(kept, :pqc_key_deriver, request(64, :pqc_hmac_sha384, 0, pattern(50, 7, 3), "", "", 0, ""));
+        64 -> ask(kept, :pqc_key_deriver, request(65, :pqc_hmac_sha384, -1, pattern(50, 7, 3), "", "", 0, ""));
+        65 -> ask(kept, :pqc_key_deriver, request(66, :pqc_forget_key, 0, "", "", "", 0, ""));
         _: int64 -> ended()
     }
 }
@@ -132,9 +172,9 @@ fn forged(id: int64, op: atom, key_id: int64, secret: string) -> { op: atom, id:
     end
 }
 
-fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn ask(kept: List[{ id: int64, key: string }, mem(normal)], to: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(to, message impl ActorMessage {})
+        _: boolean <- cast_registered(to, { op: message.op, id: message.id, reply_to: message.reply_to, reply: message.reply, answer: message.answer, data: message.data, key: message.key, info: message.info, nonce: message.nonce, length: message.length, key_id: real_of(kept, owner(to), message.key_id) } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -146,6 +186,16 @@ fn both(first: atom, second: atom) -> atom {
         true -> :pqc_done;
         false -> :pqc_done
     }
+}
+
+// Two strings as one.
+fn joined(first: string, second: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [first, second];
+        text: string <- join_bytes(parts)
+    produces
+        pure text
+    end
 }
 
 fn ended() -> atom {
@@ -209,7 +259,7 @@ fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(
     end
 }
 
-fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn show(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[device_io]
         _: atom <- print_int64(answer.id);
         print(" ");
@@ -217,7 +267,7 @@ fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer:
         print(" ");
         print(atom_name(answer.answer));
         print(" key=");
-        _: atom <- print_int64(answer.key_id);
+        _: atom <- print_int64(script_of(kept, owner(answer.reply_to), answer.key_id));
         print(" ");
         _: atom <- show_data(answer);
         println("")
@@ -296,5 +346,85 @@ fn nibble(x: int64) -> string {
         13 -> "d";
         14 -> "e";
         _: int64 -> "f"
+    }
+}
+
+// The actor that keeps a handle, as a letter: :pqc_cipher keeps a key under the handle :pqc_key_deriver gave it.
+fn owner(who: atom) -> string {
+    case who of {
+        :pqc_kem -> "k";
+        :pqc_key_deriver -> "d";
+        :pqc_cipher -> "d";
+        _: atom -> "x"
+    }
+}
+
+// --- handles ---------------------------------------------------------------------------------------------------
+// An actor's handles begin at a number it draws each time it starts, so the script cannot name one beforehand.
+// The script names a handle by the order in which its actor gave it: 1 is the first handle that actor answered
+// with, 2 the second, and so on (the numbers the handles had when actors counted from 1). The runner keeps every
+// handle a :pqc_done brought, under minus the handle, with a letter for the actor that keeps it; it writes the
+// handle a request names as the real one (real_of), and prints the handle of an answer as the script's number
+// (script_of). A number that is no handle's (99, 0, a negative one) goes and is printed as it is.
+
+fn noted(kept: List[{ id: int64, key: string }, mem(normal)], who: string, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> List[{ id: int64, key: string }, mem(normal)] {
+    case (answer.answer == :pqc_done or answer.answer == :pqc_done_initiator_unauthenticated) and answer.key_id > 0 and not is_noted(kept, who, answer.key_id) of {
+        true -> noted_first({ id: 0 - answer.key_id, key: who }, kept);
+        false -> kept
+    }
+}
+
+fn noted_first(k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, rest)
+    produces
+        pure longer
+    end
+}
+
+fn is_noted(kept: List[{ id: int64, key: string }, mem(normal)], who: string, real: int64) -> boolean {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> false;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 - real and k.key == who of {
+            true -> true;
+            false -> is_noted(rest, who, real)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> false
+    }
+}
+
+// How many handles of this actor's are kept.
+fn count_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> 0;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id < 0 and k.key == who of {
+            true -> 1 + count_of(rest, who);
+            false -> count_of(rest, who)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> 0
+    }
+}
+
+// The script's number for a handle: the newest is first in the table, so a handle's number is one more than the
+// count of this actor's handles after it.
+fn script_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string, real: int64) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> real;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 - real and real > 0 and k.key == who of {
+            true -> 1 + count_of(rest, who);
+            false -> script_of(rest, who, real)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> real
+    }
+}
+
+fn real_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string, number: int64) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> number;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id < 0 and k.key == who and 1 + count_of(rest, who) == number of {
+            true -> 0 - k.id;
+            false -> real_of(rest, who, number)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> number
     }
 }

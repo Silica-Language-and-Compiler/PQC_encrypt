@@ -33,7 +33,9 @@ tests/kem_actor_kat/kem_actor_kat
 tests/signer_actor_kat/signer_actor_kat
 tests/pqnoise_kat/pqnoise_kat
 tests/session_actor_kat/session_actor_kat
+tests/session_board_kat/session_board_kat
 tests/partner_actor_kat/partner_actor_kat
+tests/tcp_link_kat/tcp_link_kat
 tests/key_store_kat/key_store_kat
 
 # Packages built by tools/check_packages.sh
@@ -53,3 +55,5 @@ dist/hosted/dangerous_exposure_source/
 # Written by the compiler beside a module it derives a decoder for
 *.silica.derived
 dist/linux/dangerous_exposure_source/
+tests/hosted_private_check/WireFormat.silica
+tests/hosted_private_check/wire_etf.silica

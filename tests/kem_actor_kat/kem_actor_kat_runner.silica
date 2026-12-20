@@ -17,72 +17,78 @@
 
 // The actor that runs the test of :pqc_kem, with :pqc_key_deriver and :pqc_cipher: two sides agree on a secret
 // with ML-KEM-1024, derive a key from it, and one seals a message that the other opens. It works through a
-// script of 20 requests, one after another: each answer is printed and then brings the next request.
+// script of 24 requests, one after another: each answer is printed and then brings the next request.
 // tests/kem_actor_kat/expected.py prints the lines the script must give.
 //
 // A line is:  <request id> <operation> from <the actor that answered>: <answer> key=<handle> <data>
 //
 // The script never sees a secret. One side makes a key pair (1). The other encapsulates to its encapsulation
 // key (2), and the first decapsulates the ciphertext (3). Each side's secret is now in :pqc_key_deriver under
-// a handle. That they are the same secret is shown without revealing it: a tag made with one (4) is checked
-// with the other (5). Then each side derives an AES key (6 to 9), one seals (10) and the other opens (11), and
-// the plaintext that comes out is the one that went in.
+// a handle, as keying material: it can only be extracted from. That the two are the same secret is shown
+// without revealing it: each side extracts a PRK and derives a MAC key from it (4 to 7), and a tag made with
+// one side's (8) is checked with the other's (9). Then each side derives an AES key (10, 11), one seals (12)
+// and the other opens (13), and the plaintext that comes out is the one that went in.
 //
-// Requests 12 to 20 are the refusals. In 16 a ciphertext that nobody made is decapsulated: ML-KEM does not
-// refuse it, it gives a secret that no one else has, and 17 shows that this secret makes no valid tag.
+// Requests 14 to 24 are the refusals. In 18 a ciphertext that nobody made is decapsulated: ML-KEM does not
+// refuse it, it gives a secret that no one else has, and 19 to 21 show that a MAC key derived from this secret
+// in the same way makes no valid tag.
 //
 // Pattern (n, m, a) is the n bytes (m * i + a) mod 256.
 
 export run/2;
 
-// The state is the id of the last answer acted on.
-fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, last: int64) -> (:no_reply, int64) {
+// The state is the id of the last answer acted on, and the handles the answers brought (see "handles").
+fn run(message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) {
     case message.op == :pqc_kat_start of {
-        true -> (:no_reply, last + step_after(message));
-        false -> (:no_reply, shown_then_next(message))
+        true -> (:no_reply, { last: state.last + step_after(state.kept, message), kept: state.kept });
+        false -> (:no_reply, shown_then_next(noted(state.kept, owner(message.reply_to), message), message))
     }
 }
 
-fn shown_then_next(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn shown_then_next(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] } {
     sequence
-        _: atom <- show(answer)
+        _: atom <- show(kept, answer)
     produces
-        pure step_after(answer)
+        pure { last: step_after(kept, answer), kept: kept }
     end
 }
 
 // Sends the request, or the two requests, that follow this answer; after the last answer, ends the program.
 // Returns the id of the answer it acted on.
-fn step_after(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
+fn step_after(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     sequence
-        _: atom <- next_request(answer)
+        _: atom <- next_request(kept, answer)
     produces
         pure answer.id
     end
 }
 
-fn next_request(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn next_request(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     case answer.id of {
-        0 -> ask(:pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
-        1 -> ask(:pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
-        2 -> ask(:pqc_kem, request(3, :pqc_mlkem_decaps, 1, answer.data, "", "", 0, ""));
-        3 -> ask(:pqc_key_deriver, request(4, :pqc_hmac_sha384, 1, pattern(50, 7, 3), "", "", 0, ""));
-        4 -> ask(:pqc_key_deriver, request(5, :pqc_hmac_verify_sha384, 2, pattern(50, 7, 3), answer.data, "", 0, ""));
-        5 -> ask(:pqc_key_deriver, request(6, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, ""));
-        6 -> ask(:pqc_key_deriver, request(7, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, ""));
-        7 -> ask(:pqc_key_deriver, request(8, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, ""));
-        8 -> ask(:pqc_key_deriver, request(9, :pqc_derive_cipher_key_sha384, 5, "", pattern(12, 13, 4), "", 0, ""));
-        9 -> ask(:pqc_cipher, request(10, :pqc_aes256_gcm_seal, 4, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
-        10 -> ask(:pqc_cipher, request(11, :pqc_aes256_gcm_open, 6, answer.data, pattern(20, 11, 2), answer.nonce, 0, ""));
-        11 -> ask(:pqc_kem, request(12, :pqc_mlkem_decaps, 1, pattern(10, 7, 3), "", "", 0, ""));
-        12 -> ask(:pqc_kem, request(13, :pqc_mlkem_encaps, 0, pattern(10, 7, 3), "", "", 0, ""));
-        13 -> ask(:pqc_kem, request(14, :pqc_mlkem_encaps, 0, pattern(1568, 0, 255), "", "", 0, ""));
-        14 -> ask(:pqc_kem, request(15, :pqc_mlkem_decaps, 99, pattern(1568, 7, 3), "", "", 0, ""));
-        15 -> ask(:pqc_kem, request(16, :pqc_mlkem_decaps, 1, pattern(1568, 7, 3), "", "", 0, ""));
-        16 -> ask(:pqc_key_deriver, request(17, :pqc_hmac_verify_sha384, 7, pattern(50, 7, 3), pattern(48, 1, 0), "", 0, ""));
-        17 -> ask(:pqc_kem, request(18, :pqc_forget_key, 1, "", "", "", 0, ""));
-        18 -> ask(:pqc_kem, request(19, :pqc_mlkem_decaps, 1, pattern(1568, 7, 3), "", "", 0, ""));
-        19 -> ask(:pqc_kem, request(20, :pqc_not_an_operation, 0, "", "", "", 0, ""));
+        0 -> ask(kept, :pqc_kem, request(1, :pqc_mlkem_keygen, 0, "", "", "", 0, ""));
+        1 -> ask(kept, :pqc_kem, request(2, :pqc_mlkem_encaps, 0, answer.data, "", "", 0, ""));
+        2 -> ask(kept, :pqc_kem, request(3, :pqc_mlkem_decaps, 1, answer.data, "", "", 0, ""));
+        3 -> ask(kept, :pqc_key_deriver, request(4, :pqc_hkdf_extract_sha384, 1, pattern(13, 11, 2), "", "", 0, ""));
+        4 -> ask(kept, :pqc_key_deriver, request(5, :pqc_derive_mac_key_sha384, 3, "", pattern(10, 13, 4), "", 0, ""));
+        5 -> ask(kept, :pqc_key_deriver, request(6, :pqc_hkdf_extract_sha384, 2, pattern(13, 11, 2), "", "", 0, ""));
+        6 -> ask(kept, :pqc_key_deriver, request(7, :pqc_derive_mac_key_sha384, 5, "", pattern(10, 13, 4), "", 0, ""));
+        7 -> ask(kept, :pqc_key_deriver, request(8, :pqc_hmac_sha384, 4, pattern(50, 7, 3), "", "", 0, ""));
+        8 -> ask(kept, :pqc_key_deriver, request(9, :pqc_hmac_verify_sha384, 6, pattern(50, 7, 3), answer.data, "", 0, ""));
+        9 -> ask(kept, :pqc_key_deriver, request(10, :pqc_derive_cipher_key_sha384, 3, "", pattern(12, 13, 4), "", 0, ""));
+        10 -> ask(kept, :pqc_key_deriver, request(11, :pqc_derive_cipher_key_sha384, 5, "", pattern(12, 13, 4), "", 0, ""));
+        11 -> ask(kept, :pqc_cipher, request(12, :pqc_aes256_gcm_seal, 7, pattern(100, 7, 3), pattern(20, 11, 2), "", 0, ""));
+        12 -> ask(kept, :pqc_cipher, request(13, :pqc_aes256_gcm_open, 8, answer.data, pattern(20, 11, 2), answer.nonce, 0, ""));
+        13 -> ask(kept, :pqc_kem, request(14, :pqc_mlkem_decaps, 1, pattern(10, 7, 3), "", "", 0, ""));
+        14 -> ask(kept, :pqc_kem, request(15, :pqc_mlkem_encaps, 0, pattern(10, 7, 3), "", "", 0, ""));
+        15 -> ask(kept, :pqc_kem, request(16, :pqc_mlkem_encaps, 0, pattern(1568, 0, 255), "", "", 0, ""));
+        16 -> ask(kept, :pqc_kem, request(17, :pqc_mlkem_decaps, 99, pattern(1568, 7, 3), "", "", 0, ""));
+        17 -> ask(kept, :pqc_kem, request(18, :pqc_mlkem_decaps, 1, pattern(1568, 7, 3), "", "", 0, ""));
+        18 -> ask(kept, :pqc_key_deriver, request(19, :pqc_hkdf_extract_sha384, 9, pattern(13, 11, 2), "", "", 0, ""));
+        19 -> ask(kept, :pqc_key_deriver, request(20, :pqc_derive_mac_key_sha384, 10, "", pattern(10, 13, 4), "", 0, ""));
+        20 -> ask(kept, :pqc_key_deriver, request(21, :pqc_hmac_verify_sha384, 11, pattern(50, 7, 3), pattern(48, 1, 0), "", 0, ""));
+        21 -> ask(kept, :pqc_kem, request(22, :pqc_forget_key, 1, "", "", "", 0, ""));
+        22 -> ask(kept, :pqc_kem, request(23, :pqc_mlkem_decaps, 1, pattern(1568, 7, 3), "", "", 0, ""));
+        23 -> ask(kept, :pqc_kem, request(24, :pqc_not_an_operation, 0, "", "", "", 0, ""));
         _: int64 -> ended()
     }
 }
@@ -95,9 +101,9 @@ fn request(id: int64, op: atom, key_id: int64, data: string, info: string, nonce
     end
 }
 
-fn ask(to: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+fn ask(kept: List[{ id: int64, key: string }, mem(normal)], to: atom, message: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[concurrency]
-        _: boolean <- cast_registered(to, message impl ActorMessage {})
+        _: boolean <- cast_registered(to, { op: message.op, id: message.id, reply_to: message.reply_to, reply: message.reply, answer: message.answer, data: message.data, key: message.key, info: message.info, nonce: message.nonce, length: message.length, key_id: real_of(kept, owner(to), message.key_id) } impl ActorMessage {})
     produces
         pure :pqc_done
     end
@@ -166,8 +172,8 @@ fn with_front(value: int64, after: List[int64, mem(normal)]) -> List[int64, mem(
 
 // The line for one answer. Keys, ciphertexts and tags are different on every run, because the key pair and the
 // encapsulation are random, so for them the line gives the length. The plaintext that comes out at the end
-// (answer 11) is the same on every run, and is printed.
-fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
+// (answer 13) is the same on every run, and is printed.
+fn show(kept: List[{ id: int64, key: string }, mem(normal)], answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> atom {
     sequence proc[device_io]
         _: atom <- print_int64(answer.id);
         print(" ");
@@ -177,9 +183,9 @@ fn show(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer:
         print(": ");
         print(atom_name(answer.answer));
         print(" key=");
-        _: atom <- print_int64(answer.key_id);
+        _: atom <- print_int64(script_of(kept, owner(answer.reply_to), answer.key_id));
         print(" ");
-        _: atom <- show_data(answer.id == 11, answer.data);
+        _: atom <- show_data(answer.id == 13, answer.data);
         println("")
     produces
         pure :pqc_done
@@ -237,5 +243,85 @@ fn nibble(x: int64) -> string {
         13 -> "d";
         14 -> "e";
         _: int64 -> "f"
+    }
+}
+
+// The actor that keeps a handle, as a letter: :pqc_cipher keeps a key under the handle :pqc_key_deriver gave it.
+fn owner(who: atom) -> string {
+    case who of {
+        :pqc_kem -> "k";
+        :pqc_key_deriver -> "d";
+        :pqc_cipher -> "d";
+        _: atom -> "x"
+    }
+}
+
+// --- handles ---------------------------------------------------------------------------------------------------
+// An actor's handles begin at a number it draws each time it starts, so the script cannot name one beforehand.
+// The script names a handle by the order in which its actor gave it: 1 is the first handle that actor answered
+// with, 2 the second, and so on (the numbers the handles had when actors counted from 1). The runner keeps every
+// handle a :pqc_done brought, under minus the handle, with a letter for the actor that keeps it; it writes the
+// handle a request names as the real one (real_of), and prints the handle of an answer as the script's number
+// (script_of). A number that is no handle's (99, 0, a negative one) goes and is printed as it is.
+
+fn noted(kept: List[{ id: int64, key: string }, mem(normal)], who: string, answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> List[{ id: int64, key: string }, mem(normal)] {
+    case (answer.answer == :pqc_done or answer.answer == :pqc_done_initiator_unauthenticated) and answer.key_id > 0 and not is_noted(kept, who, answer.key_id) of {
+        true -> noted_first({ id: 0 - answer.key_id, key: who }, kept);
+        false -> kept
+    }
+}
+
+fn noted_first(k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, rest)
+    produces
+        pure longer
+    end
+}
+
+fn is_noted(kept: List[{ id: int64, key: string }, mem(normal)], who: string, real: int64) -> boolean {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> false;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 - real and k.key == who of {
+            true -> true;
+            false -> is_noted(rest, who, real)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> false
+    }
+}
+
+// How many handles of this actor's are kept.
+fn count_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> 0;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id < 0 and k.key == who of {
+            true -> 1 + count_of(rest, who);
+            false -> count_of(rest, who)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> 0
+    }
+}
+
+// The script's number for a handle: the newest is first in the table, so a handle's number is one more than the
+// count of this actor's handles after it.
+fn script_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string, real: int64) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> real;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == 0 - real and real > 0 and k.key == who of {
+            true -> 1 + count_of(rest, who);
+            false -> script_of(rest, who, real)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> real
+    }
+}
+
+fn real_of(kept: List[{ id: int64, key: string }, mem(normal)], who: string, number: int64) -> int64 {
+    case kept of {
+        []: List[{ id: int64, key: string }, mem(normal)] -> number;
+        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id < 0 and k.key == who and 1 + count_of(rest, who) == number of {
+            true -> 0 - k.id;
+            false -> real_of(rest, who, number)
+        };
+        _: List[{ id: int64, key: string }, mem(normal)] -> number
     }
 }

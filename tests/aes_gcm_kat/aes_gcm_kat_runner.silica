@@ -27,6 +27,7 @@
 // and message byte i = (7i + 3) mod 256. The lengths cover no message, exactly one and two blocks, a single
 // byte, lengths that end inside a block, and additional data on and off a block boundary.
 
+use pqc_numbers;
 use pqc_aes256_gcm;
 
 export run/2;
@@ -54,8 +55,8 @@ fn nibble(x: int64) -> string {
 
 fn print_byte(b: uint8) -> int64 {
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end
@@ -94,7 +95,7 @@ fn byte_tag(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), i: int64) -
 fn fill_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), m: int64, a: int64, i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> fill_key(rk, key, m, a, i + put_key(rk, key, i, to_uint8((m * i + a) % 256)))
+        false -> fill_key(rk, key, m, a, i + put_key(rk, key, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
@@ -109,7 +110,7 @@ fn put_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64, v:
 fn fill_nonce(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), m: int64, a: int64, i: int64) -> atom {
     case i >= 12 of {
         true -> :pqc_done;
-        false -> fill_nonce(rn, nonce, m, a, i + put_nonce(rn, nonce, i, to_uint8((m * i + a) % 256)))
+        false -> fill_nonce(rn, nonce, m, a, i + put_nonce(rn, nonce, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
@@ -124,7 +125,7 @@ fn put_nonce(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), i: int64
 fn fill_aad(ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), m: int64, a: int64, i: int64) -> atom {
     case i >= aad_n of {
         true -> :pqc_done;
-        false -> fill_aad(ra, aad_n, aad, m, a, i + put_aad(ra, aad_n, aad, i, to_uint8((m * i + a) % 256)))
+        false -> fill_aad(ra, aad_n, aad, m, a, i + put_aad(ra, aad_n, aad, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
@@ -139,7 +140,7 @@ fn put_aad(ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad
 fn fill_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), m: int64, a: int64, i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> fill_msg(rm, msg_n, msg, m, a, i + put_msg(rm, msg_n, msg, i, to_uint8((m * i + a) % 256)))
+        false -> fill_msg(rm, msg_n, msg, m, a, i + put_msg(rm, msg_n, msg, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 

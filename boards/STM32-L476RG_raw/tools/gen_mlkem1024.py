@@ -77,11 +77,7 @@ fn fill_table(@W@, at: int64, times: int64, plus: int64, i: int64) -> atom {
 }
 
 fn table_entry(@W@, at: int64, times: int64, plus: int64, i: int64) -> int64 {
-    sequence proc[mem(normal)]
-        _: atom <- write_buf(w, at + i, to_uint16(power_of_17(times * bit_reversed(i, 7, 0) + plus, 1, 17)))
-    produces
-        pure 1
-    end
+    set(rw, w, at + i, pqc_numbers@u64_of(power_of_17(times * bit_reversed(i, 7, 0) + plus, 1, 17)))
 }
 
 // The n low bits of i in reverse order, gathered into acc.

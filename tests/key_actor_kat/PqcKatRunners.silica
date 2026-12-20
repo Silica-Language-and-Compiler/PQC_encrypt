@@ -17,7 +17,8 @@
 
 // PqcKatRunners: the supervisor of the test's own actor, :pqc_kat_runner. The runner is :temporary: a test
 // that fails is not run again. Its message type is the extension's message record, because the extension's
-// answers are cast back to it; its state is its own, a number.
+// answers are cast back to it; its state is its own: the number of the last
+// answer it acted on and the handles the answers brought.
 
 use Supervisor;
 use key_actor_kat_runner;
@@ -36,8 +37,8 @@ fn init(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -47,6 +48,7 @@ fn init(initial_state: int64) -> (
     ]
 ) {
     sequence proc[mem(normal)]
+        nothing: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]();
         flags: {
         strategy: :one_for_one | :one_for_all | :rest_for_one,
         allowed_restart_count: int64,
@@ -56,8 +58,8 @@ fn init(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,
@@ -68,7 +70,7 @@ fn init(initial_state: int64) -> (
             {
                 id: :pqc_kat_runner,
                 agent_type: :worker,
-                initial_state: initial_state,
+                initial_state: { last: initial_state, kept: nothing },
                 behavior: key_actor_kat_runner@run,
                 restart: :temporary,
                 shutdown: 0,
@@ -91,8 +93,8 @@ fn PqcKatRunners_child_start(initial_state: int64) -> (
         {
             id: atom,
             agent_type: :worker | :supervisor,
-            initial_state: int64,
-            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: int64) -> (:no_reply, int64),
+            initial_state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] },
+            behavior: fn(msg: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, state: { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }) -> (:no_reply, { last: int64, kept: List[{ id: int64, key: string }, mem(normal)] }),
             restart: :permanent | :temporary | :transient,
             shutdown: int64,
             flavor: :plain | :dangerous,

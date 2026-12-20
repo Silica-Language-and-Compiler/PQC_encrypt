@@ -48,13 +48,15 @@ def compress_constants(d):
 
 COMPRESS = {d: compress_constants(d) for d in (1, 5, 11)}
 
-# --- slots of the working buffer w (uint16) -------------------------------------------------------------------------
+# --- slots of the working buffer w (coefficients of 16 bits, two little-endian bytes each) ------------------------
 SLOT = 256
 S0, E0, AT, VT, ACC = 0, 4 * SLOT, 8 * SLOT, 9 * SLOT, 10 * SLOT
 ZETA_AT, GAMMA_AT, W_N = 12 * SLOT, 12 * SLOT + 128, 12 * SLOT + 256
+# Bytes of w: two per coefficient, and 6 more, so that the 8-byte word that holds the last coefficient lies inside w.
+W_BYTES = 2 * W_N + 6
 
 SUBS = {
-    "@W@": f"rw: region(LW, normal), w: buf(LW, normal, uint16, {W_N})",
+    "@W@": f"rw: region(LW, normal), w: buf(LW, normal, uint8, {W_BYTES})",
     "@B@": "rb: region(LB, normal), b: buf(LB, normal, uint8, 256)",
     "@CX@": "rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)",
     "@RO@": "ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)",
@@ -65,7 +67,7 @@ SUBS = {
     "@SS@": "rs: region(LS, normal), ss: buf(LS, normal, uint8, 32)",
     "@ANSWER_EK@": ":pqc_done | :pqc_mlkem_bad_encapsulation_key",
     "@ANSWER_DK@": ":pqc_done | :pqc_mlkem_bad_decapsulation_key",
-    "@W_N@": str(W_N), "@ZETA_AT@": str(ZETA_AT), "@GAMMA_AT@": str(GAMMA_AT),
+    "@W_N@": str(W_BYTES), "@ZETA_AT@": str(ZETA_AT), "@GAMMA_AT@": str(GAMMA_AT),
     "@AT@": str(AT), "@VT@": str(VT), "@ACC@": str(ACC), "@E0@": str(E0),
     "@RED_MUL@": str(RED_MUL), "@RED_SHIFT@": str(RED_SHIFT),
 }
@@ -74,7 +76,7 @@ SUBS = {
 def sub(text):
     for key, value in SUBS.items():
         text = text.replace(key, value)
-    assert "@" not in text.replace("pqc_keccak@", "").replace("@ ", ""), [l for l in text.split("\n") if "@" in l.replace("pqc_keccak@", "")][:3]
+    assert "@" not in text.replace("pqc_keccak@", "").replace("pqc_numbers@", "").replace("@ ", ""), [l for l in text.split("\n") if "@" in l.replace("pqc_keccak@", "").replace("pqc_numbers@", "")][:3]
     return text
 
 
@@ -130,7 +132,7 @@ HEADER = LICENSE + """// pqc_mlkem1024: ML-KEM-1024, the module-lattice key-enca
 // with the index advanced by the result of a leaf function that does one step. The compiler turns that self call
 // into a jump, so the recursion runs in constant stack.
 
-use pqc_keccak;
+use pqc_numbers, pqc_keccak;
 
 export keygen/4, keygen_from_seed/6, encaps/6, encaps_from_seed/8, decaps/6, check_encapsulation_key/2;
 
@@ -184,8 +186,8 @@ con_time_fn decompress{d}(y: uint64) -> uint64 {{
 
 
 def tables_fn():
-    lines = [f"        _: atom <- write_buf(w, {ZETA_AT + i}, {z});" for i, z in enumerate(ZETAS)]
-    lines2 = [f"        _: atom <- write_buf(w, {GAMMA_AT + i}, {g});" for i, g in enumerate(GAMMAS)]
+    lines = [f"        _: atom <- write_buf_le16(w, {2 * (ZETA_AT + i)}, {z});" for i, z in enumerate(ZETAS)]
+    lines2 = [f"        _: atom <- write_buf_le16(w, {2 * (GAMMA_AT + i)}, {g});" for i, g in enumerate(GAMMAS)]
     return sub(f"""// --- the tables ------------------------------------------------------------------------------------------------------
 
 // Writes the 128 zetas, 17^BitRev7(i) mod q, the roots of unity the NTT uses.
@@ -210,18 +212,22 @@ fn fill_gammas(@W@) -> atom {{
 
 POLY = """// --- coefficients and polynomials ----------------------------------------------------------------------------------
 
+// Coefficient i: bytes 2i and 2i + 1 of w. Silica has no type conversions, so it is read as the low 16 bits of
+// the little-endian word at byte 2i, a uint64 from the start.
 fn coef(@W@, i: int64) -> uint64 {
     sequence proc[mem(normal)]
-        x: uint16 <- read_buf(w, i)
+        x: uint64 <- read_buf_le64(w, 2 * i)
     produces
-        pure to_uint64(x)
+        pure x band 65535
     end
 }
 
-// Writes one coefficient. Returns 1, the number written.
+// Writes one coefficient, v below 2^16, into the low 16 bits of the word at byte 2i; the other six bytes are
+// written back as they were. Returns 1, the number written.
 fn set(@W@, i: int64, v: uint64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(w, i, to_uint16(to_int64(v)))
+        x: uint64 <- read_buf_le64(w, 2 * i);
+        _: atom <- write_buf_le64(w, 2 * i, (x band 18446744073709486080) bor v)
     produces
         pure 1
     end
@@ -300,12 +306,11 @@ fn ntt_pairs(@W@, j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
 
 // (f[i], f[k]) becomes (f[i] + zeta f[k], f[i] - zeta f[k]). Returns 1.
 fn butterfly(@W@, i: int64, k: int64, zeta: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        x: uint16 <- read_buf(w, i);
-        y: uint16 <- read_buf(w, k);
-        t: uint64 <- mulq(zeta, to_uint64(y));
-        _: atom <- write_buf(w, k, to_uint16(to_int64(subq(to_uint64(x), t))));
-        _: atom <- write_buf(w, i, to_uint16(to_int64(addq(to_uint64(x), t))))
+    sequence
+        x: uint64 <- coef(rw, w, i);
+        t: uint64 <- mulq(zeta, coef(rw, w, k));
+        _: int64 <- set(rw, w, k, subq(x, t));
+        _: int64 <- set(rw, w, i, addq(x, t))
     produces
         pure 1
     end
@@ -362,11 +367,11 @@ fn inv_pairs(@W@, j: int64, stop: int64, len: int64, zeta: uint64) -> atom {
 
 // (f[i], f[k]) becomes (f[i] + f[k], zeta (f[k] - f[i])). Returns 1.
 fn inv_butterfly(@W@, i: int64, k: int64, zeta: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        x: uint16 <- read_buf(w, i);
-        y: uint16 <- read_buf(w, k);
-        _: atom <- write_buf(w, i, to_uint16(to_int64(addq(to_uint64(x), to_uint64(y)))));
-        _: atom <- write_buf(w, k, to_uint16(to_int64(mulq(zeta, subq(to_uint64(y), to_uint64(x))))))
+    sequence
+        x: uint64 <- coef(rw, w, i);
+        y: uint64 <- coef(rw, w, k);
+        _: int64 <- set(rw, w, i, addq(x, y));
+        _: int64 <- set(rw, w, k, mulq(zeta, subq(y, x)))
     produces
         pure 1
     end
@@ -390,15 +395,11 @@ fn multiply_add(@W@, acc: int64, f: int64, g: int64, i: int64) -> atom {
 
 // (a0 + a1 X)(b0 + b1 X) mod X^2 - gamma, added to the two coefficients at `to` (algorithm 12). Returns 1.
 fn base_case(@W@, to: int64, fa: int64, ga: int64, gamma: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        x0: uint16 <- read_buf(w, fa);
-        x1: uint16 <- read_buf(w, fa + 1);
-        y0: uint16 <- read_buf(w, ga);
-        y1: uint16 <- read_buf(w, ga + 1);
-        a0: uint64 <- to_uint64(x0);
-        a1: uint64 <- to_uint64(x1);
-        b0: uint64 <- to_uint64(y0);
-        b1: uint64 <- to_uint64(y1);
+    sequence
+        a0: uint64 <- coef(rw, w, fa);
+        a1: uint64 <- coef(rw, w, fa + 1);
+        b0: uint64 <- coef(rw, w, ga);
+        b1: uint64 <- coef(rw, w, ga + 1);
         c0: uint64 <- addq(mulq(a0, b0), mulq(mulq(a1, b1), gamma));
         c1: uint64 <- addq(mulq(a0, b1), mulq(a1, b0));
         _: int64 <- set(rw, w, to, addq(coef(rw, w, to), c0));
@@ -472,8 +473,8 @@ fn sample_ntt(@W@, base: int64, @B@, first: int64, second: int64) -> atom {
         msg_n: int64 <- 34;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- b_to_msg(rb, b, 0, rm, msg_n, msg, 0, 32);
-        _: atom <- write_buf(msg, 32, to_uint8(first));
-        _: atom <- write_buf(msg, 33, to_uint8(second));
+        _: atom <- write_buf(msg, 32, pqc_numbers@u8_of(first));
+        _: atom <- write_buf(msg, 33, pqc_numbers@u8_of(second));
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
         cx: buf(LC, normal, uint64, 32) <- alloc_buf(rc, 32);
@@ -513,23 +514,23 @@ fn parse(@W@, @RO@, pos: int64, at: int64, stop: int64) -> int64 {
     }
 }
 
+// The three bytes at pos are read inside the little-endian word of out around them (the last whole word when
+// pos is near the end), and the two 12-bit numbers taken from it.
 fn triple(@W@, @RO@, pos: int64, at: int64, stop: int64) -> int64 {
     sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(out, pos);
-        y1: uint8 <- read_buf(out, pos + 1);
-        y2: uint8 <- read_buf(out, pos + 2);
-        x0: int64 <- to_int64(y0);
-        x1: int64 <- to_int64(y1);
-        x2: int64 <- to_int64(y2)
+        j: int64 <- case pos + 8 <= out_n of { true -> pos; false -> out_n - 8 };
+        v: uint64 <- read_buf_le64(out, j);
+        sh: int64 <- 8 * (pos - j);
+        x: uint64 <- v shr sh
     produces
-        pure accept(rw, w, accept(rw, w, at, x0 + 256 * (x1 % 16), stop), x1 / 16 + 16 * x2, stop)
+        pure accept(rw, w, accept(rw, w, at, x band 4095, stop), (x shr 12) band 4095, stop)
     end
 }
 
 // Writes d at `at` when it is below q and the polynomial is not full. Returns the next position.
-fn accept(@W@, at: int64, d: int64, stop: int64) -> int64 {
+fn accept(@W@, at: int64, d: uint64, stop: int64) -> int64 {
     case d < 3329 and at < stop of {
-        true -> at + set(rw, w, at, to_uint64(d));
+        true -> at + set(rw, w, at, d);
         false -> at
     }
 }
@@ -543,7 +544,7 @@ fn sample_cbd(@W@, base: int64, @B@, seed: int64, counter: int64) -> atom {
         msg_n: int64 <- 33;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- b_to_msg(rb, b, seed, rm, msg_n, msg, 0, 32);
-        _: atom <- write_buf(msg, 32, to_uint8(counter));
+        _: atom <- write_buf(msg, 32, pqc_numbers@u8_of(counter));
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out_n: int64 <- 128;
@@ -560,15 +561,27 @@ fn sample_cbd(@W@, base: int64, @B@, seed: int64, counter: int64) -> atom {
 fn cbd_fill(@W@, base: int64, @RO@, i: int64) -> atom {
     case i >= 128 of {
         true -> :pqc_done;
-        false -> cbd_fill(rw, w, base, ro, out_n, out, i + cbd_byte(rw, w, base + 2 * i, to_uint64(byte_out(ro, out_n, out, i))))
+        false -> cbd_fill(rw, w, base, ro, out_n, out, i + cbd_byte(rw, w, base + 2 * i, byte_out_word(ro, out_n, out, i)))
     }
+}
+
+// Byte i of out (secret noise) as a uint64: read inside the little-endian word of out around it, the last whole
+// word when i is near the end, and shifted out of it, the same steps whatever the byte is. out is 128 bytes here.
+fn byte_out_word(@RO@, i: int64) -> uint64 {
+    sequence proc[mem(normal)]
+        j: int64 <- case i + 8 <= out_n of { true -> i; false -> out_n - 8 };
+        v: uint64 <- read_buf_le64(out, j);
+        sh: int64 <- 8 * (i - j)
+    produces
+        pure (v shr sh) band 255
+    end
 }
 
 // Two coefficients from one byte. Returns 1.
 fn cbd_byte(@W@, at: int64, v: uint64) -> int64 {
-    sequence proc[mem(normal)]
-        _: atom <- write_buf(w, at, to_uint16(to_int64(cbd2(v band 15))));
-        _: atom <- write_buf(w, at + 1, to_uint16(to_int64(cbd2(v shr 4))))
+    sequence
+        _: int64 <- set(rw, w, at, cbd2(v band 15));
+        _: int64 <- set(rw, w, at + 1, cbd2(v shr 4))
     produces
         pure 1
     end
@@ -808,16 +821,63 @@ def check_packing():
 
 check_packing()
 
-W_SIG = f"rw: region(LW, normal), w: buf(LW, normal, uint16, {W_N})"
+W_SIG = f"rw: region(LW, normal), w: buf(LW, normal, uint8, {W_BYTES})"
+
+
+def buf_size(suffix):
+    return 256 if suffix == "b" else int(suffix)
+
+
+def word_fns(buf_sig, buf_name, suffix):
+    """Bytes of a packed buffer as words: Silica has no type conversions, so packed bytes are read and written as
+    parts of the little-endian 8-byte word around them (the last whole word near the end of the buffer), as uint64,
+    with the same steps whatever the bytes are."""
+    size = buf_size(suffix)
+    return f"""// Up to 8 bytes at {buf_name}[bi ..] as a uint64, the first in the low byte; the bytes beyond them are not cleared.
+fn bytes_{suffix}({buf_sig}, bi: int64) -> uint64 {{
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= {size} of {{ true -> bi; false -> {size - 8} }};
+        v: uint64 <- read_buf_le64({buf_name}, j);
+        sh: int64 <- 8 * (bi - j)
+    produces
+        pure v shr sh
+    end
+}}
+
+// Writes the n bytes of v (n from 1 to 8; mask is 2^(8n) - 1) to {buf_name}[bi ..]; the other bytes of the word
+// are written back as they were. Returns 1.
+fn put_bytes_{suffix}({buf_sig}, bi: int64, v: uint64, mask: uint64) -> int64 {{
+    sequence proc[mem(normal)]
+        j: int64 <- case bi + 8 <= {size} of {{ true -> bi; false -> {size - 8} }};
+        x: uint64 <- read_buf_le64({buf_name}, j);
+        sh: int64 <- 8 * (bi - j);
+        _: atom <- write_buf_le64({buf_name}, j, (x band (bnot (mask shl sh))) bor (v shl sh))
+    produces
+        pure 1
+    end
+}}
+"""
+
+
+def word_of(exprs, first, last):
+    """The bytes first .. last-1 of a group, as one uint64 expression."""
+    terms = [e if k == first else f"(({e}) shl {8 * (k - first)})" for k, e in enumerate(exprs) if first <= k < last]
+    out = terms[0]
+    for t in terms[1:]:
+        out = f"({out}) bor {t}"
+    return out
 
 
 def pack_fns(d, ncoef, nbytes, transform, buf_sig, buf_args, buf_name, suffix, what):
     """pack<d>_<suffix>: the polynomial at `base`, through `transform`, into bytes at `at` of a buffer."""
-    reads = "\n".join(f"        x{j}: uint16 <- read_buf(w, ci + {j});" if j else "        x0: uint16 <- read_buf(w, ci);" for j in range(ncoef))
-    ts = "\n".join(f"        t{j}: uint64 <- {transform.format(f'to_uint64(x{j})')};" for j in range(ncoef))
-    writes = ";\n".join(
-        f"        _: atom <- write_buf({buf_name}, bi{' + %d' % k if k else ''}, to_uint8(to_int64({e})))" for k, e in enumerate(pack_group(d, ncoef, nbytes))
-    )
+    ts = "\n".join(f"        t{j}: uint64 <- {transform.format(f'coef(rw, w, ci + {j})' if j else 'coef(rw, w, ci)')};" for j in range(ncoef))
+    exprs = pack_group(d, ncoef, nbytes)
+    writes = []
+    for first in range(0, nbytes, 8):
+        last = min(first + 8, nbytes)
+        mask = (1 << (8 * (last - first))) - 1
+        writes.append(f"        _: int64 <- put_bytes_{suffix}({buf_args}, bi{' + %d' % first if first else ''}, {word_of(exprs, first, last)}, {mask})")
+    writes = ";\n".join(writes)
     groups = 256 // ncoef
     return f"""// {what}
 fn pack{d}_{suffix}({W_SIG}, base: int64, {buf_sig}, at: int64, g: int64) -> atom {{
@@ -829,8 +889,7 @@ fn pack{d}_{suffix}({W_SIG}, base: int64, {buf_sig}, at: int64, g: int64) -> ato
 
 // {ncoef} coefficients into {nbytes} byte{'s' if nbytes > 1 else ''}. Returns 1.
 fn pack{d}_{suffix}_group({W_SIG}, ci: int64, {buf_sig}, bi: int64) -> int64 {{
-    sequence proc[mem(normal)]
-{reads}
+    sequence
 {ts}
 {writes}
     produces
@@ -841,10 +900,10 @@ fn pack{d}_{suffix}_group({W_SIG}, ci: int64, {buf_sig}, bi: int64) -> int64 {{
 
 
 def unpack_fns(d, ncoef, nbytes, transform, buf_sig, buf_args, buf_name, suffix, what):
-    reads = "\n".join(f"        y{k}: uint8 <- read_buf({buf_name}, bi{' + %d' % k if k else ''});" for k in range(nbytes))
-    cs = "\n".join(f"        c{k}: uint64 <- to_uint64(y{k});" for k in range(nbytes))
+    words = "\n".join(f"        v{q}: uint64 <- bytes_{suffix}({buf_args}, bi{' + %d' % (8 * q) if q else ''});" for q in range((nbytes + 7) // 8))
+    cs = "\n".join(f"        c{k}: uint64 <- " + (f"v{k // 8} band 255;" if k % 8 == 0 else f"(v{k // 8} shr {8 * (k % 8)}) band 255;") for k in range(nbytes))
     writes = ";\n".join(
-        f"        _: atom <- write_buf(w, ci{' + %d' % j if j else ''}, to_uint16(to_int64({transform.format(e)})))" for j, e in enumerate(unpack_group(d, ncoef, nbytes))
+        f"        _: int64 <- set(rw, w, ci{' + %d' % j if j else ''}, {transform.format(e)})" for j, e in enumerate(unpack_group(d, ncoef, nbytes))
     )
     groups = 256 // ncoef
     return f"""// {what}
@@ -857,8 +916,8 @@ fn unpack{d}_{suffix}({W_SIG}, base: int64, {buf_sig}, at: int64, g: int64) -> a
 
 // {nbytes} byte{'s' if nbytes > 1 else ''} into {ncoef} coefficients. Returns 1.
 fn unpack{d}_{suffix}_group({W_SIG}, ci: int64, {buf_sig}, bi: int64) -> int64 {{
-    sequence proc[mem(normal)]
-{reads}
+    sequence
+{words}
 {cs}
 {writes}
     produces
@@ -873,6 +932,7 @@ def packing():
     s2, a2, n2 = big(3168)
     sb, ab, nb = "rb: region(LB, normal), b: buf(LB, normal, uint8, 256)", "rb, b", "b"
     out = ["// --- ByteEncode and ByteDecode (FIPS 203 algorithms 5 and 6), with Compress and Decompress -------------------------\n"]
+    out += [word_fns(s1, n1, "1568"), word_fns(s2, n2, "3168"), word_fns(sb, nb, "b")]
     out.append(pack_fns(12, 2, 3, "{}", s1, a1, n1, "1568", "ByteEncode_12 of the polynomial at `base` into 384 bytes of a 1568-byte buffer (t into the encapsulation key)."))
     out.append(pack_fns(12, 2, 3, "{}", s2, a2, n2, "3168", "ByteEncode_12 of the polynomial at `base` into 384 bytes of a 3168-byte buffer (s into the decapsulation key)."))
     out.append(unpack_fns(12, 2, 3, "{}", s1, a1, n1, "1568", "ByteDecode_12 from an encapsulation key, which has been checked: every coefficient is below q."))
@@ -983,7 +1043,7 @@ fn keygen_from_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 64), @E
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        w: buf(LW, normal, uint16, @W_N@) <- alloc_buf(rw, @W_N@);
+        w: buf(LW, normal, uint8, @W_N@) <- alloc_buf(rw, @W_N@);
         LB: lifetime <- fresh_lifetime();
         rb: region(LB, normal) <- alloc_region(normal);
         b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
@@ -1030,18 +1090,16 @@ fn bad_coefficients(@EK@, g: int64, bad: int64) -> int64 {
 
 fn bad_pair(@EK@, at: int64) -> int64 {
     sequence proc[mem(normal)]
-        y0: uint8 <- read_buf(ek, at);
-        y1: uint8 <- read_buf(ek, at + 1);
-        y2: uint8 <- read_buf(ek, at + 2);
-        x0: int64 <- to_int64(y0);
-        x1: int64 <- to_int64(y1);
-        x2: int64 <- to_int64(y2)
+        j: int64 <- case at + 8 <= 1568 of { true -> at; false -> 1560 };
+        v: uint64 <- read_buf_le64(ek, j);
+        sh: int64 <- 8 * (at - j);
+        x: uint64 <- v shr sh
     produces
-        pure not_below_q(x0 + 256 * (x1 % 16)) + not_below_q(x1 / 16 + 16 * x2)
+        pure not_below_q(x band 4095) + not_below_q((x shr 12) band 4095)
     end
 }
 
-fn not_below_q(c: int64) -> int64 {
+fn not_below_q(c: uint64) -> int64 {
     case c < 3329 of {
         true -> 0;
         false -> 1
@@ -1070,7 +1128,7 @@ fn encapsulated(@EK@, rm: region(LM, normal), m: buf(LM, normal, uint8, 32), @CT
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        w: buf(LW, normal, uint16, @W_N@) <- alloc_buf(rw, @W_N@);
+        w: buf(LW, normal, uint8, @W_N@) <- alloc_buf(rw, @W_N@);
         LB: lifetime <- fresh_lifetime();
         rb: region(LB, normal) <- alloc_region(normal);
         b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
@@ -1149,7 +1207,7 @@ fn decapsulated(@DK@, @CT@, @SS@) -> @ANSWER_DK@ {
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
-        w: buf(LW, normal, uint16, @W_N@) <- alloc_buf(rw, @W_N@);
+        w: buf(LW, normal, uint8, @W_N@) <- alloc_buf(rw, @W_N@);
         LB: lifetime <- fresh_lifetime();
         rb: region(LB, normal) <- alloc_region(normal);
         b: buf(LB, normal, uint8, 256) <- alloc_buf(rb, 256);
@@ -1173,12 +1231,23 @@ fn decapsulated(@DK@, @CT@, @SS@) -> @ANSWER_DK@ {
         _: atom <- hash_j(rk, dk, rx, ct, rb, b);
         _: atom <- from_1568_to_1568(rx, ct, 0, rt, received, 0, 1568);
         same: uint64 <- con_time_buf_eq(rt, received, again);
-        _: atom <- choose(rb, b, rs, ss, to_uint8(to_int64(same band 255)), 0);
+        _: atom <- choose(rb, b, rs, ss, mask_byte(rb, b, same), 0);
         _: atom <- zeroize(rw, w);
         _: atom <- zeroize(rb, b);
         _: atom <- zeroize(rt, again)
     produces
         pure :pqc_done
+    end
+}
+
+// The low byte of the comparison's mask (all ones or zero) as a uint8: written into the 8 bytes at b[248 ..],
+// which nothing uses after the comparison, and its first byte read back. The same steps whatever the mask is.
+fn mask_byte(@B@, same: uint64) -> uint8 {
+    sequence proc[mem(normal)]
+        _: atom <- write_buf_le64(b, 248, same);
+        m: uint8 <- read_buf(b, 248)
+    produces
+        pure m
     end
 }
 

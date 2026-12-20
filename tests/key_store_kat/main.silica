@@ -17,7 +17,8 @@
 
 // Test of the key store (docs/key-store.md) through :pqc_session: the program. It is built against the hosted
 // package (dist/hosted) for macOS, where the store keeps its records in pqc_keys.sildat under KEKs held in the
-// Keychain, and it is run twice on the same store: what the first run keeps, the second finds
+// Keychain, and it is run four times on the same store: what the first run keeps, the second finds; the third
+// and fourth show a forget whose KEK the platform does not destroy, and the store after it
 // (key_store_kat_runner.silica).
 //
 // Two trees

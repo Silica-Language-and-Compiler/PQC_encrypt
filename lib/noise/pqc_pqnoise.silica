@@ -142,7 +142,7 @@
 // with the count reduced by the result of a leaf function that does one step. The compiler turns that self call
 // into a jump, so the recursion runs in constant stack.
 
-use pqc_sha512, pqc_hkdf, pqc_aes256_gcm, pqc_mlkem1024;
+use pqc_numbers, pqc_sha512, pqc_hkdf, pqc_aes256_gcm, pqc_mlkem1024;
 
 export set_identity/5, set_peer/4, begin/7, peer_static/4, payload_at_1/2, payload_at_2/0, seec_coins/4, write_1/5, write_1_with_coins/7, read_1/5, write_2/5, write_2_with_coins/7, read_2/5, split/4, seal/7, open/7, peer_authenticated/2, handshake_hash/4;
 
@@ -240,13 +240,13 @@ fn byte_of(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(hs, i)
     produces
-        pure to_int64(v)
+        pure pqc_numbers@int_of_u8(v)
     end
 }
 
 fn set_byte(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(hs, i, to_uint8(v))
+        _: atom <- write_buf(hs, i, pqc_numbers@u8_of(v))
     produces
         pure :pqc_done
     end
@@ -768,7 +768,7 @@ fn write_name(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64
 
 fn write_name_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), i: int64) -> int64 {
     sequence proc[mem(normal), transport]
-        _: atom <- write_buf(hs, i, to_uint8(byte_at("Noise_pqKK_MLKEM1024_AESGCM_SHA512", i)))
+        _: atom <- write_buf(hs, i, pqc_numbers@u8_of(byte_at("Noise_pqKK_MLKEM1024_AESGCM_SHA512", i)))
     produces
         pure 1
     end
@@ -1169,8 +1169,8 @@ fn was_split(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), rz: regio
         _: atom <- out_to_cs(ro, out_n, out, sending_half(role), rz, cs, 0, 32);
         _: atom <- out_to_cs(ro, out_n, out, 64 - sending_half(role), rz, cs, 40, 32);
         _: atom <- hs_to_cs(rh, hs, 0, rz, cs, 80, 64);
-        _: atom <- write_buf(cs, 144, to_uint8(role));
-        _: atom <- write_buf(cs, 145, to_uint8(2 - role));
+        _: atom <- write_buf(cs, 144, pqc_numbers@u8_of(role));
+        _: atom <- write_buf(cs, 145, pqc_numbers@u8_of(2 - role));
         _: atom <- zeroize(ro, out);
         _: atom <- zeroize(rh, hs)
     produces

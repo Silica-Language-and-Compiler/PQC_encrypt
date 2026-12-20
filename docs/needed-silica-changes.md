@@ -2,7 +2,7 @@
 
 *Written 2026-12-07. First tested against `silica-999895-macos-applesilicon`; the 2026-12-09 runs used the published compilers from Silica main (see Completeness).*
 
-Status updated 2026-12-09 against Silica main e48205992c.
+Status updated 2026-12-09 against Silica main e48205992c, and on 2026-12-19 against Silica v0.1.6 (8c21f4ad85): items 20, 33 and 34.
 
 PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for any Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
 
@@ -30,7 +30,7 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 12 | Bounds-check hoisting | Should have | Groundwork merged (PR #122, `alloc_buf_checked`); the Nucleo's native emitter checks one word per index (PR #127) |
 | 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Tested 2026-12-10: `:pqc_kem` and `:pqc_signer` run on the Nucleo after changes in PQC; the compile-time report is still asked for |
 | 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
-| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Native Thumb-2 emitter merged (PR #127); PQC's images not yet measured with it |
+| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Done for size: native Thumb-2 emitter (PR #127) halves the images; the session actor still runs out of heap on the Nucleo (measured 2026-12-19) |
 | 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
 | 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
@@ -43,6 +43,8 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | Found 2026-12-11; worked around in PQC |
 | 31 | Reserved names that the keyword list does not name | Should have | Found 2026-12-12 |
 | 32 | A list literal as a call argument | Should have | Found 2026-12-12 |
+| 33 | Compile time grows with the square of a file's size | Defect | Done — fixed (PR #130 and the constant-time copy-out), in v0.1.6 |
+| 34 | A dangerous actor's thread refused on Linux when static TLS exceeds its stack | Defect | Done — fixed (PR #136), in v0.1.6 |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
 | 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
@@ -87,6 +89,8 @@ As of 2026-12-09.
 | 30 | — | — | — | — | — | — | — | — | — | — |
 | 31 | — | — | — | — | — | — | — | — | — | — |
 | 32 | — | — | — | — | — | — | — | — | — | — |
+| 33 | — | — | — | — | — | — | — | — | — | — |
+| 34 | — | — | — | — | — | — | — | — | — | — |
 
 Legend: ✅ done, ◐ partial, — not done, n/a not applicable.
 
@@ -403,6 +407,8 @@ The fix that makes a session program fit is this item's: real 32-bit register al
 
 **Asked for:** Real register allocation for the 32-bit target, 32-bit index arithmetic on it, and hoisted bounds checks (item 12). Without them every module is several times larger than it needs to be, and a Nucleo program cannot run from RAM.
 
+**Measured with the native emitter (2026-12-17, `silica-999954-STM32_L476RG_raw`; rerun 2026-12-19 with v0.1.6, `silica-999951`).** The images are less than half their earlier size, and every one now fits the flash: `session_actor_kat` 528,304 bytes of text (was 1,250,849), `kem_actor_kat` 444,672 (was 970,507), `key_actor_kat` 451,616, `signer_actor_kat` 292,560, `mldsa_kat` 228,816, `mlkem_kat` 175,008, `actor_board_kat` 115,072, `aes_gcm_kat` 114,288. Run from flash with v0.1.6, `hash_kat`, `mac_kdf_kat`, `aes_gcm_kat`, `aes_block_kat`, `mlkem_kat`, `mldsa_kat`, `lms_kat`, `actor_board_kat`, `key_actor_kat`, `kem_actor_kat` and `signer_actor_kat` pass. `session_actor_kat` and `session_board_kat` end with `(:explicit, :out_of_memory)` in `pqc_session_serve` at the first handshake: the size is solved, and the limit is now the heap (about 89 KB), because each request's end copies the whole session table beside the old one (W2300, spec §15.1.1.2). `pqnoise_kat` prints all 483 lines correctly and then runs out of heap in its runner. That part is PQC's to solve (docs/boards.md, "The session actor on the Nucleo").
+
 ---
 
 ### 21. Run program code from flash on the ESP32-S3
@@ -525,6 +531,18 @@ Waiting 200 ms before the next call to the supervisor changes nothing. With the 
 **Why:** `f([a, b, c])` is E2005, "cannot infer concrete type", although the parameter's type is `List[string, mem(normal)]`. `lib/partner/pqc_frames.silica` has fixed-arity helpers `cat2` to `cat8` only to bind the list to a typed name first.
 
 **Asked for:** Infer a list literal's element type from the parameter it is passed to.
+
+### 33. Compile time grows with the square of a file's size
+
+**Status:** Done — fixed in Silica main (PR #130, the token list reversed once; and the constant-time copy-out of a call's result), published in v0.1.6. Found 2026-12-18 with `silica-999884` / `999917`.
+
+**Why:** PQC's merged package (`dist/*/pqc_encrypt_actors.silica`, 251,000 tokens) took 248 to 278 s to parse on the Mac and about 42 minutes on Linux, so each actor test took 25 to 60 minutes on nix and pix. 86% of the time was the runtime's copy-out of a call's result (`L_ev_frame`), which searched its scratch block linearly for every record, so copying out a list of N records cost N² steps; the parser copied out a file's whole token list several times. With v0.1.6 the parse takes 2.6 s and an actor test about 3 minutes on the Mac and 4.5 on nix. The compiler's peak memory grew from 4.9 GB to 12 GB of footprint (7.7 GB resident), so pix (4 GB) swaps and takes about 15 minutes per actor test.
+
+### 34. A dangerous actor's thread refused on Linux when static TLS exceeds its stack
+
+**Status:** Done — fixed in Silica main (PR #136), published in v0.1.6. Found 2026-12-18 with `silica-999915-linux-x86_64`.
+
+**Why:** The Linux runtimes gave a dangerous actor's thread a fixed 128 KB stack, and glibc puts the program's static TLS inside it. The console and sockets wrappers each hold a 64 KB `__thread` buffer, so a program with both (131,496 bytes of TLS) had `pthread_create` return EINVAL before any system call, reported as `(:explicit, :thread_limit)` when `PqcKeys` started its children. `tcp_link_kat` failed on Linux for that reason. v0.1.6 sizes the stack from the program's TLS, and the test passes on nix and pix.
 
 ---
 

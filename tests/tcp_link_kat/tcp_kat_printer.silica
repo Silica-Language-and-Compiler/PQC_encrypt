@@ -1,0 +1,150 @@
+{-
+
+   Copyright 2026 Lee Scott Barney
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+-}
+
+// The test's printer: the answer route and the listener of tests/tcp_link_kat. Every message the extension and the
+// TCP link cast to it is printed as one line on standard output, for driver.py to read:
+//   M <op> <id> <answer> <key_id> <length> <key> <data> <info> <reply_to>
+// atoms by name, numbers in decimal, bytes in lowercase hex ("-" for none). Standard output is written as each line is printed, so the driver reads it
+// while the program runs.
+
+export print/2, hex/1, unhex/1, decimal/1;
+
+fn print(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, count: int64) -> (:no_reply, int64) {
+    sequence proc[device_io, mem(normal), transport]
+        parts: List[string, mem(normal)] <- ["M ", atom_name(m.op), " ", decimal(m.id), " ", atom_name(m.answer), " ", decimal(m.key_id), " ", decimal(m.length), " ", hex(m.key), " ", hex(m.data), " ", hex(m.info), " ", atom_name(m.reply_to)];
+        line: string <- join_bytes(parts);
+        _: atom <- println(line)
+    produces
+        pure (:no_reply, count + 1)
+    end
+}
+
+// --- numbers and bytes as text ---------------------------------------------------------------------------------
+
+fn decimal(n: int64) -> string {
+    case n < 0 of {
+        true -> joined2("-", digits(0 - n));
+        false -> digits(n)
+    }
+}
+
+fn digits(n: int64) -> string {
+    case n < 10 of {
+        true -> one_char(48 + n);
+        false -> joined2(digits(n / 10), one_char(48 + n % 10))
+    }
+}
+
+fn one_char(c: int64) -> string {
+    sequence proc[mem(normal), transport]
+        cs: List[int64, mem(normal)] <- [c];
+        s: string <- bytes_of(cs)
+    produces
+        pure s
+    end
+}
+
+fn joined2(a: string, b: string) -> string {
+    sequence proc[mem(normal), transport]
+        parts: List[string, mem(normal)] <- [a, b];
+        s: string <- join_bytes(parts)
+    produces
+        pure s
+    end
+}
+
+fn hex(s: string) -> string {
+    case length_bytes(s) == 0 of {
+        true -> "-";
+        false -> {
+            sequence proc[mem(normal), transport]
+                none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+                text: string <- bytes_of(hex_digits(s, length_bytes(s) - 1, none))
+            produces
+                pure text
+            end
+        }
+    }
+}
+
+fn hex_digits(s: string, i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> hex_digits(s, i - 1, with_byte(byte_of(s, i), after))
+    }
+}
+
+fn with_byte(b: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        lo: List[int64, mem(normal)] <- prepend[int64, mem(normal)](nibble_char(b % 16), after);
+        hi: List[int64, mem(normal)] <- prepend[int64, mem(normal)](nibble_char(b / 16), lo)
+    produces
+        pure hi
+    end
+}
+
+fn nibble_char(v: int64) -> int64 {
+    case v < 10 of {
+        true -> 48 + v;
+        false -> 87 + v
+    }
+}
+
+// Hex text back to bytes; "-" is none.
+fn unhex(t: string) -> string {
+    case length_bytes(t) < 2 of {
+        true -> "";
+        false -> {
+            sequence proc[mem(normal), transport]
+                none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+                s: string <- bytes_of(unhex_bytes(t, length_bytes(t) / 2 - 1, none))
+            produces
+                pure s
+            end
+        }
+    }
+}
+
+fn unhex_bytes(t: string, i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case i < 0 of {
+        true -> after;
+        false -> unhex_bytes(t, i - 1, with_value(nibble_of(byte_of(t, 2 * i)) * 16 + nibble_of(byte_of(t, 2 * i + 1)), after))
+    }
+}
+
+fn with_value(v: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](v, after)
+    produces
+        pure longer
+    end
+}
+
+fn nibble_of(c: int64) -> int64 {
+    case c >= 97 of {
+        true -> c - 87;
+        false -> c - 48
+    }
+}
+
+fn byte_of(s: string, i: int64) -> int64 {
+    sequence proc[transport]
+        b: int64 <- byte_at(s, i)
+    produces
+        pure b
+    end
+}

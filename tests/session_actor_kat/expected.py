@@ -72,7 +72,7 @@ LINES = [
     refused(OPEN, MISMATCH),             # a transport message of the first session
     (START_KK, "pqc_done", 7, size(KK_1 + TAG), 0, 0, ""),
     refused(FINISH, MISMATCH),           # an old message 2
-    refused(FINISH, "pqc_unknown_key"),  # that handshake is over
+    (FORGET, "pqc_done", 7, size(0), 0, 0, ""),          # that handshake is still there, and is forgotten
     (START_KK, "pqc_done", 8, size(KK_1 + TAG), 0, 0, ""),
     refused(ANSWER, TURN),               # the initiator's side does not answer
     refused(SEAL, TURN),                 # a handshake is not a session

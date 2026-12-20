@@ -36,7 +36,7 @@
 // no honest peer produces (a key that fails its check, a counter at its end); the layout is in the header of
 // lib/noise/pqc_pqnoise.silica.
 
-use pqc_mlkem1024, pqc_pqnoise;
+use pqc_numbers, pqc_mlkem1024, pqc_pqnoise;
 
 export run/2;
 
@@ -63,8 +63,8 @@ fn nibble(x: int64) -> string {
 
 fn print_byte(b: uint8) -> int64 {
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end
@@ -170,7 +170,7 @@ fn fill_wire(rw: region(L, normal), wire_n: int64, wire: buf(L, normal, uint8, w
 
 fn put_wire(rw: region(L, normal), wire_n: int64, wire: buf(L, normal, uint8, wire_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(wire, i, to_uint8(v))
+        _: atom <- write_buf(wire, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
@@ -186,7 +186,7 @@ fn fill_msg(rm: region(L, normal), msg_n: int64, msg: buf(L, normal, uint8, msg_
 
 fn put_msg(rm: region(L, normal), msg_n: int64, msg: buf(L, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(msg, i, to_uint8(v))
+        _: atom <- write_buf(msg, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
@@ -202,7 +202,7 @@ fn fill_coins(rd: region(L, normal), coins: buf(L, normal, uint8, 96), at: int64
 
 fn put_coins(rd: region(L, normal), coins: buf(L, normal, uint8, 96), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(coins, i, to_uint8(v))
+        _: atom <- write_buf(coins, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
@@ -218,7 +218,7 @@ fn fill_b64(r: region(L, normal), b: buf(L, normal, uint8, 64), at: int64, i: in
 
 fn put_b64(r: region(L, normal), b: buf(L, normal, uint8, 64), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(b, i, to_uint8(v))
+        _: atom <- write_buf(b, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
@@ -234,7 +234,7 @@ fn fill_b32(r: region(L, normal), b: buf(L, normal, uint8, 32), at: int64, i: in
 
 fn put_b32(r: region(L, normal), b: buf(L, normal, uint8, 32), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
-        _: atom <- write_buf(b, i, to_uint8(v))
+        _: atom <- write_buf(b, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end

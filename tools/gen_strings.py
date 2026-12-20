@@ -34,8 +34,10 @@ READERS = [
     ("key32", "LK", 32), ("nonce12", "LN", 12),
     ("ek1568", "LE", 1568), ("ct1568", "LX", 1568), ("dk3168", "LK", 3168), ("ss32", "LS", 32),
     ("pk2592", "LP", 2592), ("sk4896", "LK", 4896), ("sig4627", "LG", 4627),
-    ("hs", "LH", HS_N), ("cs", "LZ", CS_N), ("wire", "LW", "wire_n"),
+    ("cs", "LZ", CS_N), ("wire", "LW", "wire_n"),
 ]
+# The kinds read as a table entry of :pqc_session: one byte that says what the entry is, then the buffer.
+ENTRY_READERS = [("hs", "LH", HS_N)]
 
 
 def params(lifetime, size):
@@ -59,8 +61,8 @@ fn fill_{name}({p}, text: string, from: int64, i: int64) -> atom {{
 }}
 
 fn set_{name}({p}, i: int64, text: string, at: int64) -> int64 {{
-    sequence proc[mem(normal), transport]
-        _: atom <- write_buf(b, i, to_uint8(byte_at(text, at)))
+    sequence proc[mem(normal)]
+        _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
     end
@@ -151,9 +153,83 @@ fn gather_{name}({p}, i: int64, start: int64, after: {LIST}) -> {LIST} {{
 fn before_{name}({p}, i: int64, after: {LIST}) -> {LIST} {{
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(b, i);
-        longer: {LIST} <- prepend[int64, mem(normal)](to_int64(v), after)
+        longer: {LIST} <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
         pure longer
+    end
+}}
+"""
+
+
+def entry_reader(name, lifetime, size):
+    """A tree reader whose string begins with one more byte, `kind`, before the buffer's own.
+
+    The tree is over the positions -1 .. n - 1, where position -1 is `kind`, so the entry is made once: reading the
+    buffer and then joining the kind byte in front would hold the bytes two more times (the copy a copying reader
+    makes, and the string without its kind)."""
+    p, a, n = params(lifetime, size)
+    return f"""// A table entry from b: the byte `kind` and then the {n} bytes of b, as one string. It is made as text_of_msg makes
+// its string, as a balanced tree of pieces of at most {PIECE} bytes, over the positions -1 .. {n} - 1: position -1 is
+// `kind`.
+fn entry_of_{name}({p}, kind: int64) -> string {{
+    entry_part_{name}({a}, kind, 0 - 1, {n})
+}}
+
+fn entry_part_{name}({p}, kind: int64, start: int64, stop: int64) -> string {{
+    case stop - start > {PIECE} of {{
+        true -> entry_joined_{name}({a}, kind, start, start + (stop - start) / 2, stop);
+        false -> entry_piece_{name}({a}, kind, start, stop)
+    }}
+}}
+
+fn entry_joined_{name}({p}, kind: int64, start: int64, middle: int64, stop: int64) -> string {{
+    sequence proc[mem(normal), transport]
+        left: string <- entry_part_{name}({a}, kind, start, middle);
+        right: string <- entry_part_{name}({a}, kind, middle, stop);
+        halves: {SLIST} <- [left, right];
+        text: string <- join_bytes(halves)
+    produces
+        pure text
+    end
+}}
+
+fn entry_piece_{name}({p}, kind: int64, start: int64, stop: int64) -> string {{
+    sequence proc[mem(normal), transport]
+        none: {LIST} <- empty[int64, mem(normal)]();
+        text: string <- bytes_of(entry_gather_{name}({a}, kind, stop - 1, start, none))
+    produces
+        pure text
+    end
+}}
+
+fn entry_gather_{name}({p}, kind: int64, i: int64, start: int64, after: {LIST}) -> {LIST} {{
+    case i < start of {{
+        true -> after;
+        false -> entry_gather_{name}({a}, kind, i - 1, start, entry_before_{name}({a}, kind, i, after))
+    }}
+}}
+
+fn entry_before_{name}({p}, kind: int64, i: int64, after: {LIST}) -> {LIST} {{
+    sequence proc[mem(normal)]
+        longer: {LIST} <- prepend[int64, mem(normal)](entry_item_{name}({a}, kind, i), after)
+    produces
+        pure longer
+    end
+}}
+
+// What is at position i of the entry: `kind` at -1, and byte i of b from 0 on.
+fn entry_item_{name}({p}, kind: int64, i: int64) -> int64 {{
+    case i < 0 of {{
+        true -> kind;
+        false -> entry_byte_{name}({a}, i)
+    }}
+}}
+
+fn entry_byte_{name}({p}, i: int64) -> int64 {{
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(b, i)
+    produces
+        pure int_of_byte(v)
     end
 }}
 """
@@ -182,10 +258,93 @@ fn text_of_wire_part({WIRE}, from: int64, n: int64) -> string {{
 """
 
 
+BYTES = f"""// Byte `at` of text as a uint8: the frame [97, byte], ETF's SMALL_INTEGER_EXT, read by the wire decoder in its
+// own type. The same steps whatever the byte is.
+//
+// The decoder cannot refuse that frame. Were it to, there is no byte to give: a 0 in its place would put a zero
+// into a key, a nonce or a message without anyone being told. So that arm fails the actor (no_byte), and the
+// request is not answered (docs/specification.md, section 3.3).
+fn uint8_of_text(text: string, at: int64) -> uint8 {{
+    sequence proc[mem(normal), transport]
+        parts: {LIST} <- [97, byte_at(text, at)];
+        frame: string <- bytes_of(parts)
+    produces
+        pure case wire_etf@dec_uint8(frame, 0) of {{
+            (:ok, v: uint8, _: int64) -> v;
+            (:rejected, _: atom) -> no_byte(at)
+        }}
+    end
+}}
+
+// Never answers: it fails the actor that runs it, with an integer division by zero (Silica's specification,
+// section 14.4.2; a plain function may not call fail_self, E2091). The divisor is at - at, which is 0 whatever at is.
+fn no_byte(at: int64) -> uint8 {{
+    _: int64 <- 1 / (at - at);
+    0
+}}
+
+// v as an int64: the second byte of its ETF encoding, [97, v]. The same steps whatever v is.
+fn int_of_byte(v: uint8) -> int64 {{
+    sequence proc[transport]
+        frame: string <- wire_etf@enc_uint8(v)
+    produces
+        pure byte_at(frame, 1)
+    end
+}}
+"""
+
+
+# Handles. The actors that keep keys name each by a handle (lib/groups/PqcKeys.silica.in says why they are drawn).
+HANDLES = """// --- handles -----------------------------------------------------------------------------------------------------
+// The actors that keep keys name each key by a handle, and no handle may come to name another key: not when an
+// actor is started again alone and has lost its table. So an actor does not count its handles up from 1. It
+// draws where it begins from the system's random source each time it starts (first_handle). A handle the key
+// store keeps for it must be the same after a restart, and the store's records hold it in four bytes: those the
+// owner counts up from 1, past the ones the store gave back (:pqc_session and :pqc_signer, kept_next). The two
+// never meet: a kept handle is below 2^32 and every other is 2^32 or more. A handle is not a secret; drawing it
+// is what keeps a handle from before a restart from naming a key made after it (one chance in 2^56 for each
+// handle a program still holds).
+
+// Where an actor's handles begin: 2^32 plus 56 random bits. Counting up from there stays far below 2^61, so
+// that four times a handle plus 3 (the key deriver's entry numbers) is still an int64.
+fn first_handle() -> int64 {{
+    4294967296 + drawn_number(7)
+}}
+
+// The first `count` (at most 7) of eight bytes from the system's random source, as one number.
+fn drawn_number(count: int64) -> int64 {{
+    sequence proc[mem(normal), entropy]
+        LQ: lifetime <- fresh_lifetime();
+        rq: region(LQ, normal) <- alloc_region(normal);
+        drawn: buf(LQ, normal, uint8, 8) <- alloc_buf(rq, 8);
+        _: atom <- random_bytes(rq, drawn, 8)
+    produces
+        pure number_of_drawn(rq, drawn, count - 1, 0)
+    end
+}}
+
+fn number_of_drawn(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64, acc: int64) -> int64 {{
+    case i < 0 of {{
+        true -> acc;
+        false -> number_of_drawn(rq, drawn, i - 1, acc * 256 + drawn_byte(rq, drawn, i))
+    }}
+}}
+
+fn drawn_byte(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64) -> int64 {{
+    sequence proc[mem(normal)]
+        v: uint8 <- read_buf(drawn, i)
+    produces
+        pure int_of_byte(v)
+    end
+}}
+"""
+
+
 def main():
     exports = ", ".join([f"load_{n}/{5 if isinstance(s, str) else 4}" for n, _, s in LOADERS]
                         + [f"text_of_{n}/{3 if isinstance(s, str) else 2}" for n, _, s in READERS]
-                        + ["place_wire/5", "text_of_wire_part/5"])
+                        + [f"entry_of_{n}/{4 if isinstance(s, str) else 3}" for n, _, s in ENTRY_READERS]
+                        + ["place_wire/5", "text_of_wire_part/5", "first_handle/0"])
     header = LICENSE + f"""// pqc_strings: the copies between message strings and buffers that the extension's actors need.
 //
 // GENERATED by tools/gen_strings.py. Do not edit by hand: change the generator and run it again.
@@ -198,10 +357,15 @@ def main():
 //           pk2592 (LP)  sk4896 (LK)  sig4627 (LG)  hs (LH)  cs (LZ)  wire (LW, wire_n)
 //   reads   out (LO, out_n)  msg (LM, msg_n)  out32, out48, out64 (LO)  tag16 (LT)  key32 (LK)  nonce12 (LN)
 //           ek1568 (LE)  ct1568 (LX)  dk3168 (LK)  ss32 (LS)  pk2592 (LP)  sk4896 (LK)  sig4627 (LG)
-//           hs (LH)  cs (LZ)  wire (LW, wire_n)
+//           cs (LZ)  wire (LW, wire_n)
+//   entry   hs (LH)
 // hs and cs are the handshake and the session of pqc_pqnoise, and wire one of its handshake messages. For a
 // payload inside such a message there are place_wire (text into part of a buffer) and text_of_wire_part (part of
-// a buffer as text).
+// a buffer as text). first_handle draws where the handles of an actor that keeps keys begin (see "handles"
+// at the end). entry_of_hs gives a handshake as :pqc_session keeps it in its table: one byte that says what
+// the entry is, then the buffer's bytes, made as one string and not as the buffer's string with a byte joined in
+// front. A handshake is {HS_N:,} bytes, and on a Nucleo, with 119 KB of memory for everything, each further copy of
+// it counts (docs/boards.md).
 //
 // A string built here from a buffer of secret bytes is a value like any other: the runtime clears its memory
 // when it is released (Silica clears all memory on release), and the caller clears the buffer.
@@ -217,14 +381,24 @@ def main():
 // as two halves, each made the same way, and the halves are joined with join_bytes. No list is longer than
 // {PIECE}, and the recursion is only log2(n / {PIECE}) deep (9 for the 4,896 bytes of an ML-DSA-87 private key).
 //
+// Bytes and types. Silica has no type conversions: a byte of a string is an int64 (byte_at) and a byte of a
+// buffer a uint8. The two meet in the ETF wire format, whose decoder and encoder work in a value's own type:
+// uint8_of_text reads the frame [97, byte] (SMALL_INTEGER_EXT) with wire_etf@dec_uint8, and int_of_byte reads the
+// second byte of wire_etf@enc_uint8 with byte_at. Both take the same steps whatever the byte is, so they carry
+// keys as well as public bytes.
+// uint8_of_text has no byte to fall back on: if the decoder refused its frame, the actor fails (no_byte), and no
+// zero stands in for the byte.
+//
 // Code size. Every other reader (all but msg, wire and the ML-DSA-87 kinds) copies its buffer into a msg buffer of the same length with
 // copy_buf, reads that with text_of_msg and zeroizes the copy. That is one function per kind in place of six: a
 // small function takes 1 to 2 KB on the Nucleo, and the tree readers came to about 6 KB per kind.
 
+use wire_etf;
+
 export {exports};
 
 """
-    parts = [header] + [loader(*x) for x in LOADERS] + [reader(*x) for x in READERS] + [WIRE_PARTS]
+    parts = [header, BYTES] + [loader(*x) for x in LOADERS] + [reader(*x) for x in READERS] + [entry_reader(*x) for x in ENTRY_READERS] + [WIRE_PARTS, HANDLES.format()]
     out = Path(__file__).resolve().parent.parent / "lib" / "actors" / "pqc_strings.silica"
     out.write_text("\n".join(p.rstrip("\n") + "\n" for p in parts))
     print("wrote", out)

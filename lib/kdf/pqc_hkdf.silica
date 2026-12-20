@@ -42,7 +42,7 @@
 // recursion runs in constant stack however long the buffer is. A self call made from inside a sequence's `produces` is an
 // ordinary call and uses stack for every step, so it is kept for short, bounded walks only.
 
-use pqc_hmac;
+use pqc_numbers, pqc_hmac;
 
 export extract_sha384/8, extract_sha512/8, expand_sha384/8, expand_sha512/8;
 
@@ -179,7 +179,7 @@ fn block_message(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s
     sequence proc[mem(normal)]
         first: int64 <- first_byte(hl, i);
         _: atom <- s_to_msg_at(rs, s_n, s, first, rm, msg_n, msg, 0);
-        _: atom <- write_buf(msg, msg_n - 1, to_uint8(i))
+        _: atom <- write_buf(msg, msg_n - 1, pqc_numbers@u8_of(i))
     produces
         pure :pqc_done
     end

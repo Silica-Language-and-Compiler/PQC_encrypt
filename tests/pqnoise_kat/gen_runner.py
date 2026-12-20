@@ -80,7 +80,7 @@ fn fill_{name}({params}, at: int64, i: int64, n: int64, p: {{ m: int64, a: int64
 
 fn put_{name}({params}, i: int64, v: int64) -> int64 {{
     sequence proc[mem(normal)]
-        _: atom <- write_buf({buffer}, i, to_uint8(v))
+        _: atom <- write_buf({buffer}, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
@@ -119,7 +119,7 @@ HEAD = f"""// The actor that runs the known-answer test for pqc_pqnoise: the PQN
 // no honest peer produces (a key that fails its check, a counter at its end); the layout is in the header of
 // lib/noise/pqc_pqnoise.silica.
 
-use pqc_mlkem1024, pqc_pqnoise;
+use pqc_numbers, pqc_mlkem1024, pqc_pqnoise;
 
 export run/2;
 
@@ -146,8 +146,8 @@ fn nibble(x: int64) -> string {{
 
 fn print_byte(b: uint8) -> int64 {{
     sequence proc[device_io]
-        print(nibble(to_int64(b) / 16));
-        print(nibble(to_int64(b) % 16))
+        print(nibble(pqc_numbers@int_of_u8(b) / 16));
+        print(nibble(pqc_numbers@int_of_u8(b) % 16))
     produces
         pure 1
     end

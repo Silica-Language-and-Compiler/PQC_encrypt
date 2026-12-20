@@ -54,7 +54,7 @@ GROUPS_DIR = LIB / "groups"
 MERGED = "pqc_encrypt_actors"
 # Modules of Silica's standard library, which a program supplies itself: the supervisor trait, and on macOS the
 # storage carrier that the key store keeps its file with (the (:backing) carrier, its log and its foreign wrappers).
-EXTERNAL = {"Supervisor", "Carrier", "storelog", "dangerous_store", "dangerous_store_backing_carrier"}
+EXTERNAL = {"Supervisor", "Carrier", "storelog", "dangerous_store", "dangerous_store_backing_carrier", "WireFormat", "wire_etf"}
 STORE_LINE = re.compile(r"^// pqc-store id=(:\w+) behavior=(\w+) group=(\w+) owners=([\w:,]+)\s*$", re.M)
 MODULE_LINE = re.compile(r"^module\s+\w+;\s*\n", re.M)
 DANGEROUS = "dangerous_"
@@ -328,7 +328,7 @@ def store_helper(stores, members, hosted):
         if a["own_state"]:
             initial = f"{initial_ref(a, hosted)}(token)"
         else:
-            initial = f"{{ next: 1, keys: {'token_keys' if gets_token(a, stores) else 'no_keys'} }}"
+            initial = f"{{ next: 0, keys: {'token_keys' if gets_token(a, stores) else 'no_keys'} }}"
         lines.append(f"        added_{i}: {reply} <- call_supervisor(supervisor, {{ op: :add_child, child: {{ id: {a['id']}, agent_type: :worker, "
                      f"initial_state: {initial}, behavior: {behavior_ref(a, hosted)}, restart: :permanent, shutdown: 0, "
                      f"flavor: :plain, state_policy: state_policy(:keep_state_area) }} }} impl SupervisorMessage {{}});")
@@ -423,6 +423,12 @@ def merged_body(name, text, merged):
     return re.sub(r"\n{3,}", "\n\n", body).strip("\n") + "\n"
 
 
+def external_uses(files, order):
+    """The use line for the modules of Silica's standard library that the merged modules use, if any."""
+    names = sorted({n for name in order for n in uses_of(files[name].read_text()) if n in EXTERNAL})
+    return f"use {', '.join(names)};\n\n" if names else ""
+
+
 def merged_module(files, chosen):
     order = closure(files, [a["module"] for a in chosen])
     license_match = LICENSE.match(files[order[0]].read_text())
@@ -443,7 +449,8 @@ def merged_module(files, chosen):
         "//\n"
         "// Actors: " + ", ".join(a["id"] for a in chosen) + ".\n"
         "// Merged, dependencies first: " + ", ".join(order) + ".\n\n"
-        f"export {exports};\n\n",
+        + external_uses(files, order)
+        + f"export {exports};\n\n",
     ]
     for name in order:
         parts.append(f"{rule}\n// From lib/{files[name].relative_to(LIB)}\n{rule}\n\n")
@@ -555,6 +562,10 @@ def write_package(out, files, groups, chosen, functions, hosted, release):
     if any(st["dangerous"] for st in stores):
         # The (:backing) carrier; the memory form of the store keeps its log in an actor of its own.
         medium = ["Carrier", "storelog", "dangerous_store", "dangerous_store_backing_carrier"]
+    # The ETF wire format, which carries bytes between strings and buffers without a type conversion (pqc_strings,
+    # the stores).
+    if any("wire_etf" in uses_of(files[m].read_text()) for m in modules if m in files):
+        medium = ["WireFormat", "wire_etf"] + medium
     (out / "stdlib.lines").write_text("".join(f"{m}.silica\n" for m in medium))
     return written, modules, used_groups
 

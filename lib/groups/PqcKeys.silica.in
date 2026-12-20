@@ -31,7 +31,12 @@
 //   { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }
 // These actors keep keys in their state, a table of keys under handles:
 //   { next: int64, keys: List[{ id: int64, key: string }, mem(normal)] }
-// Each starts with 1 as its next handle. An actor that passes secrets to another of the group (its module uses
+// Each starts with 0 as its next handle, which means that none is drawn yet: at its first message an actor draws
+// where its handles begin from the system's random source (pqc_strings@first_handle, 2^32 plus 56 random bits),
+// and it does so each time it is started, also alone, when this supervisor gives it this same initial state
+// again. So a handle from before a restart does not come to name a key made after it. A handle the key store
+// keeps (an identity of :pqc_session, a key of :pqc_signer) counts up from 1, below 2^32, apart from those, and
+// is the same after a restart. An actor that passes secrets to another of the group (its module uses
 // token_of: :pqc_kem, :pqc_key_deriver, :pqc_cipher) starts with a table that holds one entry, under handle 0:
 // the group's hand-over token, 32 random bytes that this supervisor draws each time it starts. Two actors of the
 // group pass a secret to one another in a message that carries the token, and an actor takes no secret from a
@@ -46,10 +51,11 @@
 // This supervisor lists its actors in init, so when it is restarted it comes back with all of them.
 // Restart rule: one_for_one. A child that fails is started again, alone; a request it was working on is lost,
 // and its requester gets no answer for it. An actor that is started again has lost
-// the keys it kept: requests that name them are answered :pqc_unknown_key. More than 5 failures in 10 seconds end this supervisor,
+// the keys it kept, but for those the key store gives back: requests that name the others are answered
+// :pqc_unknown_key, and go on being answered so, because the actor's new handles begin somewhere else. More than 5 failures in 10 seconds end this supervisor,
 // and the root then starts it again.
 
-use Supervisor;
+use Supervisor, wire_etf;
 //@USES@
 
 export PqcKeys_child_start/1;
@@ -100,7 +106,7 @@ fn init(initial_state: int64) -> (
             {
                 id: @ID@,
                 agent_type: :worker,
-                initial_state: { next: 1, keys: @KEYS@ },
+                initial_state: { next: 0, keys: @KEYS@ },
                 behavior: @BEHAVIOR@,
                 restart: :permanent,
                 shutdown: 0,
@@ -141,9 +147,19 @@ fn token_bytes(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int
 fn with_token_byte(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
         v: uint8 <- read_buf(drawn, i);
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](to_int64(v), after)
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
         pure longer
+    end
+}
+
+// v as an int64, with no type conversion: the second byte of its ETF encoding, [97, v]. The same steps whatever
+// v is, so it carries the token's secret bytes.
+fn int_of_byte(v: uint8) -> int64 {
+    sequence proc[transport]
+        frame: string <- wire_etf@enc_uint8(v)
+    produces
+        pure byte_at(frame, 1)
     end
 }
 
