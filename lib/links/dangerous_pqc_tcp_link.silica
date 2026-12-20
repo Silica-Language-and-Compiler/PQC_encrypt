@@ -816,17 +816,9 @@ fn hit(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, 
     { found: true, n: e.n, fp: e.fp, ref: e.ref, up: e.up, dialed: e.dialed, stage: e.stage }
 }
 
-// Every prepend in this file is given a list made in the same call: a copy (fresh_conns, fresh_waits), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn conn_first(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
     sequence proc[mem(normal)]
-        l: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- prepend[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)](e, fresh_conns(rest))
+        l: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- prepend[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)](e, rest)
     produces
         pure l
     end
@@ -834,49 +826,10 @@ fn conn_first(e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: bo
 
 fn wait_first(w: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     sequence proc[mem(normal)]
-        l: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](w, fresh_waits(rest))
+        l: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](w, rest)
     produces
         pure l
     end
-}
-
-// The same connections, and the same waiting requests, as lists of their own (see conn_first).
-fn fresh_conns(conns: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]) -> List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] {
-    case conns of {
-        []: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- empty[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [e: { n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, rest: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)] <- prepend[{ n: int64, fp: string, ref: actor_ref, up: boolean, dialed: boolean, stage: int64, born: int64 }, mem(normal)](e, fresh_conns(rest))
-            produces
-                pure copy
-            end
-        }
-    }
-}
-
-fn fresh_waits(waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
-    case waits of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [w: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](w, fresh_waits(rest))
-            produces
-                pure copy
-            end
-        }
-    }
 }
 
 // --- the connections -----------------------------------------------------------------------------------------------

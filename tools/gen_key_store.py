@@ -1134,81 +1134,6 @@ fn one_request(req: {REQ}) -> {QUEUE} {{
     end
 }}
 """
-
-# The table's two functions as the hosted stores have them, in place of the ones in SHARED (which the boards keep).
-TABLE_PLAIN = f"""fn with_key(keys: {TBL}, id: int64, key: string) -> {TBL} {{
-    sequence proc[mem(normal)]
-        longer: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)]({{ id: id, key: key }}, keys)
-    produces
-        pure longer
-    end
-}}
-
-fn without(keys: {TBL}, id: int64) -> {TBL} {{
-    case keys of {{
-        []: {TBL} -> keys;
-        [k: {{ id: int64, key: string }}, rest: {TBL}] -> case k.id == id of {{
-            true -> rest;
-            false -> with_key(without(rest, id), k.id, k.key)
-        }}
-    }}
-}}
-"""
-
-TABLE_OWN = f"""// Every prepend of the hosted stores is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
-fn with_key(keys: {TBL}, id: int64, key: string) -> {TBL} {{
-    sequence proc[mem(normal)]
-        longer: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)]({{ id: id, key: key }}, fresh_keys(keys))
-    produces
-        pure longer
-    end
-}}
-
-fn without(keys: {TBL}, id: int64) -> {TBL} {{
-    case keys of {{
-        []: {TBL} -> fresh_keys(keys);
-        [k: {{ id: int64, key: string }}, rest: {TBL}] -> case k.id == id of {{
-            true -> fresh_keys(rest);
-            false -> {{
-                sequence proc[mem(normal)]
-                    shorter: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)](k, without(rest, id))
-                produces
-                    pure shorter
-                end
-            }}
-        }}
-    }}
-}}
-
-// The same table as a list of its own (see with_key).
-fn fresh_keys(keys: {TBL}) -> {TBL} {{
-    case keys of {{
-        []: {TBL} -> {{
-            sequence proc[mem(normal)]
-                none: {TBL} <- empty[{{ id: int64, key: string }}, mem(normal)]()
-            produces
-                pure none
-            end
-        }};
-        [k: {{ id: int64, key: string }}, rest: {TBL}] -> {{
-            sequence proc[mem(normal)]
-                copy: {TBL} <- prepend[{{ id: int64, key: string }}, mem(normal)](k, fresh_keys(rest))
-            produces
-                pure copy
-            end
-        }}
-    }}
-}}
-"""
-assert TABLE_PLAIN in SHARED
-
 MEMORY_BEHAVIOR = f"""
 // The behavior: a request with the group's token is done at once; anything else is dropped.
 fn store(msg: (:pqc, {REQ}) | (:step, int64), state: @STATE@) -> (:no_reply, @STATE@) {{
@@ -1480,7 +1405,7 @@ def render(form, behavior):
         common = answers + section(SHARED, "// ---- the token, the table and the queue ----", "fn no_request(")
         text = header(form) + MEMORY_BEHAVIOR + "\n" + common
     else:
-        text = header(form) + behavior + SHARED.replace(TABLE_PLAIN, TABLE_OWN) + HOSTED_CARRIER.replace("{{", "{").replace("}}", "}")
+        text = header(form) + behavior + SHARED + HOSTED_CARRIER.replace("{{", "{").replace("}}", "}")
     owner_of = "\n".join(f"        {kind} -> {name};" for kind, name in form["owner_of"]) + f"\n        _: int64 -> {form['default_owner']}"
     return with_transport(text.replace("@STATE@", st).replace("@REF@", form["ref"]).replace("@NAME@", form["name"]).replace("@OWNER_OF@", owner_of))
 
