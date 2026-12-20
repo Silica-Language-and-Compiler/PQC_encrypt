@@ -1156,7 +1156,7 @@ fn without(keys: {TBL}, id: int64) -> {TBL} {{
 """
 
 TABLE_OWN = f"""// Every prepend of the hosted stores is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux x86-64 loses an entry otherwise. Its
+// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
 // prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
 // takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
 // allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
