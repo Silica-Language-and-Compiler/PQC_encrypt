@@ -2217,17 +2217,9 @@ fn pqc_cipher_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: i
 }
 
 // The table with one more key at its front.
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_cipher_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_cipher_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -2237,38 +2229,12 @@ fn pqc_cipher_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: 
 // part of the state (Silica clears all memory on release).
 fn pqc_cipher_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_cipher_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> pqc_cipher_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_cipher_without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
+            true -> rest;
+            false -> pqc_cipher_with_key(pqc_cipher_without(rest, id), k.id, k.key)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_cipher_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_cipher_fresh_keys(rest))
-            produces
-                pure copy
-            end
-        }
     }
 }
 
@@ -4084,9 +4050,9 @@ fn pqc_controller_enrolling_of(queue: List[{ op: atom, id: int64, reply_to: atom
 
 fn pqc_controller_without_enrolling(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], number: string) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> pqc_controller_fresh_requests(queue);
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> queue;
         [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.answer == :pqc_controller_enrolling and pqc_frames_same_bytes(r.info, number) of {
-            true -> pqc_controller_fresh_requests(rest);
+            true -> rest;
             false -> {
                 sequence proc[mem(normal)]
                     longer: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, pqc_controller_without_enrolling(rest, number))
@@ -4111,9 +4077,9 @@ fn pqc_controller_commanded_of(queue: List[{ op: atom, id: int64, reply_to: atom
 
 fn pqc_controller_without_wait(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], n: int64) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> pqc_controller_fresh_requests(queue);
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> queue;
         [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.key_id == n and r.answer != :pqc_controller_enrolling of {
-            true -> pqc_controller_fresh_requests(rest);
+            true -> rest;
             false -> {
                 sequence proc[mem(normal)]
                     longer: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, pqc_controller_without_wait(rest, n))
@@ -4121,26 +4087,6 @@ fn pqc_controller_without_wait(queue: List[{ op: atom, id: int64, reply_to: atom
                     pure longer
                 end
             }
-        }
-    }
-}
-
-// The same queue as a list of its own (see with_key).
-fn pqc_controller_fresh_requests(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
-    case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, pqc_controller_fresh_requests(rest))
-            produces
-                pure copy
-            end
         }
     }
 }
@@ -4259,17 +4205,9 @@ fn pqc_controller_with_next(st: { token: string, phase: atom, asked: int64, head
 
 // --- tables and the token --------------------------------------------------------------------------------------
 
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_controller_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_controller_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -4277,36 +4215,10 @@ fn pqc_controller_with_key(keys: List[{ id: int64, key: string }, mem(normal)], 
 
 fn pqc_controller_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_controller_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> pqc_controller_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_controller_without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
-        }
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_controller_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_controller_fresh_keys(rest))
-            produces
-                pure copy
-            end
+            true -> rest;
+            false -> pqc_controller_with_key(pqc_controller_without(rest, id), k.id, k.key)
         }
     }
 }
@@ -6828,17 +6740,9 @@ fn pqc_partner_empty_table() -> List[{ id: int64, key: string }, mem(normal)] {
     end
 }
 
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_partner_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_partner_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -6846,36 +6750,10 @@ fn pqc_partner_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id:
 
 fn pqc_partner_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_partner_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> pqc_partner_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_partner_without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
-        }
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_partner_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_partner_fresh_keys(rest))
-            produces
-                pure copy
-            end
+            true -> rest;
+            false -> pqc_partner_with_key(pqc_partner_without(rest, id), k.id, k.key)
         }
     }
 }
@@ -6935,9 +6813,9 @@ fn pqc_partner_first_waiting(queue: List[{ op: atom, id: int64, reply_to: atom, 
 // The queue without the first message waiting for a handshake with fp: the one first_waiting found.
 fn pqc_partner_without_first_for(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], fp: string) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> pqc_partner_fresh_requests(queue);
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> queue;
         [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.answer == :pqc_partner_waiting and pqc_frames_same_bytes(r.key, fp) of {
-            true -> pqc_partner_fresh_requests(rest);
+            true -> rest;
             false -> {
                 sequence proc[mem(normal)]
                     longer: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, pqc_partner_without_first_for(rest, fp))
@@ -6952,9 +6830,9 @@ fn pqc_partner_without_first_for(queue: List[{ op: atom, id: int64, reply_to: at
 // The queue without the request waiting under number n (a call's number).
 fn pqc_partner_without_wait(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], n: int64) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> pqc_partner_fresh_requests(queue);
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> queue;
         [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.key_id == n of {
-            true -> pqc_partner_fresh_requests(rest);
+            true -> rest;
             false -> {
                 sequence proc[mem(normal)]
                     longer: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, pqc_partner_without_wait(rest, n))
@@ -6962,26 +6840,6 @@ fn pqc_partner_without_wait(queue: List[{ op: atom, id: int64, reply_to: atom, r
                     pure longer
                 end
             }
-        }
-    }
-}
-
-// The same queue as a list of its own (see with_key).
-fn pqc_partner_fresh_requests(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
-    case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, pqc_partner_fresh_requests(rest))
-            produces
-                pure copy
-            end
         }
     }
 }
@@ -12471,17 +12329,9 @@ fn pqc_session_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: 
 }
 
 // The table with one more entry at its front.
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_session_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_session_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -12491,38 +12341,12 @@ fn pqc_session_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id:
 // longer part of the state (Silica clears all memory on release).
 fn pqc_session_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_session_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> pqc_session_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_session_without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
+            true -> rest;
+            false -> pqc_session_with_key(pqc_session_without(rest, id), k.id, k.key)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_session_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_session_fresh_keys(rest))
-            produces
-                pure copy
-            end
-        }
     }
 }
 
@@ -15763,17 +15587,9 @@ fn pqc_signer_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: i
 }
 
 // The table with one more key at its front.
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_signer_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_signer_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -15783,38 +15599,12 @@ fn pqc_signer_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: 
 // part of the state (Silica clears all memory on release).
 fn pqc_signer_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_signer_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> pqc_signer_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_signer_without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
+            true -> rest;
+            false -> pqc_signer_with_key(pqc_signer_without(rest, id), k.id, k.key)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_signer_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_signer_fresh_keys(rest))
-            produces
-                pure copy
-            end
-        }
     }
 }
 
@@ -16274,17 +16064,9 @@ fn pqc_kem_find_in(keys: List[{ id: int64, key: string }, mem(normal)], id: int6
 }
 
 // The table with one more key at its front.
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_kem_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_kem_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -16294,38 +16076,12 @@ fn pqc_kem_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int
 // part of the state (Silica clears all memory on release).
 fn pqc_kem_without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_kem_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> pqc_kem_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_kem_without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
+            true -> rest;
+            false -> pqc_kem_with_key(pqc_kem_without(rest, id), k.id, k.key)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_kem_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_kem_fresh_keys(rest))
-            produces
-                pure copy
-            end
-        }
     }
 }
 
@@ -16763,17 +16519,9 @@ fn pqc_key_deriver_find_in(keys: List[{ id: int64, key: string }, mem(normal)], 
 }
 
 // The table with one more entry at its front. id is the entry's id (entry_id), not a handle.
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn pqc_key_deriver_with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, pqc_key_deriver_fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -16783,38 +16531,12 @@ fn pqc_key_deriver_with_key(keys: List[{ id: int64, key: string }, mem(normal)],
 // of a key that is no longer part of the state (Silica clears all memory on release).
 fn pqc_key_deriver_without(keys: List[{ id: int64, key: string }, mem(normal)], handle: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> pqc_key_deriver_fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id / 4 == handle of {
-            true -> pqc_key_deriver_fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_key_deriver_without(rest, handle))
-                produces
-                    pure shorter
-                end
-            }
+            true -> rest;
+            false -> pqc_key_deriver_with_key(pqc_key_deriver_without(rest, handle), k.id, k.key)
         };
         _: List[{ id: int64, key: string }, mem(normal)] -> keys
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn pqc_key_deriver_fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, pqc_key_deriver_fresh_keys(rest))
-            produces
-                pure copy
-            end
-        }
     }
 }
 

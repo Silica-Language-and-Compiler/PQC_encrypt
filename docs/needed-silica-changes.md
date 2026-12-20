@@ -2,7 +2,7 @@
 
 *Written 2026-12-07. First tested against `silica-999895-macos-applesilicon`; the 2026-12-09 runs used the published compilers from Silica main (see Completeness).*
 
-Status updated 2026-12-09 against Silica main e48205992c, and on 2026-12-19 against Silica v0.1.6 (8c21f4ad85): items 20, 33 and 34.
+Status updated 2026-12-09 against Silica main e48205992c, and on 2026-12-19 against Silica v0.1.6 (8c21f4ad85): items 20, 33 and 34. On 2026-12-20 Silica v0.1.7 (7bb3ad1220) fixed a Linux runtime fault in list prepend (an entry of an actor's state could be lost when the prepending frame spanned two stack chunks); PQC_encrypt v0.2.0 worked around it, and v0.2.1 drops the workaround and needs v0.1.7.
 
 PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for any Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
 

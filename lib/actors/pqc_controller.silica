@@ -708,9 +708,9 @@ fn enrolling_of(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_
 
 fn without_enrolling(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], number: string) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> fresh_requests(queue);
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> queue;
         [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.answer == :pqc_controller_enrolling and pqc_frames@same_bytes(r.info, number) of {
-            true -> fresh_requests(rest);
+            true -> rest;
             false -> {
                 sequence proc[mem(normal)]
                     longer: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, without_enrolling(rest, number))
@@ -735,9 +735,9 @@ fn commanded_of(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_
 
 fn without_wait(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], n: int64) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
     case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> fresh_requests(queue);
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> queue;
         [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.key_id == n and r.answer != :pqc_controller_enrolling of {
-            true -> fresh_requests(rest);
+            true -> rest;
             false -> {
                 sequence proc[mem(normal)]
                     longer: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, without_wait(rest, n))
@@ -745,26 +745,6 @@ fn without_wait(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_
                     pure longer
                 end
             }
-        }
-    }
-}
-
-// The same queue as a list of its own (see with_key).
-fn fresh_requests(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] {
-    case queue of {
-        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- empty[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] <- prepend[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)](r, fresh_requests(rest))
-            produces
-                pure copy
-            end
         }
     }
 }
@@ -883,17 +863,9 @@ fn with_next(st: { token: string, phase: atom, asked: int64, head: string, dsa: 
 
 // --- tables and the token --------------------------------------------------------------------------------------
 
-// Every prepend in this file is given a list made in the same call: a copy (fresh_keys), or the result of a
-// call that builds its list from the empty one. Silica v0.1.6 on Linux loses an entry otherwise. Its
-// prepend writes into the free place of the list's first chunk when that chunk lies in the calling frame, and it
-// takes "in the frame" to be "between rsp and rbp". An actor's stack is a chain of chunks, and a frame whose
-// allocation went on into the next chunk has its rsp there: whatever is mapped between the two chunks, the
-// actor's state among it, then passes for the frame's own. The new entry is written into the state's list, and
-// when the result is copied out to the caller that list is taken for old and the entry is left behind in a
-// frame that is given back. The copy has the same entries (they are not copied, only the list is).
 fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key: string) -> List[{ id: int64, key: string }, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, fresh_keys(keys))
+        longer: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)]({ id: id, key: key }, keys)
     produces
         pure longer
     end
@@ -901,36 +873,10 @@ fn with_key(keys: List[{ id: int64, key: string }, mem(normal)], id: int64, key:
 
 fn without(keys: List[{ id: int64, key: string }, mem(normal)], id: int64) -> List[{ id: int64, key: string }, mem(normal)] {
     case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> fresh_keys(keys);
+        []: List[{ id: int64, key: string }, mem(normal)] -> keys;
         [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> case k.id == id of {
-            true -> fresh_keys(rest);
-            false -> {
-                sequence proc[mem(normal)]
-                    shorter: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, without(rest, id))
-                produces
-                    pure shorter
-                end
-            }
-        }
-    }
-}
-
-// The same table as a list of its own (see with_key).
-fn fresh_keys(keys: List[{ id: int64, key: string }, mem(normal)]) -> List[{ id: int64, key: string }, mem(normal)] {
-    case keys of {
-        []: List[{ id: int64, key: string }, mem(normal)] -> {
-            sequence proc[mem(normal)]
-                none: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
-            produces
-                pure none
-            end
-        };
-        [k: { id: int64, key: string }, rest: List[{ id: int64, key: string }, mem(normal)]] -> {
-            sequence proc[mem(normal)]
-                copy: List[{ id: int64, key: string }, mem(normal)] <- prepend[{ id: int64, key: string }, mem(normal)](k, fresh_keys(rest))
-            produces
-                pure copy
-            end
+            true -> rest;
+            false -> with_key(without(rest, id), k.id, k.key)
         }
     }
 }
