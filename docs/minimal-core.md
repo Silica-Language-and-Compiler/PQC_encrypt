@@ -15,7 +15,7 @@ This is what makes it usable by very different programs. What "yours" means in p
 | Every secret is used only for the purpose it was made for (key-derivation keys never make tags) | spec §7.2 |
 | Nonces are chosen by the cipher, never by a requester | spec §8 |
 | PQNoise pqKK and pqIK, message for message, and sessions that refuse altered, replayed or out-of-order messages | spec §11 |
-| Identities kept across restarts, wrapped under a platform key (Keychain on macOS, TPM 2.0 on Linux) | spec §5 |
+| Identities kept across restarts, wrapped under a platform key (Keychain on macOS, TPM 2.0 on Linux), in a store whose every commit is sealed, so a changed or shortened file does not load | spec §5 |
 | Every refusal is named by an atom, and a refused request changes nothing | spec §1.2, §16 |
 | Secrets are cleared when forgotten | spec §4.2 |
 
@@ -42,7 +42,7 @@ python3 tools/package.py --target hosted --actors all --out ../my_app/pqc
 | **Signing and verifying** (`:pqc_signer`; LMS verification) | Key pairs kept by handle; ML-DSA-87 with a context string; HSS/LMS verification of firmware signed elsewhere | What is signed, its format, distributing public keys, refusing replays |
 | **Your own protocol from parts** (`:pqc_kem`, `:pqc_key_deriver`, `:pqc_cipher`) | Encapsulation, HKDF and HMAC under per-purpose keys, AES-256-GCM with its own nonces, all by handle | The protocol's design and its security proof, the transcript and what is bound to it, authentication, replay, framing. Prefer a published construction: a homemade protocol is the program's risk |
 | **PQNoise sessions** (`:pqc_session`), with your own link | Handshakes and sessions, identities kept across restarts | Trust (which keys you accept), the link and framing, timers, load limits, ending and forgetting every session. One session per connection with a length prefix is the simplest design to secure |
-| **The partner protocol** (`:pqc_partner`, `:pqc_controller`, the TCP link) | Frames for shared links, listed and temporary peers, a controller that decides trust, enrollment, commands, calls and challenges, timers and probes | The controller's policy, enrolling over a channel you control, token lifetimes, limits on the listener, and the items in developer-responsibilities.md §7 |
+| **The partner protocol** (`:pqc_partner`, `:pqc_controller`, the TCP link) | Frames for shared links, listed and temporary peers, a controller that decides trust, enrollment, commands, calls and challenges, timers and probes | The controller's policy, carrying each side's fingerprint for enrollment over a channel an attacker cannot change, token lifetimes, limits on the listener, and the items in developer-responsibilities.md §7 |
 
 You can combine these: for example `:pqc_session` for connections and `:pqc_signer` for signing records the
 program stores.
@@ -80,3 +80,11 @@ These are fixed because loosening them would let a program expose a key or weake
 If a question is "is this key, nonce or message cryptographically right?", PQC_encrypt answers it. If the question is
 "should I talk to this peer, now, over this link, this often, and what may it do?", your program answers it. When in
 doubt, the program owns it.
+
+The line was drawn again on 2026-12-22, for the gaps the second security review left. PQC_encrypt closed those in
+what it owns: enrollment now takes only the fingerprints the programs named, and an offer is believed only once
+the controller confirms it inside the first session; every store commit is sealed, the macOS
+Keychain item is never synchronised, and two controller faults were fixed. It left these with the program,
+because each is a decision about a deployment: how fingerprints are carried between machines, where the store file
+lives and how it and the macOS login Keychain are backed up, the TPM's authorization on Linux and who may open the TPM, and what code runs inside
+the program. developer-responsibilities.md, section 9, gives each decision and its rating.

@@ -41,9 +41,10 @@ CARRIER_MSG = ("(:link_up, string) | (:log, int64, int64, int64) | (:tx_credit, 
 MSG = f"{CARRIER_MSG} | (:pqc, {REQ}) | (:step, int64)"
 PLAN = "{ op: atom, a: int64, b: int64 }"
 # What the platform step answers: whether it worked, the KEK of generation a and of generation b as four
-# big-endian words each (zero when not asked for), and the KEKs the actor holds itself (the board form only).
+# big-endian words each (zero when not asked for), whether the program was built to seal a store that has no seal
+# (asked only when such a store is read), and the KEKs the actor holds itself (the board form only).
 KEKS = ("{ answer: atom, a0: int64, a1: int64, a2: int64, a3: int64, b0: int64, b1: int64, b2: int64, b3: int64, "
-        f"held: {TBL} }}")
+        f"seal_unsealed: boolean, held: {TBL} }}")
 WORD = "{ ok: boolean, v: int64 }"
 
 
@@ -60,8 +61,8 @@ PARTNER_STORE_KEEPS = """\
 // :pqc_controller, its registry of devices and its epoch (kind 5). They are public, but whoever could change them
 // could make a device talk to them, so they are kept as the key store keeps secrets: each is wrapped with
 // AES-256-GCM under a key-encryption key (KEK) that the platform holds (pqc_key_wrap; docs/key-store.md), which
-// gives them integrity, and every change moves the store to a new generation, so an older copy of the file cannot
-// be opened (no rollback). This is the key store's own code over a second file: the key store's file, 64 KB, is too
+// gives them integrity, every commit of the log is sealed, so a record taken out of the file is found, and every
+// change moves the store to a new generation, so an older copy of the file cannot be opened (no rollback). This is the key store's own code over a second file: the key store's file, 64 KB, is too
 // small for these records, and a store refuses a file of another size, so it could not be made larger without
 // losing the identities in it."""
 
@@ -86,9 +87,9 @@ HOSTED = {
 // (a full store refuses a record; nothing is overwritten that the actor has not released). Silica makes the
 // file readable and writable by its owner alone (mode 0600) and holds an exclusive lock on it while the store
 // is open. The key-encryption key of each generation is held by the platform, reached through
-// dangerous_pqc_platform_key, whose C is in the platform pack: on macOS a Keychain item usable on this device
-// only (platforms/macos-applesilicon); on Linux an NV index of a TPM 2.0 (platforms/linux), a software TPM
-// where the machine has none (docs/key-store.md).
+// dangerous_pqc_platform_key, whose C is in the platform pack: on macOS an item of the login Keychain
+// (platforms/macos-applesilicon), which is never synchronised but is in a backup of that keychain; on Linux an
+// NV index of a TPM 2.0 (platforms/linux), a software TPM where the machine has none (docs/key-store.md).
 //
 // This module starts a (:backing) carrier and calls foreign functions, so it is a dangerous module, and so is
 // every module that uses it, up to the program's own (Silica's rule E4021): on a host the extension's group
@@ -154,9 +155,12 @@ def header(form):
 // Requests (a tuple (:pqc, record) cast to {form['name']}, the record the extension's one message record)
 //   :pqc_store_keep      from an owner after it made a secret. key_id: its handle; length: its kind
 //                        (1 an identity, 2 an ML-DSA-87 key pair); data: the secret; key: the public key to answer with; answer: the
-//                        program's request op; id, reply_to and reply: the program's. The record is written and made
+//                        program's request op; id, reply_to and reply: the program's. The record is written, in a
+//                        commit whose seal covers it, and made
 //                        durable first; then the secret is handed back to its owner, which keeps it from
 //                        then on, and only then is the program answered (:pqc_done, the public key, the handle).
+//                        The commit and the key record are one record of the log, so a secret kept this way
+//                        can be 3,876 bytes at most (a longer one is answered :pqc_key_store_full).
 //   :pqc_store_forget    from an owner when a program forgets a secret. key_id: its handle. Every other
 //                        record is wrapped again under a new KEK, the old KEK is destroyed, and the blocks
 //                        that held the old records are released: what was wrapped under the old KEK, the
@@ -177,13 +181,37 @@ def header(form):
 //
 // The log. The store is the carrier's log of records, each one of
 //   a key record     pqc_key_wrap's record: header (version 1, kind, generation, handle), nonce, ciphertext, tag
-//   a commit         header (version 1, kind 17, generation, handle 0) and the store's 16-byte identifier
+//   a commit         header (version 1, kind 17, generation, handle 0), the store's 16-byte identifier, then the
+//                    seal: nonce (12), ciphertext (80), tag (16); then, in the commit a keep writes, the key
+//                    record that it adds. 142 bytes without one.
 // A generation is a KEK and the records wrapped under it. The current generation is the highest one whose
-// commit is in the log; its records are the store's contents, and every other record is dead. A forget writes
-// the records of the next generation and then its commit, waits until they are durable, destroys the KEK of
-// the generation before and releases the blocks below. After a crash at any point the store is either the old
-// generation (the forget was not answered) or the new one; at its start the actor destroys the KEKs of the
-// generations just below and just above the current one, which a crash may have left.
+// commit is in the log, and the newest commit of that generation says what the store holds; every record it does
+// not cover is dead. A forget writes the records of the next generation and then its commit, waits until they are
+// durable, destroys the KEK of the generation before and releases the blocks below. After a crash at any point
+// the store is either the old generation (the forget was not answered) or the new one; at its start the actor
+// destroys the KEKs of the generations just below and just above the current one, which a crash may have left.
+//
+// The seal. A commit is authenticated as a whole: its seal is pqc_key_wrap's record of kind 17 (AES-256-GCM
+// under the generation's KEK, the header in the additional data) whose 80 bytes are
+//     the store's identifier (16) | start (8, big-endian) | count (8, big-endian) | digest (48)
+//   start    the log's sequence number of the first record of this generation: the commit covers the key records
+//            of its generation from there up to itself, alone in the log or carried by a commit, the newest of
+//            each kind and handle. What a change that failed half-way left below start is not covered.
+//   count    how many records that is.
+//   digest   SHA-384 over the text "PQC_encrypt key store seal v1" and then each of those records, in ascending
+//            order of kind and then handle, as its length (8 bytes, big-endian) and its bytes.
+// So a record taken out of the file, put into it or exchanged for another is found when the store is read, and
+// so is a commit that was changed or made by someone without the KEK: the store is then out of use. What the
+// seal does not find is the whole log cut back to an earlier commit of the same generation, which is that
+// generation's KEK too: a secret kept since then is lost with no sign. A forget, or a change of kinds, cannot be
+// undone that way, because it begins a generation and destroys the KEK of the one before.
+//
+// A store with no seal. Before v0.3 a commit was its header and the identifier, 34 bytes, and covered nothing.
+// A store whose newest commit is one of those is refused like a damaged one, so that nobody can take a seal
+// away and have the store read as before. Only a program built to do it (tools/build_app.sh with
+// PQC_SEAL_UNSEALED_STORE=1; the platform wrapper says whether it was) reads such a store, as v0.2 read it,
+// and writes a sealed commit over what it found before anything else (docs/key-store.md, "A store that v0.2
+// wrote").
 //
 // A KEK that the platform does not destroy. The answer to a forget, and to a change of kinds, depends on the
 // platform's answer to the destroy (the wrapper reads the platform again and answers ok only when the KEK is no
@@ -197,11 +225,13 @@ def header(form):
 // that it is gone: a start at which the destroy fails leaves the store out of use again. So the store never
 // works past a KEK it could not destroy, and at most one such KEK exists, always where the next start looks.
 //
-// Checked when the store is read. Every record of the current generation is opened under its KEK when the
-// actor starts: one that fails (it was changed, or made by someone without the KEK) puts the store out of use,
-// answered :pqc_key_store_damaged, rather than leaving it out. The carrier's own checks find damaged bytes;
-// this one finds records that are whole but not the store's own. A replay that gives more or fewer records than
-// the log said it holds is refused the same way.
+// Checked when the store is read. The newest commit's seal is opened under the KEK and compared with the records
+// it covers (their number and their digest), and every one of those records is opened under the KEK, when the
+// actor starts. A seal that is missing, does not open or does not agree, or a record that fails (it was changed,
+// or made by someone without the KEK), puts the store out of use (:pqc_key_store_damaged here; its owners then
+// answer a program :pqc_key_store_unavailable), rather than leaving anything out. The carrier's own checks find
+// damaged bytes; these find a log that is whole but not what the store wrote. A replay that gives more or fewer
+// records than the log said it holds is refused the same way.
 
 module {form['module']};
 
@@ -256,8 +286,9 @@ SHARED = f"""
 // ---- the behavior's pure part: what to do with a message, once the platform step (if any) is done ----
 
 // What the platform must do for this message, decided before it is done: :none; :load the KEK of generation
-// a; :create a new KEK for generation b (destroying any of that name first); :rekey, both; :destroy the KEKs
-// of generations a and b (b may be 0: none).
+// a; :load_unsealed, the same, and ask whether this program may seal a store that has none; :create a new KEK
+// for generation b (destroying any of that name first); :rekey, both; :destroy the KEKs of generations a and b
+// (b may be 0: none).
 fn plan(msg: {MSG}, st: @STATE@) -> {PLAN} {{
     case msg of {{
         (:step, n: int64) -> plan_step(st);
@@ -275,7 +306,10 @@ fn plan(msg: {MSG}, st: @STATE@) -> {PLAN} {{
 fn plan_step(st: @STATE@) -> {PLAN} {{
     case st.phase of {{
         :init -> {{ op: :create, a: 0, b: 1 }};
-        :verify -> {{ op: :load, a: st.gen, b: 0 }};
+        :verify -> case is_sealed(top_commit(st.found, st.gen)) of {{
+            true -> {{ op: :load, a: st.gen, b: 0 }};
+            false -> {{ op: :load_unsealed, a: st.gen, b: 0 }}
+        }};
         :tidy -> {{ op: :destroy, a: st.gen - 1, b: st.gen + 1 }};
         :ready -> plan_request(st, first_request(st.queue, st.idle));
         _: atom -> {{ op: :none, a: 0, b: 0 }}
@@ -304,7 +338,7 @@ fn stepped(msg: {MSG}, st0: @STATE@, k: {KEKS}) -> (:no_reply, @STATE@) {{
         (:link_up, info: string) -> (:no_reply, st);
         (:log, oldest: int64, nx: int64, capacity: int64) -> (:no_reply, on_log(st, oldest, nx));
         (:tx_credit, n: int64) -> (:no_reply, st);
-        (:synced, nx: int64) -> (:no_reply, on_synced(st, k));
+        (:synced, nx: int64) -> (:no_reply, on_synced(next_at(st, nx), k));
         (:rx, record: string) -> (:no_reply, on_rx(st, record));
         (:rx_end, nx: int64) -> (:no_reply, on_rx_end(st));
         (:tx_failed, why: atom) -> (:no_reply, on_tx_failed(st));
@@ -315,6 +349,13 @@ fn stepped(msg: {MSG}, st0: @STATE@, k: {KEKS}) -> (:no_reply, @STATE@) {{
 
 fn with_held(st: @STATE@, held: {TBL}) -> @STATE@ {{
     {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: held, idle: st.idle }}
+}}
+
+// The carrier says with every :synced which number the next record gets. The actor counts them itself as it
+// writes, but a record the carrier refused took no number, so the count is put right here: the seal of a
+// commit names a sequence number (start), and it must be the log's own.
+fn next_at(st: @STATE@, nx: int64) -> @STATE@ {{
+    {{ token: st.token, id: st.id, phase: st.phase, gen: st.gen, next_seq: nx, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
 }}
 
 fn in_phase(st: @STATE@, phase: atom) -> @STATE@ {{
@@ -396,8 +437,9 @@ fn on_rx(st: @STATE@, record: string) -> @STATE@ {{
 }}
 
 // The replay is over: exactly the records the log said it holds, or the store is refused. The current
-// generation is the highest one committed; its records, each under its handle, are the contents, checked next
-// (:verify) under their KEK.
+// generation is the highest one committed. What its newest commit covers is the contents, found and checked next
+// (:verify), when the platform has given the KEK. Until then found keeps what was read, and mark how many
+// records that is, so that the oldest one's sequence number is next_seq - mark.
 fn on_rx_end(st: @STATE@) -> @STATE@ {{
     case st.phase == :replaying of {{
         false -> st;
@@ -413,7 +455,7 @@ fn read_back(st: @STATE@, top: {{ gen: int64, id: string }}) -> @STATE@ {{
         true -> failed(st, :pqc_key_store_damaged);
         false -> {{
             _: boolean <- step_self();
-            {{ token: st.token, id: top.id, phase: :verify, gen: top.gen, next_seq: st.next_seq, mark: 0, live: records_of(st.found, top.gen, empty_table()), found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
+            {{ token: st.token, id: top.id, phase: :verify, gen: top.gen, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -429,26 +471,70 @@ fn on_step(st: @STATE@, k: {KEKS}) -> @STATE@ {{
     }}
 }}
 
-// A new store: the KEK of generation 1 is made; its commit, with the store's identifier, is written.
+// A new store: the KEK of generation 1 is made; its commit, with the store's identifier and a seal that covers
+// no record, is written. mark is the commit's own sequence number, where generation 1 starts.
 fn init_written(st: @STATE@, k: {KEKS}) -> @STATE@ {{
     case k.answer == :pqc_done of {{
         false -> failed(st, k.answer);
         true -> {{
-            _: boolean <- to_carrier_tx(st.car, commit_record(1, st.id));
+            _: boolean <- to_carrier_tx(st.car, commit_b(k, {{ gen: 1, id: st.id, start: st.mark }}, empty_table()));
             _: boolean <- to_carrier_sync(st.car);
             {{ token: st.token, id: st.id, phase: :init_sync, gen: 0, next_seq: st.next_seq + 1, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
 
+// The KEK of the current generation is here: the newest commit of that generation is checked. One with a seal
+// must open under the KEK; one without is a store that v0.2 wrote.
 fn verified(st: @STATE@, k: {KEKS}) -> @STATE@ {{
-    case k.answer == :pqc_done and all_open(st.live, k) of {{
+    case k.answer == :pqc_done of {{
+        false -> failed(st, :pqc_key_store_damaged);
+        true -> case is_sealed(top_commit(st.found, st.gen)) of {{
+            true -> seal_opened(st, k, opened_a(k, seal_of(top_commit(st.found, st.gen))));
+            false -> unsealed(st, k, records_of(st.found, st.gen, empty_table()))
+        }}
+    }}
+}}
+
+// The seal opened, or it did not: a commit that was changed, or that someone without the KEK made, ends here.
+// start is read from the seal, and with it the records the commit covers.
+fn seal_opened(st: @STATE@, k: {KEKS}, seal: {{ answer: atom, data: string }}) -> @STATE@ {{
+    case seal.answer == :pqc_done and length_bytes(seal.data) == 80 of {{
+        false -> failed(st, :pqc_key_store_damaged);
+        true -> seal_compared(st, k, seal.data, covered(from_top(st.found, st.gen), {{ gen: st.gen, oldest: st.next_seq - st.mark, start: record_be64(seal.data, 16) }}, empty_table()))
+    }}
+}}
+
+// The seal must be the one this store would make of the records found: the same identifier, start, count and
+// digest. Then every record must open. Only then are they the store's contents; mark is the generation's start.
+fn seal_compared(st: @STATE@, k: {KEKS}, seal: string, live: {TBL}) -> @STATE@ {{
+    case same_text(seal, seal_body(st.id, record_be64(seal, 16), live)) and all_open(live, k) of {{
         false -> failed(st, :pqc_key_store_damaged);
         true -> {{
             _: boolean <- step_self();
-            in_phase(st, :tidy)
+            {{ token: st.token, id: st.id, phase: :tidy, gen: st.gen, next_seq: st.next_seq, mark: record_be64(seal, 16), live: live, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
+}}
+
+// A store with no seal (v0.2 wrote it): refused, unless this program was built to seal such a store
+// (k.seal_unsealed). Then its records are the ones v0.2 would have read, every key record of the generation in
+// the log, and when each opens under the KEK a sealed commit that covers them is written, from the log's oldest
+// record on. The store goes on when that commit is durable (:sealing).
+fn unsealed(st: @STATE@, k: {KEKS}, live: {TBL}) -> @STATE@ {{
+    case k.seal_unsealed and all_open(live, k) of {{
+        false -> failed(st, :pqc_key_store_damaged);
+        true -> {{
+            _: boolean <- to_carrier_tx(st.car, commit_a(k, {{ gen: st.gen, id: st.id, start: st.next_seq - st.mark }}, live));
+            _: boolean <- to_carrier_sync(st.car);
+            {{ token: st.token, id: st.id, phase: :sealing, gen: st.gen, next_seq: st.next_seq + 1, mark: st.next_seq - st.mark, live: live, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
+        }}
+    }}
+}}
+
+fn sealed_now(st: @STATE@) -> @STATE@ {{
+    _: boolean <- step_self();
+    in_phase(st, :tidy)
 }}
 
 // The KEKs a crash, or a destroy that failed, may have left are gone: the store is ready. If the platform did not
@@ -478,12 +564,14 @@ fn begun_request(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
     }}
 }}
 
+// A keep: the secret wrapped, and written as one record of the log with a commit whose seal covers it and
+// every record there was. One record, so that the log never holds the key record without its commit.
 fn keep_written(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
     case k.answer == :pqc_done of {{
         false -> answered_and_next(st, req, k.answer);
         true -> {{
             record: string <- sealed_a(k, pqc_key_wrap@header_of(req.length, st.gen, req.key_id, 0), req.data);
-            _: boolean <- to_carrier_tx(st.car, record);
+            _: boolean <- to_carrier_tx(st.car, carrying(commit_a(k, {{ gen: st.gen, id: st.id, start: st.mark }}, with_key(without(st.live, slot(req.length, req.key_id)), slot(req.length, req.key_id), record)), record));
             _: boolean <- to_carrier_sync(st.car);
             {{ token: st.token, id: st.id, phase: :keeping, gen: st.gen, next_seq: st.next_seq + 1, mark: st.mark, live: st.live, found: with_key(empty_table(), req.key_id, record), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
@@ -505,16 +593,18 @@ fn restored(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
     }}
 }}
 
-// A forget: every other record wrapped again under the new KEK, then the new generation's commit.
+// A forget: every other record wrapped again under the new KEK, then the new generation's commit, whose seal
+// covers them. The new generation starts at the next sequence number. mark stays the start of the current one
+// until the change is durable (rekeyed), since a change that fails leaves the store in it.
 fn rekey_written(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
     case k.answer == :pqc_done of {{
         false -> answered_and_next(st, req, k.answer);
         true -> {{
             moved: {TBL} <- rewrapped(k, without(st.live, slot(req.length, req.key_id)), st.gen + 1, empty_table());
             _: boolean <- tx_all(st.car, moved);
-            _: boolean <- to_carrier_tx(st.car, commit_record(st.gen + 1, st.id));
+            _: boolean <- to_carrier_tx(st.car, commit_b(k, {{ gen: st.gen + 1, id: st.id, start: st.next_seq }}, moved));
             _: boolean <- to_carrier_sync(st.car);
-            {{ token: st.token, id: st.id, phase: :rekeying, gen: st.gen, next_seq: st.next_seq + length_of_table(moved) + 1, mark: st.next_seq, live: st.live, found: moved, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
+            {{ token: st.token, id: st.id, phase: :rekeying, gen: st.gen, next_seq: st.next_seq + length_of_table(moved) + 1, mark: st.mark, live: st.live, found: moved, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -527,9 +617,9 @@ fn set_written(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
         true -> {{
             moved: {TBL} <- new_records(k, req.data, 0, {{ gen: st.gen + 1, a: req.length, b: req.key_id }}, rewrapped(k, without_kinds(st.live, req.length, req.key_id), st.gen + 1, empty_table()));
             _: boolean <- tx_all(st.car, moved);
-            _: boolean <- to_carrier_tx(st.car, commit_record(st.gen + 1, st.id));
+            _: boolean <- to_carrier_tx(st.car, commit_b(k, {{ gen: st.gen + 1, id: st.id, start: st.next_seq }}, moved));
             _: boolean <- to_carrier_sync(st.car);
-            {{ token: st.token, id: st.id, phase: :rekeying, gen: st.gen, next_seq: st.next_seq + length_of_table(moved) + 1, mark: st.next_seq, live: st.live, found: moved, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
+            {{ token: st.token, id: st.id, phase: :rekeying, gen: st.gen, next_seq: st.next_seq + length_of_table(moved) + 1, mark: st.mark, live: st.live, found: moved, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
         }}
     }}
 }}
@@ -583,6 +673,7 @@ fn slice_of(data: string, start: int64, stop: int64) -> string {{
 // The records written are durable.
 fn on_synced(st: @STATE@, k: {KEKS}) -> @STATE@ {{
     case st.phase of {{
+        :sealing -> sealed_now(st);
         :init_sync -> ready_next({{ token: st.token, id: st.id, phase: :ready, gen: 1, next_seq: st.next_seq, mark: st.mark, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }});
         :keeping -> kept(st, first_request(st.queue, st.idle));
         :keep_failed -> answered_and_next(in_phase(st, :ready), first_request(st.queue, st.idle), :pqc_key_store_full);
@@ -599,13 +690,14 @@ fn kept(st: @STATE@, req: {REQ}) -> @STATE@ {{
 }}
 
 // The new generation is durable, and plan asked the platform to destroy the old KEK with this :synced: the blocks
-// of the old generation are released, and the store is in the new generation. The answer is :pqc_done only if
+// of the old generation are released, and the store is in the new generation, which starts (mark) at the first of
+// the records just written: the commit is the last of them, so that is their number and one below next_seq. The answer is :pqc_done only if
 // the platform said the old KEK is gone (k.answer). If it did not, the request is answered
 // :pqc_key_store_not_erased and the store goes out of use until the program starts again, when :tidy destroys
 // that KEK before anything else is done (the header, "A KEK that the platform does not destroy").
 fn rekeyed(st: @STATE@, k: {KEKS}, req: {REQ}) -> @STATE@ {{
-    _: boolean <- to_carrier_trim(st.car, st.mark);
-    moved: @STATE@ <- {{ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: 0, live: st.found, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }};
+    _: boolean <- to_carrier_trim(st.car, st.next_seq - length_of_table(st.found) - 1);
+    moved: @STATE@ <- {{ token: st.token, id: st.id, phase: :ready, gen: st.gen + 1, next_seq: st.next_seq, mark: st.next_seq - length_of_table(st.found) - 1, live: st.found, found: empty_table(), queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }};
     case k.answer == :pqc_done of {{
         true -> answered_and_next(moved, req, :pqc_done);
         false -> not_erased(moved, req)
@@ -746,13 +838,146 @@ fn owner_of(kind: int64) -> atom {{
 
 // ---- records ----
 
-fn commit_record(gen: int64, id: string) -> string {{
+// A commit of generation c.gen: the header, the store's identifier, and the seal over the records in live,
+// which is pqc_key_wrap's record of kind 17 without its header (the header is the commit's own). Sealed under KEK
+// a of the step (commit_a) or KEK b (commit_b).
+fn commit_a(k: {KEKS}, c: {{ gen: int64, id: string, start: int64 }}, live: {TBL}) -> string {{
+    with_id(sealed_a(k, pqc_key_wrap@header_of(17, c.gen, 0, 0), seal_body(c.id, c.start, live)), c.id)
+}}
+
+fn commit_b(k: {KEKS}, c: {{ gen: int64, id: string, start: int64 }}, live: {TBL}) -> string {{
+    with_id(sealed_b(k, pqc_key_wrap@header_of(17, c.gen, 0, 0), seal_body(c.id, c.start, live)), c.id)
+}}
+
+// What a seal holds: the store's identifier, where the generation starts in the log, how many records the commit
+// covers, and their digest.
+fn seal_body(id: string, start: int64, live: {TBL}) -> string {{
     sequence proc[mem(normal)]
-        parts: List[string, mem(normal)] <- [pqc_key_wrap@header_of(17, gen, 0, 0), id];
-        record: string <- join_bytes(parts)
+        parts: List[string, mem(normal)] <- [id, pqc_key_wrap@be64(start), pqc_key_wrap@be64(length_of_table(live)), pqc_key_wrap@digest_of(seal_text(live))];
+        body: string <- join_bytes(parts)
     produces
-        pure record
+        pure body
     end
+}}
+
+// What the digest is taken of: a label, then every record as its length (8 bytes, big-endian) and its bytes, in
+// ascending order of kind and then handle, which is the order of their places in the table (slot). The order
+// the table holds them in changes nothing.
+fn seal_text(live: {TBL}) -> string {{
+    sequence proc[mem(normal)]
+        parts: List[string, mem(normal)] <- with_part("PQC_encrypt key store seal v1", seal_parts(descending(live, empty_table()), no_parts()));
+        text: string <- join_bytes(parts)
+    produces
+        pure text
+    end
+}}
+
+// records is in descending order and each record goes in front of what is there, so parts ends in ascending order.
+fn seal_parts(records: {TBL}, parts: List[string, mem(normal)]) -> List[string, mem(normal)] {{
+    case records of {{
+        []: {TBL} -> parts;
+        [e: {{ id: int64, key: string }}, rest: {TBL}] -> seal_parts(rest, with_part(pqc_key_wrap@be64(length_bytes(e.key)), with_part(e.key, parts)))
+    }}
+}}
+
+fn with_part(part: string, parts: List[string, mem(normal)]) -> List[string, mem(normal)] {{
+    sequence proc[mem(normal)]
+        longer: List[string, mem(normal)] <- prepend[string, mem(normal)](part, parts)
+    produces
+        pure longer
+    end
+}}
+
+fn no_parts() -> List[string, mem(normal)] {{
+    sequence proc[mem(normal)]
+        parts: List[string, mem(normal)] <- empty[string, mem(normal)]()
+    produces
+        pure parts
+    end
+}}
+
+// The table with the highest place first: each record is put where it belongs in what is sorted so far.
+fn descending(live: {TBL}, sorted: {TBL}) -> {TBL} {{
+    case live of {{
+        []: {TBL} -> sorted;
+        [e: {{ id: int64, key: string }}, rest: {TBL}] -> descending(rest, placed(sorted, e.id, e.key))
+    }}
+}}
+
+fn placed(sorted: {TBL}, id: int64, key: string) -> {TBL} {{
+    case sorted of {{
+        []: {TBL} -> with_key(sorted, id, key);
+        [s: {{ id: int64, key: string }}, rest: {TBL}] -> case id > s.id of {{
+            true -> with_key(sorted, id, key);
+            false -> with_key(placed(rest, id, key), s.id, s.key)
+        }}
+    }}
+}}
+
+// A sealed record of kind 17 with the store's identifier put after its header: a commit.
+fn with_id(sealed: string, id: string) -> string {{
+    sequence proc[mem(normal)]
+        head: string <- byte_slice(sealed, 0, pqc_key_wrap@header_length());
+        tail: string <- byte_slice(sealed, pqc_key_wrap@header_length(), length_bytes(sealed));
+        parts: List[string, mem(normal)] <- [head, id, tail];
+        commit: string <- join_bytes(parts)
+    produces
+        pure commit
+    end
+}}
+
+// The seal of a commit as pqc_key_wrap's record again: the commit without the identifier and without the key
+// record it may carry.
+fn seal_of(commit: string) -> string {{
+    sequence proc[mem(normal)]
+        head: string <- byte_slice(commit, 0, pqc_key_wrap@header_length());
+        tail: string <- byte_slice(commit, pqc_key_wrap@header_length() + 16, commit_length());
+        parts: List[string, mem(normal)] <- [head, tail];
+        seal: string <- join_bytes(parts)
+    produces
+        pure seal
+    end
+}}
+
+// A sealed commit without a key record: header (18), identifier (16), nonce (12), the seal's 80 bytes, tag (16).
+fn commit_length() -> int64 {{
+    142
+}}
+
+// A commit, then the key record it adds: what a keep writes, as one record of the log.
+fn carrying(commit: string, record: string) -> string {{
+    sequence proc[mem(normal)]
+        parts: List[string, mem(normal)] <- [commit, record];
+        both: string <- join_bytes(parts)
+    produces
+        pure both
+    end
+}}
+
+// The key record a record of the log holds: itself, or the one a sealed commit carries; "" when it holds none.
+fn record_in(entry: string) -> string {{
+    case is_key_record(entry) of {{
+        true -> entry;
+        false -> case is_commit(entry) and length_bytes(entry) > commit_length() of {{
+            true -> slice_of(entry, commit_length(), length_bytes(entry));
+            false -> ""
+        }}
+    }}
+}}
+
+// Whether two texts are the same, byte for byte.
+fn same_text(a: string, b: string) -> boolean {{
+    case length_bytes(a) == length_bytes(b) of {{
+        false -> false;
+        true -> text_difference(a, b, 0, 0) == 0
+    }}
+}}
+
+fn text_difference(a: string, b: string, i: int64, sum: int64) -> int64 {{
+    case i >= length_bytes(a) of {{
+        true -> sum;
+        false -> text_difference(a, b, i + 1, sum + byte_difference(a, b, i))
+    }}
 }}
 
 fn record_kind(record: string) -> int64 {{
@@ -795,12 +1020,24 @@ fn id_of(record: string) -> string {{
     end
 }}
 
+// A commit: one with a seal, which may carry a key record, or one of v0.2, which is its header and the identifier.
 fn is_commit(record: string) -> boolean {{
-    length_bytes(record) == pqc_key_wrap@header_length() + 16 and record_version(record) == 1 and record_kind(record) == 17
+    case length_bytes(record) == pqc_key_wrap@header_length() + 16 or length_bytes(record) >= commit_length() of {{
+        false -> false;
+        true -> record_version(record) == 1 and record_kind(record) == 17
+    }}
+}}
+
+// Whether a commit has a seal. "" (no commit) has none.
+fn is_sealed(commit: string) -> boolean {{
+    length_bytes(commit) >= commit_length()
 }}
 
 fn is_key_record(record: string) -> boolean {{
-    length_bytes(record) > pqc_key_wrap@header_length() + 28 and record_version(record) == 1 and record_kind(record) > 0 and record_kind(record) < 17
+    case length_bytes(record) > pqc_key_wrap@header_length() + 28 of {{
+        false -> false;
+        true -> record_version(record) == 1 and record_kind(record) > 0 and record_kind(record) < 17
+    }}
 }}
 
 // The highest committed generation in the records read, and the store's identifier from its commit.
@@ -814,8 +1051,54 @@ fn highest_commit(found: {TBL}, gen: int64, id: string) -> {{ gen: int64, id: st
     }}
 }}
 
-// The key records of generation gen, each under its handle. found was built newest first, so the first record
-// of a handle met is its latest, and later ones are passed over.
+// The newest commit of generation gen in the records read (found is newest first); "" when there is none.
+fn top_commit(found: {TBL}, gen: int64) -> string {{
+    case found of {{
+        []: {TBL} -> "";
+        [e: {{ id: int64, key: string }}, rest: {TBL}] -> case is_commit(e.key) and record_be64(e.key, 2) == gen of {{
+            true -> e.key;
+            false -> top_commit(rest, gen)
+        }}
+    }}
+}}
+
+// The records read from that commit back: what came after it is not covered by it.
+fn from_top(found: {TBL}, gen: int64) -> {TBL} {{
+    case found of {{
+        []: {TBL} -> found;
+        [e: {{ id: int64, key: string }}, rest: {TBL}] -> case is_commit(e.key) and record_be64(e.key, 2) == gen of {{
+            true -> found;
+            false -> from_top(rest, gen)
+        }}
+    }}
+}}
+
+// The key records a sealed commit covers. found begins with that commit and goes back in the log, and a record's
+// place in found (its id) is how far it is from the oldest record read, so its sequence number is w.oldest + id.
+// Covered are the key records of generation w.gen from sequence number w.start on, alone or carried by a
+// commit, each under its kind and handle; the first one met is the newest, and older ones are passed over.
+fn covered(found: {TBL}, w: {{ gen: int64, oldest: int64, start: int64 }}, live: {TBL}) -> {TBL} {{
+    case found of {{
+        []: {TBL} -> live;
+        [e: {{ id: int64, key: string }}, rest: {TBL}] -> case w.oldest + e.id < w.start of {{
+            true -> live;
+            false -> covered(rest, w, with_record(live, w.gen, record_in(e.key)))
+        }}
+    }}
+}}
+
+fn with_record(live: {TBL}, gen: int64, record: string) -> {TBL} {{
+    case is_key_record(record) of {{
+        false -> live;
+        true -> case record_be64(record, 2) == gen and not has(live, slot(record_kind(record), record_be64(record, 10))) of {{
+            true -> with_key(live, slot(record_kind(record), record_be64(record, 10)), record);
+            false -> live
+        }}
+    }}
+}}
+
+// A store with no seal, as v0.2 read it: the key records of generation gen, each under its handle. found was
+// built newest first, so the first record of a handle met is its latest, and later ones are passed over.
 fn records_of(found: {TBL}, gen: int64, live: {TBL}) -> {TBL} {{
     case found of {{
         []: {TBL} -> live;
@@ -1228,7 +1511,9 @@ fn store(msg: {MSG}, state: @STATE@) -> (:no_reply, @STATE@) {{
         p: {PLAN} <- plan(msg, state);
         name_a: string <- kek_name(state.id, p.a);
         name_b: string <- kek_name(state.id, p.b);
-        do_load: boolean <- p.op == :load or p.op == :rekey;
+        do_load: boolean <- p.op == :load or p.op == :load_unsealed or p.op == :rekey;
+        r_seal: {{ tag: int64, value: int64, error_code: int64 }} <- case p.op == :load_unsealed of {{ true -> dangerous_pqc_platform_key@seal_unsealed(0); false -> none_res() }};
+        seal_unsealed: boolean <- clean_int(recreate(r_seal.tag)) == 0 and clean_int(recreate(r_seal.value)) == 1;
         do_create: boolean <- p.op == :create or p.op == :rekey;
         do_destroy_a: boolean <- p.op == :destroy and p.a > 0;
         do_destroy_b: boolean <- (p.op == :destroy and p.b > 0) or do_create;
@@ -1258,7 +1543,7 @@ fn store(msg: {MSG}, state: @STATE@) -> (:no_reply, @STATE@) {{
         gone_b: boolean <- clean_int(recreate(r_gone_b.tag)) == 0;
         had_a: boolean <- loaded and wa0.ok and wa1.ok and wa2.ok and wa3.ok;
         had_b: boolean <- created and wb0.ok and wb1.ok and wb2.ok and wb3.ok;
-        k: {KEKS} <- {{ answer: step_answer(p.op, had_a, had_b, gone_a or not do_destroy_a, gone_b or not do_destroy_b or do_create), a0: wa0.v, a1: wa1.v, a2: wa2.v, a3: wa3.v, b0: wb0.v, b1: wb1.v, b2: wb2.v, b3: wb3.v, held: state.keks }}
+        k: {KEKS} <- {{ answer: step_answer(p.op, had_a, had_b, gone_a or not do_destroy_a, gone_b or not do_destroy_b or do_create), a0: wa0.v, a1: wa1.v, a2: wa2.v, a3: wa3.v, b0: wb0.v, b1: wb1.v, b2: wb2.v, b3: wb3.v, seal_unsealed: seal_unsealed, held: state.keks }}
     produces
         pure stepped(msg, state, k)
     end
@@ -1296,6 +1581,7 @@ fn kek_word(tag: (:ok, int64) | (:rejected, atom), value: (:ok, int64) | (:rejec
 fn step_answer(op: atom, loaded: boolean, created: boolean, gone_a: boolean, gone_b: boolean) -> atom {{
     case op of {{
         :load -> case loaded of {{ true -> :pqc_done; false -> :pqc_key_store_no_platform_key }};
+        :load_unsealed -> case loaded of {{ true -> :pqc_done; false -> :pqc_key_store_no_platform_key }};
         :create -> case created of {{ true -> :pqc_done; false -> :pqc_key_store_no_platform_key }};
         :rekey -> case loaded and created of {{ true -> :pqc_done; false -> :pqc_key_store_no_platform_key }};
         :destroy -> case gone_a and gone_b of {{ true -> :pqc_done; false -> :pqc_key_store_no_platform_key }};

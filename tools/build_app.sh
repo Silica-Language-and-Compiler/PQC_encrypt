@@ -22,8 +22,12 @@
 # PQC_TPM_TCTI when it runs. Without it the program uses the machine's TPM (device:/dev/tpmrm0) and does not read
 # the environment: that is the build for production. make sets it for the tests, which run against a software
 # TPM; a machine with no TPM needs it too (docs/key-store.md).
-# PQC_KEK_TEST_HOOKS=1 builds the platform wrapper with its test hook (PQC_KEK_TEST_KEEP makes a destroy fail);
-# only make key_store_kat sets it.
+# PQC_KEK_TEST_HOOKS=1 builds the platform wrapper with its test hooks (PQC_KEK_TEST_KEEP makes a destroy fail;
+# PQC_KEK_TEST_SEAL_UNSEALED stands for a build with PQC_SEAL_UNSEALED_STORE=1); only make key_store_kat and
+# make partner_actor_kat set it.
+# PQC_SEAL_UNSEALED_STORE=1 builds a program that seals a store v0.2 wrote, which has no seal, when it reads it.
+# Without it such a store is refused. It is for the one start that moves a store to v0.3: build the program
+# without it again afterwards (docs/key-store.md, "A store that v0.2 wrote").
 # SILICA_COMPILER overrides the compiler; the default is ../silica/binaries/silica-compiler beside this repository.
 # SILICA_STDLIB overrides Silica's standard library sources; the default is the compiler's own tree
 # (<compiler>/../../compiler/stdlib).
@@ -123,6 +127,7 @@ if grep -q '^\.\./\.\./dist/hosted/' "$APP/silica.config"; then
         kek_flags=()
         [ "${PQC_TPM_TCTI_FROM_ENV:-}" = 1 ] && kek_flags+=(-DPQC_TPM_TCTI_FROM_ENV)
         [ "${PQC_KEK_TEST_HOOKS:-}" = 1 ] && kek_flags+=(-DPQC_KEK_TEST_HOOKS)
+        [ "${PQC_SEAL_UNSEALED_STORE:-}" = 1 ] && kek_flags+=(-DPQC_SEAL_UNSEALED_STORE)
         "$CC" -O2 -Wall ${kek_flags[@]+"${kek_flags[@]}"} -c "$src"/silica_pqc_platform_key.c -o "$des/lib/silica_pqc_platform_key.o"
         ar rcs "$des/lib/libsilica_pqc_platform_key.a" "$des/lib/silica_pqc_platform_key.o"
         if [ "$PLATFORM" = linux ]; then

@@ -62,9 +62,9 @@ An ML-KEM-1024 public key and ciphertext are each 1,568 bytes, so a handshake me
 
 Each device generates its own long-term ML-KEM-1024 key pair with `random_bytes`. The private key never leaves the device. A device that signs also generates an ML-DSA-87 key pair.
 
-Enrollment happens once, in a trusted setting: on the bench, over a cable, before deployment.
+Enrollment happens once, before deployment. It is authenticated by two fingerprints that the application carries between the two machines out of band: the device's program is given the controller's fingerprint, and the controller's program the device's (decided 2026-12-22; see "Enrollment" under "The partner protocol as built"). The link the public keys then travel on may be a cable or a network.
 
-1. The controller and the device exchange public keys over the cable. The device stores the controller's ML-KEM public key in its key store. This is its **pin**.
+1. The controller and the device exchange public keys over the link, and each compares the other's with the fingerprint its program expects. The device holds what the controller offered, and stores it only when the controller has confirmed it inside a session between the two (as built: "Enrollment", below). The controller's ML-KEM public key, so stored, is its **pin**.
 2. The controller records the device in its registry: identity, public keys, manifest, and what the device may do.
 3. From then on the device accepts commands only from a session with the pinned controller key.
 
@@ -332,7 +332,8 @@ names no connection (0), and none of this concerns it.
 ### What a transport message carries
 
 Its plaintext begins with one byte, the channel: 0 a program's data, 1 a controller command, 2 the answer to a
-command, 3 the initiator's confirmation, 4 a probe and 5 its answer (both empty; see "Time"). So a program's
+command, 3 the initiator's confirmation, 4 a probe and 5 its answer (both empty; see "Time"), 6 a controller's
+confirmation of its enrollment offer and 7 the device's answer to it (see "Enrollment"). So a program's
 message is at most 65,518 bytes.
 
 The initiator sends a **confirmation**, an empty message on channel 3, as soon as its handshake is finished. That
@@ -533,25 +534,136 @@ ML-DSA-87 key, which the device was given with its pin. A token is 6,260 bytes.
 
 ### Enrollment
 
-On the bench, over a cable, as "Identities and enrollment" says. Frames 4 and 5 travel in the clear, and their
-safety is the cable's.
+Frames 4 and 5 travel in the clear, on whatever the link is, and anyone who reaches the link can send them. An
+enrollment is authenticated by the fingerprints the two programs exchange **out of band**: the extension compares
+them with the keys in the frames, and carrying them between the two machines is the application's job (a label, a
+QR code, a provisioning record). Each program is given its own fingerprint by its setup, and gives the other's:
 
+0. The device's program **arms** enrollment with the fingerprint of the controller it expects
+   (`:pqc_partner_expect_controller`), and the controller's program names the device it expects
+   (`:pqc_controller_enroll`, `key`).
 1. The controller sends an **offer**: its encapsulation key, the length of its ML-DSA-87 public key (2 bytes,
    0 or 2,592) and the key, a random 8-byte enrollment number, and **its epoch** (8 bytes).
-2. A device that is set up and has no pin keeps the controller's keys as its **pin**, with the offer's epoch as
-   its own, and only when that is durable answers with its encapsulation key, the same number, and its manifest (at most 2,048
-   bytes, given by the program at setup). A device that has a pin refuses an offer (refusal 3). Only `wipe` and
-   `new_controller` change the pin.
-3. The controller checks the number, records the device in its registry, and tells its program the device's
-   fingerprint and manifest.
+2. A device that is set up, has no pin and is armed for the fingerprint the offer comes under (the offer's
+   encapsulation key must hash to it) **holds** the offer, in memory, in the place of one it held before, and
+   answers with its encapsulation key, the same number, and its manifest (at most 2,048 bytes, given by the
+   program at setup). It stays armed, and it has no controller yet. A device that has a pin refuses an offer
+   (refusal 3); a device that is not armed, or is armed for another fingerprint, refuses it as it refuses a
+   stranger (refusal 1), and nothing changes: an armed device stays armed. Only `wipe` and `new_controller`
+   change the pin.
+3. The controller checks the number, and that the answer's key has the fingerprint its program expected and its
+   manifest is at most 2,048 bytes. Otherwise it registers nothing and tells its program why
+   (`:pqc_controller_unexpected_device` with the fingerprint that answered, `:pqc_partner_manifest_too_long`).
+4. The controller begins a pqKK session with the device (the device answers the call of the fingerprint whose
+   offer it holds, with the encapsulation key the offer carries), and **confirms** its offer in it: a transport
+   message on channel 6 with the SHA-384 of the body of the offer as it sent it.
+5. The device compares that with the SHA-384 of the offer it holds, and answers on channel 7 with one byte.
+   The same: it makes its **pin** of the offer (the controller's keys, and the offer's epoch as its own), writes
+   it to the partner store, and only when that is durable answers 0 and tells its listener
+   `:pqc_partner_enrolled`; if the store refuses, it answers 3 and reads its records back. Not the same: it
+   answers 1, drops the offer, is **no longer armed**, ends the session, and tells its listener
+   `:pqc_partner_enrollment_rejected`. No offer held (a pin, a restart, a new arming since): it answers 2.
+6. On 0 the controller records the device in its registry, and when its store has that tells its program the
+   device's fingerprint and manifest. On anything else, or when the session cannot be had, it registers nothing,
+   ends the session, and tells its program (`:pqc_controller_enrollment_rejected` with the byte in `length`,
+   `:pqc_controller_device_store_failed`, or `:pqc_partner`'s answer, such as `:pqc_partner_no_answer`).
+
+The whole exchange:
+
+```
+ device's program          device (:pqc_partner)                 controller (:pqc_controller)      controller's program
+        |                          |                                         |                            |
+        |  fingerprints carried out of band (label, QR code, cable, a directory you trust)                |
+        |                          |                                         |                            |
+        |--expect_controller(C)--->|  armed for C                            |<--enroll(key = D)----------|
+        |                          |                                         |                            |
+        |                          |<--- frame 4: offer (in the clear) ------|  KEM key, ML-DSA key,      |
+        |                          |     must hash to C, else refusal 1      |  number, epoch             |
+        |                          |                                         |                            |
+        |                          |  HELD in memory: no pin, no commands,   |                            |
+        |                          |  no tokens, no sends, still armed       |                            |
+        |                          |---- frame 5: answer (in the clear) ---->|  key must hash to D,       |
+        |                          |     KEM key, number, manifest           |  else unexpected_device    |
+        |                          |                                         |                            |
+        |                          |<======= pqKK session, call first ======>|                            |
+        |                          |<--- channel 6: SHA-384(offer body) -----|                            |
+        |                          |                                         |                            |
+        |                 match?   |                                         |                            |
+        |       yes: pin written,  |---- channel 7: 0 ---------------------->|  registry written          |
+        |<--:pqc_partner_enrolled--|     unarmed                             |---:pqc_done (D, manifest)->|
+        |                          |                                         |                            |
+        |       no: offer dropped, |---- channel 7: 1, session ends -------->|                            |
+        |<-enrollment_rejected-----|     unarmed (program arms again)        |--enrollment_rejected------>|
+        |                          |                                         |  nothing registered        |
+```
+
+The other answers on channel 7: 2, the device holds no offer (a pin, a restart or a new arming since); 3, the
+device's store refused the pin. A restart while an offer is held loses both the offer and the arming.
+
+**While an offer is held** the device believes nothing of it but the encapsulation key, which the fingerprint
+covers. It has no pin: `:pqc_partner_status` names no controller and the epoch is what it was, no command is
+obeyed, no temporary peer is taken (a hail and a pqIK message 1 are refused, 5), its program cannot send to the
+expected fingerprint (`:pqc_partner_not_trusted`), and a message from that fingerprint in a session is not given
+to the listener. Nothing is in the store: a device that is started again holds no offer and is not armed, refuses
+the controller's call and offer (1), and its program arms again. Arming again, or taking the arming back, drops
+an offer that is held, with the session it was to be confirmed in.
+
+**Why enrollment is armed (2026-12-22).** Until then a device that was set up and had no pin took the first
+well-formed offer and pinned its sender for good, and the controller registered whatever key came back: the
+documents said the safety of that was the cable's, and also described enrolling over TCP, where anyone who reaches
+the device's port first could make themselves its controller, and someone between the two could give each side a
+key of their own. Three ways were weighed: leave it to the cable (and forbid enrollment on a network), have each
+side show the other's fingerprint to its program for approval after the fact, or have each program say beforehand
+whom it expects. The last was chosen: it needs no change to a frame, nothing is pinned or registered that the
+program did not name, and a device does nothing at all for an offer it was not armed for.
+
+**The arming has no time limit.** It is for one enrollment, under one fingerprint the program chose, and an
+offer is only held, so a longer wait lets in nothing else. It ends when an offer is confirmed or rejected, when
+the program arms again or takes it back (an empty `key`), and when the actor starts again (it is not kept in the
+store). A tick was not added for it.
+
+**The offer is confirmed in the first session (2026-12-22, later).** The fingerprint is of the encapsulation key,
+as everywhere in the protocol, so that key is what each side is sure of, and the sessions that follow are
+authenticated by it. The offer's ML-DSA-87 key, its number and its epoch are not covered by it. As first built,
+the device took them as they came: someone who reached an armed device's link before the controller's offer, with
+the controller's public encapsulation key, could send an offer under the expected fingerprint with an ML-DSA-87
+key and an epoch of their own, and the device pinned them and was no longer armed. They got no session and could
+send no command, but the device verified temporary peers' tokens with their key, and began at their epoch (high
+enough, the controller's own commands looked old). Two ways to close it were weighed: put the other fields under
+the fingerprint (a fingerprint of both keys, or a second one, which changes what a fingerprint is everywhere and
+what the application carries), or have the controller confirm them in the first session. The second was chosen:
+no frame changes, and it uses only what is there (SHA-384, and the pqKK session, which only the holder of the
+controller's ML-KEM secret key can have). So:
+
+- the device holds an offer and makes nothing of it until the confirmation (steps 2 to 5 above). Nothing is durable
+  before: the simplest state that is safe across a restart is none;
+- the confirmation is the SHA-384 of the whole body of the offer, not of chosen fields, so nothing in an offer
+  is left out;
+- a new offer under the expected fingerprint takes the place of the one held. Refusing it instead would let the
+  first offer to come, which may be anyone's, keep the controller's own out, with no confirmation ever coming to
+  end it;
+- a confirmation that does not match ends the arming, and the program is told
+  (`:pqc_partner_enrollment_rejected`): someone was on the link, and whether to try again there is the program's
+  decision;
+- the controller registers the device only after the device's answer 0, so its registry never has a device that
+  did not take its keys.
+
+**What is left.** Someone who can put frames on an armed device's link can make its enrollment fail, by sending an
+offer of their own after the controller's and before the confirmation; they gain nothing else by it, and both
+programs are told. A device whose answer 0 is lost on the way (or whose controller's store then refuses the
+registry) has a pin and is in no registry: its controller's program sees an enrollment that was not answered done,
+and such a device is given to a controller again only by being reset where it is. The device's answer to an offer
+(type 5) is in the clear, as the offer is: the fingerprint the controller's program expected covers the device's
+encapsulation key, and the manifest in the answer is taken as it comes.
 
 **Why the offer carries the epoch (2026-12-19, second review).** A token is good at a device until that device's
 epoch passes the token's last epoch, and a device's epoch moves only with a command to it. A device that began at
 0 therefore took every token its controller had ever signed, including those the controller had long ended at the
 devices it had then, until its first command. Now it begins where its controller is. What is left: a token whose
 last epoch the controller itself has not reached is good at a newly enrolled device, as at any device the
-controller has not commanded since; and an offer is not authenticated (its safety is the cable's), so whoever can
-enroll the device chooses its epoch as it chooses its controller.
+controller has not commanded since. The epoch in an offer is not covered by the fingerprint a device is armed
+with; it is covered by the controller's confirmation of the offer ("The offer is confirmed in the first session",
+above).
 
 ### Commands from the controller
 
@@ -563,7 +675,7 @@ the device's own, and keeps the new epoch before it answers.
 | Command | Body | Effect |
 |---|---|---|
 | 1 `trust_list` | a count (4 bytes), then for each peer its encapsulation key (1,568) and its permissions (8) | replaces the trust list; sessions with peers no longer listed end |
-| 2 `rekey` | empty for all, or a fingerprint | those sessions end; new ones begin when there is something to send |
+| 2 `rekey` | empty for all, or a fingerprint | those sessions end (every peer's, or the named peer's only; never the controller's); new ones begin when there is something to send |
 | 3 `revoke` | a fingerprint | removed from the list; its session ends |
 | 4 `new_controller` | the new controller's encapsulation key, then the length of its ML-DSA-87 key (2 bytes) and the key, then the new controller's epoch (8 bytes) | the new pin; the epoch becomes the new controller's; the trust list is emptied; after the answer, everything the old controller authorised ends (below) |
 | 5 `wipe` | empty | the device's pin, epoch and trust list are emptied in the partner store, then every session ends and its identity is forgotten in `:pqc_session` and erased in the key store; the answer follows (below). It must be set up and enrolled again |
@@ -593,6 +705,15 @@ from the store, as when it starts, so that it goes on with what the store has. W
 controller's program sends it again). If the store cannot give the records back, it is out of use (a change it
 wrote and could not finish, docs/key-store.md), and the device says so to every request
 (`:pqc_key_store_unavailable`) until the program starts again.
+
+**The controller's registry, too (2026-12-22).** `:pqc_controller` made a change of its registry (a device
+enrolled or taken out, a command's epoch) in its own memory, wrote it to the partner store, and when the store
+refused it only told its program: it went on with a device or an epoch the store did not have. Now it does as the
+device does: the program is answered with the store's answer, nothing is sent to a device, and the registry is
+read back from the store. Until it is back the controller is not ready; the enrollments, confirmations and commands that waited
+for a device's answer are answered with the store's answer; if the store cannot give the registry back, the
+controller says so to every request (`:pqc_key_store_unavailable`). `:pqc_partner` is told which devices the
+controller may talk to only when the store has the registry, as before.
 
 **`wipe` is answered when it is done.** Before, the answer "done" was sealed first, and the two erasures were sent
 without waiting for either: the controller took the device off its registry and the listener was told
@@ -628,6 +749,11 @@ AES-256-GCM under a key the platform holds, which gives them integrity, in the p
 | 5 | 2 | the controller's ML-DSA-87 public key, when there is one |
 | 5 | one per device | its encapsulation key (1,568) and its manifest |
 
+**A rekey that names a peer (2026-12-22).** The command's body was read for its length and then not used: a rekey
+with a fingerprint ended every session, as an empty one does. Now the body waits with the command until the store
+has the new epoch, and then only the named peer's sessions and handshakes end. The epoch moves either way, so a
+temporary peer whose token it passes ends too.
+
 **Rollback.** Every change replaces all the records of a kind at once, and moves the store to a new generation as
 a forget does: everything is wrapped again under a new KEK and the old KEK is destroyed. An older copy of the file
 can then no longer be opened, so a device cannot be put back to an older trust list or epoch.
@@ -639,6 +765,7 @@ To `:pqc_partner`, from the device's program:
 | Request | Fields | Answer |
 |---|---|---|
 | `:pqc_partner_setup` | `key_id`: the identity in `:pqc_session`; `info`: the manifest | `data`: the device's fingerprint. Refused `:pqc_partner_enrolled` when the device has a pin and another identity |
+| `:pqc_partner_expect_controller` | `key`: the fingerprint of the controller the program expects (48 bytes), or empty to take the arming back | `:pqc_done`: enrollment is armed for that fingerprint: an offer from it is held, and becomes the pin when that controller confirms it in a session. An offer held before is dropped. Refused `:pqc_partner_enrolled` when the device has a pin, `:pqc_bad_key_length` for another length |
 | `:pqc_partner_listen` | the answer route (`reply_to`, or `reply`) | `:pqc_done`; from then on messages and events go there |
 | `:pqc_partner_send` | `key`: a peer's fingerprint; `data`: the message | `:pqc_done` once the frame is with the link, after a handshake if one was needed |
 | `:pqc_partner_call` | `key`: the device's encapsulation key; `info`: a token; `data`: the message | as `:pqc_partner_send`, as a temporary peer |
@@ -647,7 +774,8 @@ To `:pqc_partner`, from the device's program:
 
 What the listener is sent: `:pqc_partner_received` (`key` the sender, `data` the message, `length` the
 permissions; `answer` `:pqc_done` from a listed peer or the controller, `:pqc_partner_temporary` from a temporary
-one), and `:pqc_partner_event` (`answer` `:pqc_partner_enrolled`, `:pqc_partner_obeyed` with the command in
+one), and `:pqc_partner_event` (`answer` `:pqc_partner_enrolled` when the controller has confirmed the offer and the
+pin is kept, `:pqc_partner_enrollment_rejected` when what it confirmed is not the offer held, `:pqc_partner_obeyed` with the command in
 `length`, `:pqc_partner_wiped` (a wipe that is complete; the key store's own answer in its place when the identity
 was not confirmed erased), or `:pqc_partner_no_session` with the peer in `key`: the peer did not answer a
 probe inside its session, or `:pqc_session` no longer has it, and the session is ended; a refusal alone never
@@ -660,7 +788,7 @@ To `:pqc_controller`, from the controller's program:
 | Request | Fields | Answer |
 |---|---|---|
 | `:pqc_controller_setup` | `key_id`: the controller's identity; `length`: its ML-DSA-87 key's handle in `:pqc_signer` (0: none); `key`: that key's public half | `data`: the controller's fingerprint. Sets up `:pqc_partner` with the same identity |
-| `:pqc_controller_enroll` | | `key`: the new device's fingerprint; `data`: its manifest |
+| `:pqc_controller_enroll` | `key`: the fingerprint of the device the program expects (48 bytes) | `key`: the new device's fingerprint; `data`: its manifest. Answered only when the device has taken the controller's confirmation of the offer and the registry is kept. `:pqc_controller_unexpected_device` (`key`: the fingerprint that answered) or `:pqc_partner_manifest_too_long` when the answer is not the expected device's or its manifest is over 2,048 bytes; `:pqc_controller_enrollment_rejected` (`length`: 1 the device held another offer, 2 none), `:pqc_controller_device_store_failed` or an answer of `:pqc_partner` when the confirmation was not taken: nothing is registered |
 | `:pqc_controller_devices` | | `data`: the enrolled fingerprints; `length`: the epoch |
 | `:pqc_controller_trust` | `key`: a device; `data`: the fingerprints of the enrolled devices it may talk to; `length`: their permissions | the device's answer |
 | `:pqc_controller_rekey` | `key`: a device; `data`: empty or a fingerprint | the device's answer |
@@ -675,11 +803,12 @@ To `:pqc_controller`, from the controller's program:
 `tests/partner_actor_kat` (`make partner_actor_kat`): one program, the extension behind a link on standard input and
 output, and `driver.py`, which plays everything outside it with the Python references of the other tests (PQNoise,
 checked against Clatter; ML-KEM-1024; ML-DSA-87) and nothing from `lib/`. So frames, prologues, commands and tokens are
-checked against a second implementation written from this document. Three scenarios, 106 checks, each scenario
+checked against a second implementation written from this document. Three scenarios, 113 checks, each scenario
 with at least one restart of the program:
 
-- **A device.** Setup; enrollment at the controller's epoch, a token the controller had ended before it refused,
-  and a second offer refused; the controller's session and every command, with an
+- **A device.** Setup; an offer refused while the device is not armed, an offer from another fingerprint than the
+  one it is armed for refused, and the expected controller's taken; enrollment at the controller's epoch, a token the controller had ended before it refused,
+  a second offer refused, and no arming of a device that has a controller; the controller's session and every command, with an
   old epoch and a malformed one; a session each way with a listed peer, the device's call, the challenge and the tag
   of its message 1, the confirmation first; a stranger; two listed peers at once; crossed handshakes; what someone
   on the link without a key sends, after each of which the session must still carry a message each way (calls,
@@ -701,13 +830,18 @@ with at least one restart of the program:
   command; revoke; after a restart, the pin, the epoch and the trust list back, a message in a lost session
   answered with a new handshake, and a peer's session working;
   a link that names connections (answers go back with the frame's connection, and the link is told whose it is
-  only once the confirmation opens); new_controller, after which a listed peer's session and a temporary peer's
+  only once the confirmation opens); a rekey that names a peer, after which that peer's next message begins a new
+  handshake and a temporary peer's session still carries one; new_controller, after which a listed peer's session and a temporary peer's
   are ended, the trust list is empty and its peer refused, the epoch is the new controller's and a token it had
   ended is refused, also after a restart; wipe, after which the identity is gone.
-- **A controller.** Setup; two enrollments; a trust list, rekey and revoke sent in a session with the right epochs,
+- **A controller.** Setup; two enrollments, each of the device the program expected; an answer from another device
+  refused and the program told which, a manifest of 2,049 bytes refused and one of 2,048 taken, and nothing of
+  the refused ones in the registry; a trust list, rekey and revoke sent in a session with the right epochs,
   and the devices' answers back; an unknown device refused; a token checked field by field and its signature
   verified; after a restart, the registry and the epoch back, and an offer that carries that epoch; move (with
-  the new controller's epoch), wipe and drop.
+  the new controller's epoch), wipe and drop; then, with a platform that does not destroy a KEK, an enrollment
+  the partner store cannot keep: it is not answered done, and the controller says its store is out of use and
+  does not answer from the registry it had made.
 - **Stores that fail.** A device whose platform does not destroy a KEK (the wrapper's test hook, as
   `key_store_kat` uses): a wipe the partner store cannot finish is answered 3 and the listener is not told of a
   wipe; the device then says its store is out of use and does not go on; a handle that is not kept is 2^32 or
@@ -717,7 +851,8 @@ with at least one restart of the program:
   device has what its store kept.
 
 `tests/tcp_link_kat` (`make tcp_link_kat`): three programs over TCP on 127.0.0.1, a controller and two devices, with
-nothing between them but the link. 36 checks: the controller enrolls both devices and gives each a trust list naming
+nothing between them but the link. 36 checks: the controller enrolls both devices (each armed for the controller's
+fingerprint, the controller expecting the device's) and gives each a trust list naming
 the other, in sessions over TCP; one device connects to the other and they exchange messages, each delivered from the
 right fingerprint with the right permissions; a closed connection is reported, a message with no connection is
 refused, and a new connection carries a new handshake. Then the test connects to the links' ports itself, as anyone
@@ -787,9 +922,10 @@ What remains: someone who connects 32 times faster than a peer's handshake takes
 as they keep it up (a firewall limits connections by address); someone on
 the path, who can hold a peer's frames back and replay them on a connection of their own, can have that
 connection bound, and gains nothing over dropping the frames (they also see every frame's header, which is not
-encrypted: who calls whom, when, and the session number); and a stranger can enroll a device that has no
-controller yet, if it reaches the device's port first. So enrollment belongs on a network where only the
-controller reaches the device.
+encrypted: who calls whom, when, and the session number). A stranger's enrollment offer is refused: a device holds
+an offer only when its program armed it, and only under the fingerprint the program expects, and makes its pin of
+it only when that controller confirms it in a session ("Enrollment"); what is left of that is said there ("What
+is left").
 
 **Decision (2026-12-19, later): what a device begins goes only where its program dialed.** Until then a call or a
 hail with no bound connection went to every connection that spoke for the fingerprint, so that two peers who began

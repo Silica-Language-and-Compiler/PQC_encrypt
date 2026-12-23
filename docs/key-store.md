@@ -74,10 +74,95 @@ The store is a Silica storage carrier, a `(:store)` log of records. Records are 
 released. There are two kinds of record:
 
 - **A key record**, as above.
-- **A commit**: a header of kind 17 with the generation and handle 0, then the store's 16-byte random identifier.
+- **A commit**: a header of kind 17 with the generation and handle 0, then the store's 16-byte random identifier,
+  then the seal (below). The commit that a keep writes carries the new key record after it.
+
+```
+commit = header (18) | identifier (16) | nonce (12) | ciphertext (80) | tag (16)   [ | a key record ]
+```
+
+A commit is 142 bytes without a key record. Before v0.3 it was the header and the identifier, 34 bytes ("A store
+that v0.2 wrote").
 
 **Generations.** A generation is one KEK and the records wrapped under it. The highest generation whose commit is
-in the log is the current one, and its records are the store's contents. Every other record is dead.
+in the log is the current one. The newest commit of that generation says what the store holds: the records its
+seal covers. Every other record is dead.
+
+### The seal
+
+Each record is wrapped, but that alone does not say which records the store holds: whoever can write the file
+could take a record out, and the store would read the rest as if nothing were missing. In the partner store that
+record could be a device's controller pin. So every commit is authenticated as a whole (v0.3, 2026-12-22).
+
+The seal is a wrapped record of kind 17 (AES-256-GCM under the generation's KEK, the commit's header in the
+additional data, as for every record). Its 80 bytes are:
+
+```
+identifier (16) | start (8, big-endian) | count (8, big-endian) | digest (48)
+```
+
+- **identifier**: the store's, the same as in clear before the seal. The one in clear names the KEK.
+- **start**: the log's sequence number of the first record of this generation. The commit covers the key records
+  of its generation from `start` up to itself, whether a record is alone in the log or carried by a commit, and
+  the newest one of each kind and handle. A change that failed half-way may have left records below `start`; they
+  are not covered.
+- **count**: how many records that is.
+- **digest**: SHA-384 (FIPS 180-4) over the text `PQC_encrypt key store seal v1` and then each of those records,
+  in ascending order of kind and then handle, as its length (8 bytes, big-endian) and its bytes. The order in the
+  log changes nothing.
+
+**When a commit is written.** A new store writes one that covers no record. A keep writes one that covers the
+records there were and the new one, with that record after it, as one record of the log: the log never holds a
+kept record without its commit. A forget, and a change of kinds, write the new generation's records and then its
+commit. Silica's log holds records of at most 4,064 bytes, so a secret kept with `:pqc_store_keep` can be 3,876
+bytes at most (the secrets kept that way are 96 and 32 bytes).
+
+**What the seal finds.** When the store is read, the seal must open under the KEK, and its identifier, start,
+count and digest must be the ones of the records found. So these are found: a record taken out of the file; a
+record put in, or exchanged for another (an older record of the same generation and handle, for example); a
+commit that was changed; and a commit made by someone who does not have the KEK. The store then goes out of use
+("Checks when the store is read").
+
+**What the seal does not find: the file put back as it was.** The seal is made with the KEK, so a copy of the file
+taken earlier in the *same generation* is whole, and so is the log cut back to an earlier commit of that
+generation. What the generations give, and nothing more was built:
+
+- A forget, and a change of kinds, begin a generation and destroy the KEK of the one before. A copy from before
+  one of those cannot be read: its seal and its records are under a KEK that no longer exists. In the partner
+  store every change is a change of kinds, so no older copy of that file can be read at all.
+- In the key store a keep stays in its generation. A copy from before a keep, put back, is read, and the secret
+  kept since is lost with no sign. Its handle is then free, and the owner may give it to the next secret it makes.
+  Nothing forgotten comes back this way.
+- A copy of the file *and* of the KEK it was made under, put back together, is read. The KEK is the platform's to
+  keep: see "macOS" for what a backup of the Keychain does, and "Linux" for the TPM.
+
+### A store that v0.2 wrote
+
+A store written by v0.2.0 or v0.2.1 has commits of 34 bytes with no seal. v0.3 does not read it as it is: a store
+whose newest commit has no seal is refused, like a damaged one. If it were read, whoever can write the file could
+take the seal away and have the records that are left read as v0.2 read them.
+
+**To move a store to v0.3**, build the program once so that it seals such a store, and start it:
+
+```
+PQC_SEAL_UNSEALED_STORE=1 tools/build_app.sh my_app     # this build seals a store that has no seal
+```
+
+That program reads a store with no seal as v0.2 did (every key record of the current generation in the log), opens
+each record under the KEK, and writes a sealed commit that covers them before it does anything else. It needs room
+in the file for that commit, 142 bytes. The key store and the partner store are each sealed the first time the
+program reads them. From then on the store is a v0.3 store. **Then build the program without the variable again**:
+a program built with it reads any store that has no seal, so it has the weakness the seal is there to close.
+
+This is a choice of the build, like `PQC_TPM_TCTI_FROM_ENV` ("Linux"): the platform wrapper is compiled to say
+yes, and the store asks it only when it has read a store with no seal. It is not a request, a file or an
+environment variable, because whoever can write the store's file can often write those too. A request that a
+program sends was considered and not built: the store is read before a program's first request, so the program
+would have had to start, be refused, ask and start again, and every actor that owns records would have needed a
+way to pass the request on.
+
+v0.3 writes nothing a v0.2 program reads: v0.2 takes a sealed commit for a record it does not know and finds no
+commit.
 
 ### Forgetting: crypto-erasure
 
@@ -92,7 +177,8 @@ useless instead:
 3. Only then is the program answered `:pqc_done`, and only if the platform said that the old KEK is gone.
 
 From then on, what was wrapped under the old KEK can't be opened by anyone, and that includes the forgotten key.
-This also defeats a rollback: an old copy of the file holds only records whose KEK no longer exists.
+This also defeats a rollback to before the forget: an old copy of the file holds only records whose KEK no longer
+exists ("The seal" says what a copy from the same generation does).
 
 **In memory, on forget.** `:pqc_session` drops the identity from its table at once. Silica clears all memory when
 it is released, so the expanded key is overwritten as well.
@@ -119,17 +205,21 @@ store, depends on it. When the destroy fails:
 
 So the store never works past a KEK it could not destroy, and at most one such KEK exists. What a program does
 with `:pqc_key_store_not_erased`: put the platform in order (an unlocked Keychain, a TPM that answers) and start
-again. `make key_store_kat` shows all of this: its third run is against a platform that does not destroy a KEK
-(a hook that only a test build of the wrapper has, `PQC_KEK_TEST_KEEP`), and its fourth run finds the store in
+again. `make key_store_kat` shows all of this: its fifth run is against a platform that does not destroy a KEK
+(a hook that only a test build of the wrapper has, `PQC_KEK_TEST_KEEP`), and its sixth run finds the store in
 use again with the forgotten identity gone.
 
 ### Checks when the store is read
 
 - **Count.** The replay must give exactly as many records as the carrier's log said it holds.
-- **Every record opened.** Every record of the current generation is opened under its KEK.
+- **The seal.** The newest commit of the current generation must have a seal, the seal must open under the KEK, and
+  it must agree with the records it covers: their number and their digest ("The seal").
+- **Every record opened.** Every record the commit covers is opened under its KEK.
 
-If either check fails, the store goes out of use (`:pqc_key_store_damaged`); it doesn't skip the bad record. The
-carrier's own CRC finds damaged bytes. These checks find records that are whole but are not the store's own.
+If a check fails, the store goes out of use; it doesn't skip the bad record or read what is left. Its owners are
+told that their records could not be given back, and answer a program `:pqc_key_store_unavailable` ("When the
+store cannot give them back"). The carrier's own CRC finds damaged bytes. These checks find a log that is whole
+but is not what the store wrote.
 
 ## Who talks to it
 
@@ -148,7 +238,7 @@ A message without it is dropped. A program has no token and gets no secret.
 **Saving a new identity.** `:pqc_session_new_identity` goes like this:
 
 1. `:pqc_session` makes the seeds and reserves a handle, then sends `:pqc_store_keep` to the store.
-2. The store wraps the record, writes it and waits until it is durable.
+2. The store wraps the record, writes it with a commit whose seal covers it, and waits until it is durable.
 3. The store hands the seeds back to `:pqc_session`, which keeps the identity from then on.
 4. Only then does the store answer the program, for `:pqc_session`, with the encapsulation key and the handle.
 
@@ -182,7 +272,7 @@ medium either, which it knows from the platform's answer to the destroy of the o
 | Answer | Meaning |
 |---|---|
 | `:pqc_key_store_not_ready` | The identities are not back yet; send the request again. |
-| `:pqc_key_store_unavailable` | The store could not be opened (for example, another program holds the file), or it is out of use and could not give the identities back: from `:pqc_session` then, for every request. |
+| `:pqc_key_store_unavailable` | The store could not be opened (for example, another program holds the file), or it is out of use and could not give the identities back: from `:pqc_session` then, for every request. A store whose seal is missing or does not agree with its records is out of use in this way. |
 | `:pqc_key_store_damaged` | A record failed its checks. |
 | `:pqc_key_store_no_platform_key` | The platform would not give or make a KEK. |
 | `:pqc_key_store_full` | The store has no room for the record. |
@@ -192,7 +282,7 @@ medium either, which it knows from the platform's answer to the destroy of the o
 
 | Target | Medium | KEK | Survives |
 |---|---|---|---|
-| macOS (`platforms/macos-applesilicon`) | `(:backing, "pqc_keys.sildat", 65536, :trim)`: the file in the program's working directory, mode 0600, locked while open | Login Keychain: a generic-password item per generation, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, reached through FFI | A program restart |
+| macOS (`platforms/macos-applesilicon`) | `(:backing, "pqc_keys.sildat", 65536, :trim)`: the file in the program's working directory, mode 0600, locked while open | Login Keychain: a generic-password item per generation, reached through FFI | A program restart |
 | Linux, AArch64 and x86-64 (`platforms/linux`) | The same file as on macOS | A TPM 2.0: an NV index per generation, in the owner's range, reached through FFI (tpm2-tss); a software TPM where the machine has none | A program restart |
 | NUCLEO-L476RG, ESP32-S3 (`boards/…`) | The store's own state, in memory | None: the seeds are kept unwrapped | A restart of `:pqc_session` |
 
@@ -210,6 +300,40 @@ Leaving the log out also keeps the store small on the Nucleo: the log form added
 each KEK from `SecRandomCopyBytes` and adds it to the Keychain. Silica code never supplies a KEK. Silica reads one
 as four 64-bit words. It never passes through a heap string. The words go into a buffer that is zeroised after
 use. The wrapper wipes its own copy when the fourth word is read, and when a call fails.
+
+**Which keychain, and what a backup does.** macOS has two keychains. The *data-protection keychain* keeps an
+item on the device: an item marked "this device only" there is in no backup that another Mac can read, and is
+never synchronised. The *login keychain* is a file, `~/Library/Keychains/login.keychain-db`. Measured 2026-12-22
+on macOS 27.2, with a program built by `tools/build_app.sh` (not signed by a developer: the linker's ad-hoc
+signature only):
+
+- The data-protection keychain (`kSecUseDataProtectionKeychain`) refuses the program: `errSecMissingEntitlement`,
+  -34018. It takes only a program signed with an application identifier or a keychain access group, which needs a
+  developer's signing identity and a provisioning profile. The build does not sign, so the KEKs are in the login
+  keychain.
+- The wrapper asks for each item as never synchronised (`kSecAttrSynchronizable` false) and as usable on this
+  device only, while it is unlocked (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). The login keychain accepts
+  both and records neither: the item it makes has no such attribute, and is the same item v0.2 made. So nothing is
+  made again for an older store, at a start or at a forget. `WhenUnlocked` was chosen over `AfterFirstUnlock`
+  because it is the stricter of the two, it is what v0.2 asked for, and it is what the login keychain does in
+  effect: an item can be read while that keychain is unlocked.
+- The login keychain synchronises nothing: an item asked for as synchronised is refused there (-34018).
+
+What that protects against, and what it does not:
+
+| | |
+|---|---|
+| iCloud Keychain, or any synchronisation of the KEK to another device | Protected: the login keychain is not synchronised. |
+| Another program on the machine reading the KEK | Protected, by the item's access list (below). |
+| The store's file alone, copied or restored | Protected: it opens nothing without the KEK. |
+| A backup of the user's home folder (Time Machine, a clone, a migration to another Mac) | **Not protected.** The backup holds `login.keychain-db` with every KEK that was in it. Restoring it brings back a KEK that a forget destroyed. With a copy of the store's file from that time, whoever has both, and the user's login password, has the forgotten records again. "This device only" is not recorded for the item, and nothing ties a keychain file to the machine it was made on (not measured here: it is how a login keychain is restored or moved to a new Mac). |
+
+So on macOS **a forget erases a secret from this machine's keychain and file, and not from a backup that already
+holds them**. `:pqc_done` to a forget says the first, and `:pqc_key_store_not_erased` is as before: the Keychain,
+asked again, still had the item. A program that needs an erasure to hold against backups must keep the login
+keychain and the store's file out of them, or run where the KEK is not in a file (a TPM, on Linux). The way to
+close it on macOS is the data-protection keychain, which needs the program signed with an entitlement; that was
+decided against for now (2026-12-22: no signing in the build).
 
 **A Keychain item belongs to the program that made it.** Measured 2026-12-11: another binary, or a rebuilt copy
 of the same program that isn't signed with the same identity, is refused (`errSecUserCanceled`, -128, and
@@ -297,9 +421,13 @@ is lost, the store's KEKs are lost with it, and the store answers `:pqc_key_stor
 set in the `Makefile`) and runs it against a fresh software TPM, which it removes afterwards (`tools/swtpm.sh run`).
 `PQC_TPM_TCTI=device:/dev/tpmrm0 make key_store_kat` runs the store's
 test against the machine's own TPM; `tools/forget_test_store.py` then removes the KEKs the test left there.
-`make key_store_kat` also builds the wrapper with its one test hook (`PQC_KEK_TEST_HOOKS=1`: with
-`PQC_KEK_TEST_KEEP` set, a destroy of a KEK that exists fails and leaves it), on macOS and on Linux; no other build
-has that code.
+`make key_store_kat` also builds the wrapper with its two test hooks (`PQC_KEK_TEST_HOOKS=1`: with
+`PQC_KEK_TEST_KEEP` set, a destroy of a KEK that exists fails and leaves it; with `PQC_KEK_TEST_SEAL_UNSEALED` set,
+the program is as one built with `PQC_SEAL_UNSEALED_STORE=1`), on macOS and on Linux; no other build has that
+code. The test runs one program nine times on one store. Between runs it changes the file as someone who can write
+it could (`tests/key_store_kat/tamper.py`: a record taken out, the count in the seal changed, every seal taken
+away as in a file v0.2 wrote), and the store must refuse each; then a program that seals a store with no seal
+reads it, and the next run reads it as any store.
 
 **Linking.** As on macOS, with `-ltss2-esys -ltss2-tctildr` in place of the frameworks. `tools/build_app.sh` does it.
 

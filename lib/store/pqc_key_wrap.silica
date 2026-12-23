@@ -28,12 +28,15 @@
 // generation, a few hundred at most, far below the 2^32 random nonces that SP 800-38D section 8.3 allows
 // under one key.
 //
+// The seal of a commit (the key store's module says what it covers) is a record made here too, of kind 17, and
+// digest_of is the SHA-384 hash (FIPS 180-4) that the seal holds of the store's records.
+//
 // The KEK arrives in a buffer of the caller's, which the caller clears. Every buffer made here that held a
 // secret is cleared before it is released.
 
-use pqc_aes256_gcm, pqc_strings;
+use pqc_aes256_gcm, pqc_strings, pqc_sha512;
 
-export seal_record/4, open_record/3, header_of/4, header_length/0;
+export seal_record/4, open_record/3, header_of/4, header_length/0, be64/1, digest_of/1;
 
 fn header_length() -> int64 {
     18
@@ -162,4 +165,22 @@ fn secret_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_lo
         :pqc_gcm_tag_mismatch -> "";
         :pqc_gcm_message_too_long -> ""
     }
+}
+
+// The SHA-384 hash of text, 48 bytes. text is never empty here, and holds nothing secret: wrapped records.
+fn digest_of(text: string) -> string {
+    sequence proc[mem(normal)]
+        LM: lifetime <- fresh_lifetime();
+        rm: region(LM, normal) <- alloc_region(normal);
+        msg_n: int64 <- length_bytes(text);
+        msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
+        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, text, 0);
+        LO: lifetime <- fresh_lifetime();
+        ro: region(LO, normal) <- alloc_region(normal);
+        out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
+        _: atom <- pqc_sha512@sha384(rm, msg_n, msg, 0, msg_n, ro, out);
+        digest: string <- pqc_strings@text_of_out48(ro, out)
+    produces
+        pure digest
+    end
 }

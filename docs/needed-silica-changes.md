@@ -2,7 +2,9 @@
 
 *Written 2026-12-07. First tested against `silica-999895-macos-applesilicon`; the 2026-12-09 runs used the published compilers from Silica main (see Completeness).*
 
-Status updated 2026-12-09 against Silica main e48205992c, and on 2026-12-19 against Silica v0.1.6 (8c21f4ad85): items 20, 33 and 34. On 2026-12-20 Silica v0.1.7 (7bb3ad1220) fixed a Linux runtime fault in list prepend (an entry of an actor's state could be lost when the prepending frame spanned two stack chunks); PQC_encrypt v0.2.0 worked around it, and v0.2.1 drops the workaround and needs v0.1.7.
+Status updated 2026-12-09 against Silica main e48205992c, and on 2026-12-19 against Silica v0.1.6 (8c21f4ad85): items 20, 33 and 34. On 2026-12-20 Silica v0.1.7 (7bb3ad1220) fixed a Linux runtime fault in list prepend (an entry of an actor's state could be lost when the prepending frame spanned two stack chunks); PQC_encrypt v0.2.0 worked around it, and v0.2.1 drops the workaround and needs v0.1.7. On 2026-12-23 PQC_encrypt v0.3.0 (armed and confirmed enrollment, the sealed key store) was built and tested with v0.1.7 and asks nothing new of Silica.
+
+**Marked 2026-12-23.** PQC_encrypt no longer asks Silica for changes, and the NUCLEO-L476RG and ESP32-S3 are not supported (a program needs at least 16 MB of RAM; README, "Supported platforms"). Every open item that only the boards needed, or that PQC_encrypt has worked around, is marked **No longer needed**, with the reason; its text is kept, because the code and the documents cite items by number. The one open item still wanted is 28 (a store carrier whose owner has ended gives its medium back): on a host, a key store that fails stays unavailable until the program restarts.
 
 PQC_encrypt implements the CNSA 2.0 algorithms in pure Silica: ML-KEM-1024, ML-DSA-87, LMS/XMSS, AES-256 and SHA-384/512. SHA-256, SHAKE, HMAC and HKDF are built along the way because the main algorithms depend on them. The libraries are meant for any Silica application, and they must run efficiently on the ST NUCLEO-L476RG (Cortex-M4 at 80 MHz, 128 KB RAM, 1 MB flash).
 
@@ -23,30 +25,30 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 5 | Arithmetic shift right for signed integers | Must have | Done — merged (PR #107), as the `sar` operator |
 | 6 | `rotl` / `rotr` operators | Should have | Done — merged (PR #107) |
 | 7 | Bitwise operators on every unsigned width | Should have | Done — merged (PR #107); spec §7.3.1 updated, trials for every width |
-| 8 | Read-only constant tables in flash | Should have | Planned (not started) |
+| 8 | Read-only constant tables in flash | Should have | **No longer needed** (2026-12-23): the tables were to save RAM on a 128 KB board; boards are not supported (16 MB minimum). Was: Planned (not started) |
 | 9 | Byte-order loads and stores | Should have | Done — merged (PR #113), as `read_buf_le16/32/64`, `read_buf_be16/32/64` and the matching `write_buf_*` |
 | 10 | Buffer views | Should have | Done — merged (PR #118), as `buf_view`, `view_buf` and the `*_view` built-ins (spec §22.3.8); not yet used here |
 | 11 | Bulk copy and fill | Should have | Done — merged (PR #116), as `copy_buf` and `fill_buf` |
-| 12 | Bounds-check hoisting | Should have | Groundwork merged (PR #122, `alloc_buf_checked`); the Nucleo's native emitter checks one word per index (PR #127) |
-| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | Tested 2026-12-10: `:pqc_kem` and `:pqc_signer` run on the Nucleo after changes in PQC; the compile-time report is still asked for |
-| 14 | Optional hardware crypto intrinsics on hosts | Board | Planned (not started) |
-| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | Done for size: native Thumb-2 emitter (PR #127) halves the images; the session actor still runs out of heap on the Nucleo (measured 2026-12-19) |
-| 21 | Run program code from flash on the ESP32-S3 | Board | Planned (not started) |
-| 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | Not investigated |
-| 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | Not started (asked 2026-12-10) |
-| 24 | A storage carrier on the boards (`:flash_region`) | Board | Not started (asked 2026-12-10) |
-| 25 | Buffer to string and string to buffer | Should have | Planned (not started) |
+| 12 | Bounds-check hoisting | Should have | **No longer needed** (2026-12-23): it was for code size on the Cortex-M4 (item 20); boards are not supported (16 MB minimum). Was: Groundwork merged (PR #122, `alloc_buf_checked`); the Nucleo's native emitter checks one word per index (PR #127) |
+| 13 | Actor memory budget for ML-DSA-87 on the Nucleo | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Tested 2026-12-10: `:pqc_kem` and `:pqc_signer` run on the Nucleo after changes in PQC; the compile-time report is still asked for |
+| 14 | Optional hardware crypto intrinsics on hosts | Board | **No longer needed** (2026-12-23): the software path is fast enough on the supported hosts. Was: Planned (not started) |
+| 20 | Code size of AES-256-GCM on the Cortex-M4 | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Done for size: native Thumb-2 emitter (PR #127) halves the images; the session actor still runs out of heap on the Nucleo (measured 2026-12-19) |
+| 21 | Run program code from flash on the ESP32-S3 | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Planned (not started) |
+| 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not investigated |
+| 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not started (asked 2026-12-10) |
+| 24 | A storage carrier on the boards (`:flash_region`) | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not started (asked 2026-12-10) |
+| 25 | Buffer to string and string to buffer | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/gen_strings.py; the memory growth it avoided mattered only on the boards), and requests to Silica stopped 2026-12-17. Was: Planned (not started) |
 | 26 | A buffer parameter that takes a buffer of any length | Should have | Done — merged (PR #121), spec §4.4.4; not yet used here |
-| 27 | The compiler links a storage medium's foreign wrappers itself | Should have | Not started (asked 2026-12-11) |
+| 27 | The compiler links a storage medium's foreign wrappers itself | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/build_app.sh builds and links Silica's own store archive), and requests to Silica stopped 2026-12-17. Was: Not started (asked 2026-12-11) |
 | 28 | A store carrier whose owner has ended gives its medium back | Should have | Not started (asked 2026-12-11) |
-| 29 | A trim that overwrites what it releases | Should have | Not started (asked 2026-12-11) |
-| 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | Found 2026-12-11; worked around in PQC |
-| 31 | Reserved names that the keyword list does not name | Should have | Found 2026-12-12 |
-| 32 | A list literal as a call argument | Should have | Found 2026-12-12 |
+| 29 | A trim that overwrites what it releases | Should have | **No longer needed** (2026-12-23): it was for a board's flash with no platform key; on hosts the key store erases by re-wrapping under a new key-encryption key. Was: Not started (asked 2026-12-11) |
+| 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/package.py adds every child with add_child), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-11; worked around in PQC |
+| 31 | Reserved names that the keyword list does not name | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (the names were changed), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 |
+| 32 | A list literal as a call argument | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (cat2 to cat8 in lib/partner/pqc_frames.silica), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 |
 | 33 | Compile time grows with the square of a file's size | Defect | Done — fixed (PR #130 and the constant-time copy-out), in v0.1.6 |
 | 34 | A dangerous actor's thread refused on Linux when static TLS exceeds its stack | Defect | Done — fixed (PR #136), in v0.1.6 |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
-| 16 | Defect: library build output lands beside the sources | Defect | Planned (not started) |
+| 16 | Defect: library build output lands beside the sources | Defect | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/board_test.sh and tools/build_app.sh keep each build's output apart), and requests to Silica stopped 2026-12-17. Was: Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
 | 18 | Buffer XOR builtin | Should have | Done — merged (PR #116), as `xor_buf` |
 | 19 | Constant-time buffer equality builtin | Must have | Done — merged (PR #113), as `con_time_buf_eq` |
@@ -203,7 +205,7 @@ These give large speed and memory gains, mostly on the board.
 
 ### 8. Read-only constant tables in flash
 
-**Status:** From the spec. No literal form for a constant buffer was found.
+**Status:** **No longer needed** (2026-12-23): the tables were to save RAM on a 128 KB board; boards are not supported (16 MB minimum). Was: From the spec. No literal form for a constant buffer was found.
 
 **Why:** The algorithms need fixed tables:
 
@@ -259,7 +261,7 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 ### 12. Bounds-check hoisting
 
-**Status:** Not tested.
+**Status:** **No longer needed** (2026-12-23): it was for code size on the Cortex-M4 (item 20); boards are not supported (16 MB minimum). Was: Not tested.
 
 **Why:** NTT butterflies, Keccak's 25 lanes and the hash message schedules index fixed-size buffers with counters whose range is known.
 
@@ -267,7 +269,7 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 ### 25. Buffer to string and string to buffer
 
-**Status:** Not started (asked for 2026-12-10).
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/gen_strings.py; the memory growth it avoided mattered only on the boards), and requests to Silica stopped 2026-12-17. Was: Not started (asked for 2026-12-10).
 
 **Why:** An actor's message carries bytes as a string, and the algorithms work on buffers, so every request to the extension's actors copies a string into a buffer and every answer copies a buffer into a string: keys of 1,568 to 4,896 bytes, ciphertexts, signatures of 4,627 bytes. String to buffer is one `byte_at` and one `write_buf` per byte, which allocates nothing. Buffer to string has only `bytes_of(List[int64, S])` and `join_bytes(List[string, S])`. A list of every byte, built by tail recursion, keeps each step's allocations until the recursion returns (§15.1.2.2, "Tail loops"), so its memory grows with the square of the length. That ran the Nucleo out of memory on a 1,568-byte key (item 13). PQC now builds each string as a balanced tree of 16-byte pieces joined in pairs (`tools/gen_strings.py`): correct, but about 60 generated functions for what is one copy.
 
@@ -289,7 +291,7 @@ Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made 
 
 ### 27. The compiler links a storage medium's foreign wrappers itself
 
-**Status:** Not started (asked 2026-12-11).
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/build_app.sh builds and links Silica's own store archive), and requests to Silica stopped 2026-12-17. Was: Not started (asked 2026-12-11).
 
 **Why:** The key store (docs/key-store.md) keeps its records on a host in a `(:backing)` store. A program that declares one compiles only if it lists `dangerous_store_backing_carrier`, `dangerous_store`, `storelog` and `Carrier` in its `silica.config`. It must also place `silica_store_wrapper.meta` under `dangerous_exposure_source/sockets/` and build `libsilica_store.a` from Silica's own `compiler/stdlib/net/silica_store.c`, which it then links itself. The owner's rule for PQC_encrypt is that it brings no C library of its own for a storage medium. `tools/build_app.sh` now builds Silica's archive from Silica's source and links it, which is Silica's work done in this repository.
 
@@ -305,7 +307,7 @@ Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made 
 
 ### 29. A trim that overwrites what it releases
 
-**Status:** Not started (asked 2026-12-11).
+**Status:** **No longer needed** (2026-12-23): it was for a board's flash with no platform key; on hosts the key store erases by re-wrapping under a new key-encryption key. Was: Not started (asked 2026-12-11).
 
 **Why:** The owner's rule for the key store is that forgetting a key overwrites it. A storage carrier has no update or delete, and `(:trim, upto)` only marks the released blocks' headers, so their bytes stay on the medium until written over. The key store meets the rule by crypto-erasure instead: on a forget, every other record is wrapped again under a new key-encryption key, and the old one is destroyed on the platform. That needs a platform key. A medium with no platform key behind it (a board's flash under `:flash_region`, before flash encryption) would keep the old records readable.
 
@@ -316,7 +318,7 @@ Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made 
 
 ### 13. Actor memory budget for ML-DSA-87 on the Nucleo
 
-**Status:** Tested on the board (2026-12-10, below). The ask for a compile-time report stands.
+**Status:** **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Tested on the board (2026-12-10, below). The ask for a compile-time report stands.
 
 **Measured (2026-12-10, `silica-999960-STM32_L476RG_raw`, programs run from flash).** ML-DSA-87 key generation, signing and verification run on the Nucleo: `mldsa_kat` passes, in the test's own actor (449 s). ML-KEM-1024, AES-256-GCM, HMAC and HKDF also run in the extension's actors there: `key_actor_kat` passes (`:pqc_key_deriver`, `:pqc_cipher`). But `:pqc_kem` and `:pqc_signer`, started by the extension's supervisors, end with `(:explicit, :out_of_memory)` at their first request, while the exit diagnostic shows about 77 to 80 KB of the SRAM1 heap free and 11.5 KB of the SRAM2 chunk arena free. The same ML-KEM and ML-DSA work runs in a test's actor (`mlkem_kat`, `mldsa_kat`). Those actors take their requests as message strings and turn keys and signatures into buffers and back (`pqc_strings`), so they hold more than the test's actor does, but not more than the free heap. What limits them was not found: whether an actor's chunk chain can grow to the size an ML-KEM or ML-DSA request needs, and whether the free heap is in pieces too small for the chunks it asks for.
 
@@ -344,7 +346,7 @@ The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is
 
 ### 14. Optional hardware crypto intrinsics on hosts
 
-**Status:** From the spec. Missing.
+**Status:** **No longer needed** (2026-12-23): the software path is fast enough on the supported hosts. Was: From the spec. Missing.
 
 **Why:** Hosts have instructions that make these algorithms several times faster:
 
@@ -382,7 +384,7 @@ The PQC README says the boards need only AES-256-GCM, so ML-DSA on the Nucleo is
 
 ### 20. Code size of AES-256-GCM on the Cortex-M4
 
-**Status:** Measured 2026-12-09 (below); not fixed.
+**Status:** **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Measured 2026-12-09 (below); not fixed.
 
 **Why:** The Nucleo pack's word-wise AES (`boards/STM32-L476RG_raw/lib/cipher/pqc_aes256_gcm.silica`) is about 101 KB of Cortex-M4 code, and the shared byte-wise module is 143 KB. That is more than SRAM1 can hold beside a program, so a Nucleo program runs from flash (PQC README). AES-256-GCM is usually a few KB of code. The cause has not been measured. A likely place to look is how `con_time_fn` and `inline_fn` bodies are expanded at call sites, since the S-box circuit is called for every byte of every round.
 
@@ -413,7 +415,7 @@ The fix that makes a session program fit is this item's: real 32-bit register al
 
 ### 21. Run program code from flash on the ESP32-S3
 
-**Status:** Not supported by the board runtime (found 2026-12-10).
+**Status:** **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not supported by the board runtime (found 2026-12-10).
 
 **Why:** An ESP32-S3 program runs from RAM: `build_image.sh` loads the whole image into the chip's 512 KB of SRAM. Most of this extension's tests do not fit beside the runtime and the heap (`hash_kat` is 333 KB of code and fails with `:memory_fault` because only about 58 KB of heap is left), so on the ESP32-S3 only the AES tests run. The Nucleo runs its programs from flash, which this extension's tests use (`BOARD_EXEC=flash`).
 
@@ -425,7 +427,7 @@ The fix that makes a session program fit is this item's: real 32-bit register al
 
 ### 23. Key-grade `random_bytes` on the ESP32-S3
 
-**Status:** Not started (asked 2026-12-10, after an audit of this extension's inputs).
+**Status:** **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not started (asked 2026-12-10, after an audit of this extension's inputs).
 
 **Why:** Every key this extension makes comes from `random_bytes`: ML-KEM and ML-DSA key pairs, the random value of each ML-KEM encapsulation, and the random bytes of each hedged ML-DSA signature. Silica's specification (§9.1.1) says that on the ESP32-S3 `random_bytes` reads the RNG data register, that the register is a true random generator only while the RF subsystem (Wi-Fi or Bluetooth) or the SAR ADC entropy source is enabled, that the runtime enables neither, and that a failure of the source cannot be detected there. So a key made on an ESP32-S3 today may come from pseudo-random values, and nothing tells the program. The specification records this as an accepted limitation. It is listed here because it is the one target on which this extension cannot make a key that may be trusted. macOS (`getentropy`), Linux (`getrandom`) and the STM32L476 (the RNG peripheral, with its error flags and continuous test) do not have the problem.
 
@@ -435,7 +437,7 @@ The fix that makes a session program fit is this item's: real 32-bit register al
 
 ### 24. A storage carrier on the boards (`:flash_region`)
 
-**Status:** Not started (asked 2026-12-10).
+**Status:** **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not started (asked 2026-12-10).
 
 **Why:** No secret may exist outside this extension, so a program cannot keep a device's long-term keys and load them again. The extension must keep them itself, across a restart: the ML-KEM identity key and the SEEC key of `:pqc_session`, and later a signing key. Silica's way to keep a value past a restart is a storage carrier (specification §16.4.11). On macOS and Linux the `(:backing, path, capacity, retention)` link exists, and a key store can be built on it. For the boards the specification names `(:flash_region, n, retention)` and `(:sd_blocks, n, retention)` and says that no target provides them yet (E2412). Until one does, a Nucleo or an ESP32-S3 loses its identity at every restart and comes back as a new device, which every peer must then be told about.
 
@@ -468,7 +470,7 @@ The program compiles, then aborts with `[silica] abort: stack reservation failed
 
 ### 16. Library modules write build output beside their sources
 
-**Status:** Tested.
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/board_test.sh and tools/build_app.sh keep each build's output apart), and requests to Silica stopped 2026-12-17. Was: Tested.
 
 A module listed in `silica.config` by a path outside the application, such as `../lib/pqc_sha512.silica`, gets its `.sams` and `.iface` files written into that library directory. A library shared by several applications then collects build output from all of them, and two applications built at the same time can overwrite each other's files.
 
@@ -490,7 +492,7 @@ With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undef
 
 ### 22. A Nucleo flash run sometimes restarts part-way
 
-**Status:** Seen twice (2026-12-09); not investigated.
+**Status:** **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Seen twice (2026-12-09); not investigated.
 
 **Why:** With `run_on_board.py --exec flash --yes-wear-flash`, the board twice restarted part-way through a test, right after a seven-minute run of another test: the captured output showed `\x02SILICA:START\x03` a second time, and one run ended with status 5, which no program here returns. Both tests (`mac_kdf_kat`, `mlkem_timing`) passed when run again. The cause looks like the load-and-reset sequence of the flash run, not the program.
 
@@ -500,7 +502,7 @@ With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undef
 
 ### 30. Adding a `:dangerous` child to a supervisor that has `init` children damages its table
 
-**Status:** Found 2026-12-11 (macOS, compiler 999920); worked around in PQC.
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/package.py adds every child with add_child), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-11 (macOS, compiler 999920); worked around in PQC.
 
 **Why:** The key store is a `:dangerous` child (an FFI worker) of the group `PqcKeys`, added with `add_child` from a helper that the group's `init` starts. When that supervisor also has children listed in `init`, the `add_child` answers `:child_started`. But about two times in three the supervisor's table is damaged from then on:
 - `:get_child` for an `init` child answers a `child_info` whose `id` is an atom no child has (`efficiency`), and the reference is another child's.
@@ -516,7 +518,7 @@ Waiting 200 ms before the next call to the supervisor changes nothing. With the 
 
 ### 31. Reserved names that the keyword list does not name
 
-**Status:** Found 2026-12-12 (compiler 999889); still so in the specification of Silica main 2c25dbdbc2.
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (the names were changed), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 (compiler 999889); still so in the specification of Silica main 2c25dbdbc2.
 
 **Why:** `link` as a record field name and `bytes` as a parameter name are rejected with parse errors, but neither is in the keyword list (§2.2.1), and §3.10.5 says only that a reserved word is E1058 or E1059. The partner actor had to rename them (`route`, `body`) by trial and error.
 
@@ -526,7 +528,7 @@ Waiting 200 ms before the next call to the supervisor changes nothing. With the 
 
 ### 32. A list literal as a call argument
 
-**Status:** Found 2026-12-12 (compiler 999889).
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (cat2 to cat8 in lib/partner/pqc_frames.silica), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 (compiler 999889).
 
 **Why:** `f([a, b, c])` is E2005, "cannot infer concrete type", although the parameter's type is `List[string, mem(normal)]`. `lib/partner/pqc_frames.silica` has fixed-arity helpers `cat2` to `cat8` only to bind the list to a typed name first.
 

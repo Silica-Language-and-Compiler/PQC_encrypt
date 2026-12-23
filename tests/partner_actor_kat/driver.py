@@ -19,6 +19,11 @@ to see the limits of time: a handshake that is not answered, one that is not con
 It is a temporary peer's recordings too: a message 1 of pqIK that the device took once, sent again while that peer
 has a session, while its new handshake waits for its confirmation, and after the device was started again.
 
+And it is someone who knows the controller's public encapsulation key and reaches an armed device before the
+controller confirms its offer: it sends an offer under the controller's fingerprint with an ML-DSA-87 key and an
+epoch of its own. The device must hold it and believe none of it, and reject it when the controller confirms its
+own offer in a session.
+
 With PQC_PRIOR_WIRE=1 the driver speaks the protocol as it was before calls and challenges (message 1 with no
 tag, no call), with PQC_PRIOR_WIRE=2 as it was before the watchword (pqIK message 1 with no hail and no
 watchword), and with PQC_PRIOR_WIRE=3 as it was before an offer and new_controller carried the controller's epoch.
@@ -31,7 +36,9 @@ Three scenarios, each in a directory of its own, each with at least one restart 
               (new_controller), the sessions C authorised (P's, which it listed, and V's, whose token it signed) must
               end, and C's trust list must be gone, also after a restart.
   controller  the program is a controller (:pqc_controller and its :pqc_partner). The driver is its devices D1,
-              D2 and D3, a temporary peer T and a new controller X.
+              D2 and D3, a temporary peer T and a new controller X; W, a device the program expects, and Z, one it
+              does not; and D4, enrolled in a last run in which the platform does not destroy a KEK, so that the
+              partner store refuses the registry.
   stores      the program is a device whose platform does not destroy a KEK in two of its four runs (the
               wrapper's test hook, PQC_KEK_TEST_KEEP: the test is built with PQC_KEK_TEST_HOOKS=1), so that a
               change of a store fails and the store goes out of use: a wipe must not be answered or told as done,
@@ -75,9 +82,17 @@ CHECKS = [
     "device: before setup, the status names nothing",
     "device: setup answers the fingerprint of the identity",
     "device: a message to a peer that is not listed is refused",
-    "device: an offer is answered with the device's key, the offer's number and the manifest",
-    "device: the listener is told of the enrollment",
+    "device: an offer to a device that is not armed is refused (1: not trusted), and it has no controller",
+    "device: armed for one controller's fingerprint, an offer from another is refused (1), and it has no controller",
+    "device: an offer under the expected fingerprint is answered and held, not believed: the device has no controller, and its epoch is as it was",
+    "device: while an offer is held, a token signed by its ML-DSA-87 key is refused (5), the program cannot send to that controller, and its messages are not delivered",
+    "device: the controller confirms its own offer, and the device holds one with another ML-DSA-87 key and epoch: answered (1), the listener is told the enrollment is rejected, and the device has no controller and is not armed",
+    "device: an offer that differs from the controller's in its epoch alone is rejected the same way",
+    "device: started again while an offer is held, the device holds nothing and is not armed: the controller's call and its offer are refused (1)",
+    "device: the offer of the controller it is armed for is answered with the device's key, the offer's number and the manifest",
+    "device: when the controller confirms that offer in a session, the device answers (0) and the listener is told of the enrollment; a second confirmation is answered (2: no offer is held)",
     "device: a second offer is refused (3: enrolled)",
+    "device: a device that has a controller cannot be armed for another",
     "device: the status names the controller, and the epoch of its offer",
     "device: newly enrolled, a token the controller had ended before the offer is refused (5)",
     "device: the controller's handshake is answered",
@@ -141,6 +156,7 @@ CHECKS = [
     "device: after a restart, a message in a session the device lost is answered with a new handshake",
     "device: after a restart, a listed peer's handshake and message go through",
     "device: on a link that names connections, answers go back on the frame's connection, and the link is told whose it is only once the handshake is finished",
+    "device: rekey of a named peer ends that peer's session, and no other's: a temporary peer's goes on",
     "device: new_controller is obeyed, and the old controller is refused (1)",
     "device: new_controller ends what the old controller authorised: a listed peer's session and a temporary peer's (4: no session)",
     "device: the old controller's trust list is gone, and the peer it listed is refused (1)",
@@ -154,8 +170,13 @@ CHECKS = [
     "controller: an identity and a signing key are made",
     "controller: setup answers the controller's fingerprint",
     "controller: an offer goes to the cable with the controller's keys",
+    "controller: the expected device's answer is followed by the controller's handshake and, in the session, the SHA-384 of its offer; nothing is registered until the device answers",
     "controller: the first device is enrolled with its manifest",
     "controller: the second device is enrolled",
+    "controller: enroll names the expected device; an answer from another device is refused, and the program told which",
+    "controller: a device that answers the confirmation 'not the offer I hold' (1) is not registered, and the program is told the enrollment is rejected",
+    "controller: a device that does not answer the controller's call (it holds no offer) is not registered: no answer",
+    "controller: the expected device's manifest of over 2,048 bytes is refused; one of 2,048 is taken",
     "controller: the registry holds both, epoch 0",
     "controller: a trust list goes to the device in a session, epoch 1, and its answer comes back",
     "controller: rekey goes with epoch 2, and the device's 'old' comes back",
@@ -171,6 +192,7 @@ CHECKS = [
     "controller: wipe goes to the device, and it leaves the registry",
     "controller: drop takes a device out of the registry",
     "controller: the program ends again",
+    "controller: an enrollment the partner store cannot keep is not answered done, and the controller does not go on with a registry its store does not have",
     # stores
     "stores: a device is set up and enrolled, with a second identity",
     "stores: a wipe the partner store cannot finish is answered (3: store failed), and the listener is not told of a wipe",
@@ -636,6 +658,18 @@ def commanded(prog, ctl, cmd, epoch, body=b""):
     return ctl.open(prog.frame_out(3, ctl.fp))
 
 
+def offer_hash(body):
+    """What a controller confirms in its session with a device: the SHA-384 of the body of the offer it sent."""
+    return hashlib.sha384(body).digest()
+
+
+def confirmed(prog, ctl, body):
+    """ctl confirms the offer with this body in its session with the device (channel 6): the device's answer
+    (channel 7), opened."""
+    prog.frame_in(ctl.seal(b"\x06" + offer_hash(body)))
+    return ctl.open(prog.frame_out(3, ctl.fp))
+
+
 E = 40    # the controller's epoch when it enrolls the device
 XE = 7    # the new controller's epoch when the device is moved to it
 
@@ -658,15 +692,98 @@ def device(exe, cwd):
     a = prog.answer("pqc_partner_send", 5)
     check("device: a message to a peer that is not listed is refused", a.answer == "pqc_partner_not_trusted", a.answer)
 
+    # An offer is taken only when the program armed enrollment for the fingerprint it comes from. Not armed, the
+    # device refuses C's offer; armed for C, it refuses X's, and is still armed for C.
     number = os.urandom(8)
-    prog.frame_in(frame(4, C.fp, 0, C.ek + be(2592, 2) + C.pk + number + epoch_of(E)))
+    offer = lambda ctl, number, epoch: frame(4, ctl.fp, 0, ctl.ek + be(2592, 2) + ctl.pk + number + epoch_of(epoch))
+    prog.frame_in(offer(C, number, E))
+    f = prog.maybe(lambda m: m.op == "pqc_link_send" and m.key == C.fp and m.data[1:2] in (b"\x05", b"\x06"), timeout=20)
+    a = prog.ask("pqc_partner", "pqc_partner_status", 7)
+    check("device: an offer to a device that is not armed is refused (1: not trusted), and it has no controller",
+          f is not None and f.data[1:2] == b"\x06" and f.data[62:] == b"\x01" and a.key == b"", "nothing came" if f is None else f"type {f.data[1]}")
+    short = prog.ask("pqc_partner", "pqc_partner_expect_controller", 8, key=C.fp[:47])
+    armed = prog.ask("pqc_partner", "pqc_partner_expect_controller", 9, key=C.fp)
+    prog.frame_in(offer(X, os.urandom(8), 0))
+    f = prog.maybe(lambda m: m.op == "pqc_link_send" and m.key == X.fp and m.data[1:2] in (b"\x05", b"\x06"), timeout=20)
+    a = prog.ask("pqc_partner", "pqc_partner_status", 7)
+    check("device: armed for one controller's fingerprint, an offer from another is refused (1), and it has no controller",
+          short.answer == "pqc_bad_key_length" and armed.answer == "pqc_done" and f is not None and f.data[1:2] == b"\x06" and f.data[62:] == b"\x01" and a.key == b"",
+          f"{short.answer} {armed.answer} " + ("nothing came" if f is None else f"type {f.data[1]}"))
+    # The fingerprint the program expects covers C's encapsulation key, and that key is public. So an offer is only
+    # held until C confirms it in a session, which nobody else can have. Here C's offer comes, and then one from
+    # someone who knows C's key and has put X's ML-DSA-87 key and an epoch of their own in it: the device answers
+    # both, holds the last, and believes neither.
+    body = lambda ctl, pk, number, epoch: ctl.ek + be(2592, 2) + pk + number + epoch_of(epoch)
+    false_number = os.urandom(8)
+    prog.frame_in(offer(C, number, E))
     f = prog.frame_out(5, C.fp)
-    check("device: an offer is answered with the device's key, the offer's number and the manifest", f.body == ek + number + manifest and f.sender == me)
+    prog.frame_in(frame(4, C.fp, 0, body(C, X.pk, false_number, 0)))
+    g = prog.frame_out(5, C.fp)
+    a = prog.ask("pqc_partner", "pqc_partner_status", 300)
+    check("device: an offer under the expected fingerprint is answered and held, not believed: the device has no controller, and its epoch is as it was",
+          f.body == ek + number + manifest and g.body == ek + false_number + manifest and a.answer == "pqc_done" and a.key == b"" and a.length == 0, f"{a.answer} {a.length}")
+    # X's key signs a token in C's name, good for ever: the device has no pin, and takes no temporary peer.
+    prog.frame_in(frame(10, T.fp, session_number(), b""))
+    h = prog.frame_out(6, T.fp)
+    prog.frame_in(T.start("pqIK", ek, C.token(T.ek, 9, 2 ** 62, signer=X), os.urandom(8)))
+    f = prog.frame_out(6, T.fp)
+    prog.request("pqc_partner", "pqc_partner_send", 301, key=C.fp, data=b"too early")
+    a = prog.answer("pqc_partner_send", 301)
+    handshake_from(prog, C, ek)
+    prog.frame_in(C.seal(b"\x00not the controller yet"))
+    r = prog.maybe(lambda m: m.op == "pqc_partner_received", timeout=3)
+    check("device: while an offer is held, a token signed by its ML-DSA-87 key is refused (5), the program cannot send to that controller, and its messages are not delivered",
+          h.body == b"\x05" and f.body == b"\x05" and a.answer == "pqc_partner_not_trusted" and r is None, f"{h.body.hex()} {f.body.hex()} {a.answer} {r is not None}")
+    plain = confirmed(prog, C, body(C, C.pk, number, E))
+    e = prog.event("pqc_partner_enrollment_rejected")
+    told = prog.maybe(lambda m: m.op == "pqc_partner_event" and m.answer == "pqc_partner_enrolled", timeout=2)
+    a = prog.ask("pqc_partner", "pqc_partner_status", 302)
+    prog.frame_in(offer(C, number, E))
+    f = prog.frame_out(6, C.fp)
+    prog.frame_in(C.seal(b"\x04"))
+    g = prog.frame_out(6, C.fp)
+    check("device: the controller confirms its own offer, and the device holds one with another ML-DSA-87 key and epoch: answered (1), the listener is told the enrollment is rejected, and the device has no controller and is not armed",
+          plain == b"\x07\x01" and e.key == C.fp and told is None and a.key == b"" and a.length == 0 and f.body == b"\x01" and g.body == b"\x04", f"{plain.hex()} {a.length} {f.body.hex()} {g.body.hex()}")
+    # The same with C's own ML-DSA-87 key and number, and another epoch.
+    armed = prog.ask("pqc_partner", "pqc_partner_expect_controller", 303, key=C.fp)
+    prog.frame_in(frame(4, C.fp, 0, body(C, C.pk, number, E - 1)))
+    prog.frame_out(5, C.fp)
+    handshake_from(prog, C, ek)
+    plain = confirmed(prog, C, body(C, C.pk, number, E))
+    e = prog.event("pqc_partner_enrollment_rejected")
+    a = prog.ask("pqc_partner", "pqc_partner_status", 304)
+    check("device: an offer that differs from the controller's in its epoch alone is rejected the same way",
+          armed.answer == "pqc_done" and plain == b"\x07\x01" and e.key == C.fp and a.key == b"" and a.length == 0, f"{armed.answer} {plain.hex()} {a.length}")
+    # An offer that is held is not kept: after a restart the device holds none, and is not armed either.
+    armed = prog.ask("pqc_partner", "pqc_partner_expect_controller", 305, key=C.fp)
+    prog.frame_in(offer(C, number, E))
+    prog.frame_out(5, C.fp)
+    code = prog.quit()
+    prog = Program(exe, cwd)
+    attached(prog)
+    a = prog.ask("pqc_partner", "pqc_partner_status", 306)
+    prog.frame_in(frame(8, C.fp, session_number(), b""))
+    f = prog.frame_out(6, C.fp)
+    prog.frame_in(offer(C, number, E))
+    g = prog.frame_out(6, C.fp)
+    check("device: started again while an offer is held, the device holds nothing and is not armed: the controller's call and its offer are refused (1)",
+          armed.answer == "pqc_done" and code == 0 and a.answer == "pqc_done" and a.data == me and a.key == b"" and a.length == 0 and f.body == b"\x01" and g.body == b"\x01", f"{code} {a.answer} {f.body.hex()} {g.body.hex()}")
+    # The program arms again, and this time only C's offer comes.
+    armed = prog.ask("pqc_partner", "pqc_partner_expect_controller", 307, key=C.fp)
+    prog.frame_in(offer(C, number, E))
+    f = prog.frame_out(5, C.fp)
+    check("device: the offer of the controller it is armed for is answered with the device's key, the offer's number and the manifest", armed.answer == "pqc_done" and f.body == ek + number + manifest and f.sender == me)
+    handshake_from(prog, C, ek)
+    plain = confirmed(prog, C, body(C, C.pk, number, E))
     e = prog.event("pqc_partner_enrolled")
-    check("device: the listener is told of the enrollment", e.key == C.fp)
+    again_plain = confirmed(prog, C, body(C, C.pk, number, E))
+    check("device: when the controller confirms that offer in a session, the device answers (0) and the listener is told of the enrollment; a second confirmation is answered (2: no offer is held)",
+          plain == b"\x07\x00" and e.key == C.fp and again_plain == b"\x07\x02", f"{plain.hex()} {again_plain.hex()}")
     prog.frame_in(frame(4, X.fp, 0, X.ek + be(2592, 2) + X.pk + os.urandom(8) + epoch_of(0)))
     f = prog.frame_out(6, X.fp)
     check("device: a second offer is refused (3: enrolled)", f.body == b"\x03")
+    a = prog.ask("pqc_partner", "pqc_partner_expect_controller", 14, key=X.fp)
+    check("device: a device that has a controller cannot be armed for another", a.answer == "pqc_partner_enrolled", a.answer)
     a = prog.ask("pqc_partner", "pqc_partner_status", 6)
     check("device: the status names the controller, and the epoch of its offer", a.key == C.fp and a.length == E and a.data == me, f"{a.length}")
     # The controller has had E epochs. A token it gave when its epoch was E - 1 was ended by its next command to
@@ -1166,10 +1283,18 @@ def device(exe, cwd):
     V = Party()
     had = temporary_session(prog, V, ek, C.token(V.ek, 9, E + 100)) and delivered(prog, V, b"V before") and delivered(prog, P, b"P before")
     handshake_from(prog, C, ek)
-    plain = commanded(prog, C, 4, E + 4, X.ek + be(2592, 2) + X.pk + epoch_of(XE))
+    # A rekey that names P ends P's session: the device's next message to P begins a new handshake. V's session
+    # (and the controller's, in which the answer came) is not P's, and goes on.
+    plain = commanded(prog, C, 2, E + 4, P.fp)
+    prog.request("pqc_partner", "pqc_partner_send", 41, key=P.fp, data=b"after the rekey")
+    anew = answered_to(prog, P, ek, 41, b"after the rekey")
+    kept_v = delivered(prog, V, b"V after the rekey")
+    check("device: rekey of a named peer ends that peer's session, and no other's: a temporary peer's goes on",
+          plain == command_answer(2, E + 4, 0) and anew and kept_v, f"{plain.hex()}; a new handshake with the named peer: {anew}; the other's session goes on: {kept_v}")
+    plain = commanded(prog, C, 4, E + 5, X.ek + be(2592, 2) + X.pk + epoch_of(XE))
     prog.frame_in(C.start("pqKK", ek))
     f = prog.frame_out(6, C.fp)
-    check("device: new_controller is obeyed, and the old controller is refused (1)", plain == command_answer(4, E + 4, 0) and f.body == b"\x01", plain.hex())
+    check("device: new_controller is obeyed, and the old controller is refused (1)", plain == command_answer(4, E + 5, 0) and f.body == b"\x01", plain.hex())
     # Both sessions were the old controller's word: neither carries a message now, and each peer is told there is
     # no such session (4), as anyone would be.
     refusal_to = lambda party: (lambda m: m.op == "pqc_link_send" and m.key == party.fp and m.data[1:2] == b"\x06")
@@ -1213,27 +1338,41 @@ def device(exe, cwd):
 
 # --- scenario 2: the program is a controller -------------------------------------------------------------------------
 
-def device_side(prog, dev, ctl_ek, epoch, cmd, result, body=None):
-    """dev answers the controller's handshake and command: checks the command and answers it with result."""
-    f = challenged(prog, dev, ctl_ek)
-    if not f.tag_ok:
-        return False
-    prog.frame_in(dev.respond(ctl_ek, f))
-    ctl_fp = fp(ctl_ek)
-    confirm = dev.open(prog.frame_out(3, dev.fp))
+def device_side(prog, dev, ctl_ek, epoch, cmd, result, body=None, session=False):
+    """dev answers the controller's handshake and command: checks the command and answers it with result. With
+    session, the command must come in the session dev has (the one its enrollment was confirmed in)."""
+    confirm = b"\x03"
+    if not session:
+        f = challenged(prog, dev, ctl_ek)
+        if not f.tag_ok:
+            return False
+        prog.frame_in(dev.respond(ctl_ek, f))
+        confirm = dev.open(prog.frame_out(3, dev.fp))
     plain = dev.open(prog.frame_out(3, dev.fp))
     ok = confirm == b"\x03" and plain[:2] == bytes([1, cmd]) and plain[2:10] == be(epoch, 8) and (body is None or plain[10:] == body)
     prog.frame_in(dev.seal(command_answer(cmd, epoch, result)))
     return ok
 
 
-def enrolled(prog, dev, id, manifest, ctl_ek, pk):
-    prog.request("pqc_controller", "pqc_controller_enroll", id)
+def enrolled(prog, dev, id, manifest, ctl_ek, pk, expected=None, result=None, peek=0):
+    """The controller's program enrolls the device it expects (dev by default), and dev answers the offer. With a
+    result, dev then answers the controller's handshake, reads the confirmation of the offer in the session, and
+    answers it with that result (0: the pin is made); dev.confirmed says whether all of that was as it must be.
+    With peek, the registry is asked for (under that id) before dev answers the confirmation: dev.before."""
+    prog.request("pqc_controller", "pqc_controller_enroll", id, key=(expected or dev).fp)
     f = prog.frame_out(4)
     good = f.dest == b"" and f.body[:1568] == ctl_ek and f.body[1568:1570] == be(2592, 2) and f.body[1570:4162] == pk and len(f.body) == 4178
     number, dev.offer_epoch = f.body[4162:4170], f.body[4170:]
     dev.ctl_ek = ctl_ek
     prog.frame_in(frame(5, dev.fp, 0, dev.ek + number + manifest))
+    if result is not None:
+        m1 = challenged(prog, dev, ctl_ek)
+        prog.frame_in(dev.respond(ctl_ek, m1))
+        first, second = dev.open(prog.frame_out(3, dev.fp)), dev.open(prog.frame_out(3, dev.fp))
+        dev.confirmed = m1.tag_ok and first == b"\x03" and second == b"\x06" + offer_hash(f.body)
+        if peek:
+            dev.before = prog.ask("pqc_controller", "pqc_controller_devices", peek).data
+        prog.frame_in(dev.seal(bytes([7, result])))
     a = prog.answer("pqc_controller_enroll", id)
     return good, a
 
@@ -1250,17 +1389,44 @@ def controller(exe, cwd):
     a = prog.ask("pqc_controller", "pqc_controller_setup", 3, key_id=K, length=s.key_id, key=pk)
     me = fp(ek)
     check("controller: setup answers the controller's fingerprint", a.answer == "pqc_done" and a.data == me, a.answer)
-    good, a = enrolled(prog, D1, 4, b"manifest one", ek, pk)
+    good, a = enrolled(prog, D1, 4, b"manifest one", ek, pk, result=0, peek=60)
     check("controller: an offer goes to the cable with the controller's keys", good)
+    check("controller: the expected device's answer is followed by the controller's handshake and, in the session, the SHA-384 of its offer; nothing is registered until the device answers",
+          D1.confirmed and D1.before == b"")
     check("controller: the first device is enrolled with its manifest", a.answer == "pqc_done" and a.key == D1.fp and a.data == b"manifest one", a.answer)
-    good, a = enrolled(prog, D2, 5, b"manifest two", ek, pk)
-    check("controller: the second device is enrolled", good and a.answer == "pqc_done" and a.key == D2.fp)
+    good, a = enrolled(prog, D2, 5, b"manifest two", ek, pk, result=0)
+    check("controller: the second device is enrolled", good and D2.confirmed and a.answer == "pqc_done" and a.key == D2.fp)
+    # The program names the device it expects. W is expected: Z's answer to the offer is refused, and so is W's
+    # own when its manifest is too long. Nothing of either is registered (the registry is looked at below).
+    W, Z = Party(), Party()
+    unnamed = prog.ask("pqc_controller", "pqc_controller_enroll", 40)
+    good, a = enrolled(prog, Z, 41, b"manifest of another", ek, pk, expected=W)
+    check("controller: enroll names the expected device; an answer from another device is refused, and the program told which",
+          unnamed.answer == "pqc_bad_key_length" and good and a.answer == "pqc_controller_unexpected_device" and a.key == Z.fp and a.data == b"", f"{unnamed.answer} {a.answer}")
+    # W holds another offer than the controller's (someone put theirs in its place) and says so; then W holds
+    # none (it was started again), and does not answer the controller's call. Neither time is W registered.
+    good, a = enrolled(prog, W, 61, b"manifest of W", ek, pk, result=1)
+    b = prog.ask("pqc_controller", "pqc_controller_devices", 62)
+    check("controller: a device that answers the confirmation 'not the offer I hold' (1) is not registered, and the program is told the enrollment is rejected",
+          good and W.confirmed and a.answer == "pqc_controller_enrollment_rejected" and a.length == 1 and a.key == W.fp and a.data == b"" and len(b.data) == 96, f"{a.answer} {a.length} {len(b.data)}")
+    good, a = enrolled(prog, W, 63, b"manifest of W", ek, pk)
+    b = prog.ask("pqc_controller", "pqc_controller_devices", 64)
+    check("controller: a device that does not answer the controller's call (it holds no offer) is not registered: no answer",
+          good and a.answer == "pqc_partner_no_answer" and a.data == b"" and len(b.data) == 96, f"{a.answer} {len(b.data)}")
+    prog.forget(lambda m: m.op == "pqc_link_send" and m.key == W.fp)
+    good, a = enrolled(prog, W, 42, b"m" * 2049, ek, pk)
+    b = prog.ask("pqc_controller", "pqc_controller_devices", 43)
+    _, c = enrolled(prog, W, 44, b"m" * 2048, ek, pk, result=0)
+    d = prog.ask("pqc_controller", "pqc_controller_drop", 45, key=W.fp)
+    check("controller: the expected device's manifest of over 2,048 bytes is refused; one of 2,048 is taken",
+          good and a.answer == "pqc_partner_manifest_too_long" and a.data == b"" and len(b.data) == 96 and c.answer == "pqc_done" and c.key == W.fp and c.data == b"m" * 2048 and d.answer == "pqc_done",
+          f"{a.answer} {len(b.data)} {c.answer} {d.answer}")
     a = prog.ask("pqc_controller", "pqc_controller_devices", 6)
     fps = {a.data[i:i + 48] for i in range(0, len(a.data), 48)}
     check("controller: the registry holds both, epoch 0", fps == {D1.fp, D2.fp} and a.length == 0)
 
     prog.request("pqc_controller", "pqc_controller_trust", 7, key=D1.fp, data=D2.fp, length=5)
-    ok = device_side(prog, D1, ek, 1, 1, 0, be(1, 4) + D2.ek + be(5, 8))
+    ok = device_side(prog, D1, ek, 1, 1, 0, be(1, 4) + D2.ek + be(5, 8), session=True)
     a = prog.answer("pqc_controller_trust", 7)
     check("controller: a trust list goes to the device in a session, epoch 1, and its answer comes back", ok and a.answer == "pqc_done", a.answer)
     prog.request("pqc_controller", "pqc_controller_rekey", 8, key=D1.fp)
@@ -1295,10 +1461,10 @@ def controller(exe, cwd):
     a = prog.ask("pqc_controller", "pqc_controller_token", 21, key=T.ek, length=9, key_id=0)
     check("controller: after a restart, a token's last epoch counts from the kept epoch", a.answer == "pqc_done" and a.data[1625:1633] == be(3, 8), a.answer)
     D3 = Party()
-    good, a = enrolled(prog, D3, 30, b"manifest three", ek, pk)
+    good, a = enrolled(prog, D3, 30, b"manifest three", ek, pk, result=0)
     b = prog.ask("pqc_controller", "pqc_controller_drop", 31, key=D3.fp)
     check("controller: an offer carries the controller's epoch, for the device to begin at",
-          good and a.answer == "pqc_done" and D3.offer_epoch == be(3, 8) and D1.offer_epoch == be(0, 8) and b.answer == "pqc_done", f"{a.answer} {D3.offer_epoch.hex()} {b.answer}")
+          good and D3.confirmed and a.answer == "pqc_done" and D3.offer_epoch == be(3, 8) and D1.offer_epoch == be(0, 8) and b.answer == "pqc_done", f"{a.answer} {D3.offer_epoch.hex()} {b.answer}")
     prog.request("pqc_controller", "pqc_controller_move", 22, key=D2.fp, data=X.ek, info=X.pk, length=XE)
     ok = device_side(prog, D2, ek, 4, 4, 0, X.ek + be(2592, 2) + X.pk + be(XE, 8))
     a = prog.answer("pqc_controller_move", 22)
@@ -1312,6 +1478,18 @@ def controller(exe, cwd):
     b = prog.ask("pqc_controller", "pqc_controller_devices", 26)
     check("controller: drop takes a device out of the registry", a.answer == "pqc_done" and b.data == b"", a.answer)
     check("controller: the program ends again", prog.quit() == 0)
+
+    # The platform does not destroy a KEK now, so the partner store cannot finish a change. The controller adds
+    # the device to its registry when the device has taken its confirmation, and writes the registry: when the store refuses, the
+    # program is told so, and the controller reads its registry back and does not answer from the one it had made.
+    prog = Program(exe, cwd, keep=True)
+    prog.request("pqc_partner", "pqc_link_attach")
+    D4 = Party()
+    prog.ask("pqc_controller", "pqc_controller_devices", 52)   # asked again until the controller is ready: enrolled() asks once
+    good, a = enrolled(prog, D4, 50, b"manifest four", ek, pk, result=0)
+    b = prog.ask("pqc_controller", "pqc_controller_devices", 51)
+    check("controller: an enrollment the partner store cannot keep is not answered done, and the controller does not go on with a registry its store does not have",
+          good and a.answer.startswith("pqc_key_store_") and a.data == b"" and b.answer == "pqc_key_store_unavailable" and b.data == b"" and prog.quit() == 0, f"{a.answer} {b.answer} {len(b.data)}")
 
 
 # --- scenario 3: the stores fail --------------------------------------------------------------------------------------
@@ -1331,10 +1509,14 @@ def stores(exe, cwd):
     attached(prog)
     s = prog.ask("pqc_partner", "pqc_partner_setup", 3, key_id=D, info=b"{}")
     me = fp(ek)
-    prog.frame_in(frame(4, C.fp, 0, C.ek + be(2592, 2) + C.pk + os.urandom(8) + epoch_of(E)))
+    armed = prog.ask("pqc_partner", "pqc_partner_expect_controller", 15, key=C.fp)
+    offer = C.ek + be(2592, 2) + C.pk + os.urandom(8) + epoch_of(E)
+    prog.frame_in(frame(4, C.fp, 0, offer))
     prog.frame_out(5, C.fp)
+    handshake_from(prog, C, ek)
+    plain = confirmed(prog, C, offer)
     prog.event("pqc_partner_enrolled")
-    check("stores: a device is set up and enrolled, with a second identity", s.answer == "pqc_done" and b.answer == "pqc_done" and D2 != D and prog.quit() == 0)
+    check("stores: a device is set up and enrolled, with a second identity", s.answer == "pqc_done" and armed.answer == "pqc_done" and plain == b"\x07\x00" and b.answer == "pqc_done" and D2 != D and prog.quit() == 0)
 
     prog = Program(exe, cwd, keep=True)
     attached(prog)

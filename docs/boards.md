@@ -132,10 +132,10 @@ Do this when some boards of a kind have different or extra hardware, such as a N
 ### Set up a group of devices **(planned)**
 
 1. **Choose a controller.** Any device whose pack lists the `controller` role can be one.
-2. **Enroll each device**, once, over a cable, before it is deployed. The device makes its own keys. It stores the controller's public key. The controller records the device and what it may do.
+2. **Enroll each device**, once, before it is deployed. The device makes its own keys. Each side's program is given the other's fingerprint over a channel an attacker cannot change (a label, a display, a cable): the device's program arms enrollment for the controller's fingerprint, and the controller's program names the device's. The device then holds only that controller's offer, and pins it only when the controller confirms it inside their first session; the controller registers only that device, and what it may do, once the device has confirmed (spec §12.8).
 3. **Approve who talks to whom.** The controller sends each device the list of peers it may talk to.
 4. **Deploy.** Devices then start sessions with their peers on their own. A Nucleo reaches devices beyond its UART through a bridge.
-5. **Manage.** From the controller you can add or revoke a device, force new keys, move the controller role to another device, or wipe a device. A wiped device, or every device of a lost controller, must be enrolled again over a cable.
+5. **Manage.** From the controller you can add or revoke a device, force new keys, move the controller role to another device, or wipe a device. A wiped device, or every device of a lost controller, must be enrolled again, the same way.
 
 ## Things to keep in mind
 

@@ -16,12 +16,17 @@
 -}
 
 // The actor that runs the test of the key store (docs/key-store.md) through :pqc_session and :pqc_signer, whose
-// secrets it keeps under kinds 1 and 2, each owner numbering its handles from 1. The program is run four times
-// on the same store (pqc_keys.sildat in the working directory, its KEKs in the Keychain or the TPM); what the
-// first run keeps and forgets, the second must find kept and forgotten. The second run leaves the store empty, so
-// the third makes the first run's requests again, against a platform that does not destroy a KEK
-// (PQC_KEK_TEST_KEEP, make key_store_kat), and the fourth the second's, on what the third left (expected.py says
-// what those two must show: a forget that is not answered :pqc_done, and the store in use again after a start).
+// secrets it keeps under kinds 1 and 2, each owner numbering its handles from 1. The program is run nine times
+// on the same store (pqc_keys.sildat in the working directory, its KEKs in the Keychain or the TPM; run.sh); what
+// one run keeps and forgets, the next must find kept and forgotten. There are two scripts, and request 1 chooses:
+// the first, below, when identity 2 is not there, and the second when it is. The second leaves no identity, so
+// the run after it makes the first one's requests again. expected.py says which run makes which and what it must
+// show: a forget that is not answered :pqc_done when the platform does not destroy a KEK (PQC_KEK_TEST_KEEP),
+// the store in use again after a start, and a store with no seal sealed by a program built to do that.
+//
+// A store that is refused. When the store's file was changed (tamper.py), or has no seal, :pqc_session cannot
+// get its identities back and answers request 1 :pqc_key_store_unavailable: the line is printed and the program
+// ends, with nothing more asked.
 //
 // A line is
 //   <request id> <operation> from <the actor that answered>: <answer> handle=<handle> data=<n> bytes
@@ -47,7 +52,7 @@
 //   111        a new key pair gets signer handle 3
 //   112, 113   signer keys 2 and 3 forgotten
 //   114        key 2 is gone
-// The program then ends; a third run would be a first one again, on the store the second left empty.
+// The program then ends; the run after it is a first one again, on a store with no identity.
 
 export run/2;
 
@@ -76,12 +81,14 @@ fn shown_then_asked(state: { last: int64, kept: List[{ id: int64, key: string },
     end
 }
 
-// The request after an answer: after request 1, the first run's script or the second's.
+// The request after an answer: after request 1, the first run's script or the second's, or none (999) when the
+// store was refused: the program ends.
 fn following(answer: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }) -> int64 {
     case answer.id == 1 of {
-        true -> case answer.answer == :pqc_done of {
-            true -> 101;
-            false -> 1
+        true -> case answer.answer of {
+            :pqc_done -> 101;
+            :pqc_key_store_unavailable -> 999;
+            _: atom -> 1
         };
         false -> answer.id
     }

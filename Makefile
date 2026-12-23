@@ -10,8 +10,8 @@
 #                   - hash_kat, mac_kdf_kat, aes_gcm_kat, aes_block_kat, mlkem_kat, mldsa_kat, lms_kat, pqnoise_kat: the buffer functions, called directly (the separate modules,
 #                     as an application on the Nucleo uses them)
 #                   - actor_kat, key_actor_kat, kem_actor_kat, signer_actor_kat, session_actor_kat: the actors, by message, built against the hosted package
-#                   - key_store_kat: the key store across restarts, one program run four times on one store, once with a
-#                     platform that does not destroy a KEK
+#                   - key_store_kat: the key store across restarts, one program run nine times on one store: with the
+#                     file changed (refused), with a platform that does not destroy a KEK, and on a store with no seal
 #                   - partner_actor_kat: the partner protocol, a device, a controller and a device whose stores fail, against a driver in Python
 #                     that plays the other side with the references of the other tests
 #                   - tcp_link_kat: the TCP link, a controller and two devices as three programs over 127.0.0.1
@@ -108,23 +108,27 @@ $(TESTS):
 		echo "FAIL $@"; diff tests/$@/want.txt tests/$@/got.txt | head -20; exit 1; \
 	fi
 
-# The key store across restarts: the same program run four times on one store, with its KEKs in the Keychain
-# (macOS) or a TPM 2.0 (Linux: one software TPM for all the runs, unless PQC_TPM_TCTI names one). In the third
-# run the platform does not destroy a KEK (PQC_KEK_TEST_KEEP, which only a wrapper built with PQC_KEK_TEST_HOOKS=1
-# reads, as this test's is): a forget must then not be answered :pqc_done, and the fourth run finds the store in
-# use again (tests/key_store_kat/expected.py). The boards' store is in memory, so this is a host test.
+# The key store across restarts: the same program run nine times on one store (tests/key_store_kat/run.sh), with
+# its KEKs in the Keychain (macOS) or a TPM 2.0 (Linux: one software TPM for all the runs, unless PQC_TPM_TCTI
+# names one). Before the second and third runs the file is changed (a record taken out, the seal's count changed:
+# tests/key_store_kat/tamper.py), and the store must be refused. In the fifth run the platform does not destroy a
+# KEK (PQC_KEK_TEST_KEEP, which only a wrapper built with PQC_KEK_TEST_HOOKS=1 reads, as this test's is): a forget
+# must then not be answered :pqc_done, and the sixth run finds the store in use again. The last three are on the
+# file as v0.2 would have written it, with no seal: refused, then sealed by a program built to
+# (PQC_KEK_TEST_SEAL_UNSEALED stands for that build), then read as any store (tests/key_store_kat/expected.py).
+# The boards' store is in memory, so this is a host test.
 key_store_kat: package
 	@PQC_KEK_TEST_HOOKS=1 $(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
 	python3 tools/forget_test_store.py tests/$@/pqc_keys.sildat tests/$@/pqc_partner.sildat; \
 	cd tests/$@ && python3 expected.py > want.txt && : > got.txt && \
-	$(TPM) sh -c 'for run in 1 2 3 4; do case $$run in 3) export PQC_KEK_TEST_KEEP=1 ;; *) unset PQC_KEK_TEST_KEEP ;; esac; ./$@ < /dev/null >> got.txt 2> err.txt || { echo "FAIL $@: run $$run exited with status $$?"; cat err.txt; exit 1; }; done' || { python3 ../../tools/forget_test_store.py pqc_keys.sildat pqc_partner.sildat; exit 1; }; \
+	$(TPM) sh run.sh ./$@ || { python3 ../../tools/forget_test_store.py pqc_keys.sildat pqc_partner.sildat; exit 1; }; \
 	python3 ../../tools/forget_test_store.py pqc_keys.sildat pqc_partner.sildat; \
-	if diff -q want.txt got.txt > /dev/null; then echo "PASS $@ ($$(wc -l < got.txt | tr -d ' ') lines, four runs)"; else echo "FAIL $@"; diff want.txt got.txt | head -20; exit 1; fi
+	if diff -q want.txt got.txt > /dev/null; then echo "PASS $@ ($$(wc -l < got.txt | tr -d ' ') lines, nine runs)"; else echo "FAIL $@"; diff want.txt got.txt | head -20; exit 1; fi
 
 # The partner protocol: driver.py runs the program in three scenarios (a device, a controller, and a device whose
 # stores fail), each with restarts, and plays everything outside it with the Python references
 # (tests/partner_actor_kat/driver.py). The wrapper is built with its test hook (PQC_KEK_TEST_HOOKS, as key_store_kat's
-# is), which only the third scenario uses: there the platform does not destroy a KEK (PQC_KEK_TEST_KEEP). On Linux the program and
+# is), which the third scenario and the last run of the second use: there the platform does not destroy a KEK (PQC_KEK_TEST_KEEP). On Linux the program and
 # the driver's removal of the stores share one software TPM, as key_store_kat does.
 partner_actor_kat: package
 	@PQC_KEK_TEST_HOOKS=1 $(TPM) tools/build_app.sh tests/$@ > tests/$@/build.log 2>&1 || { cat tests/$@/build.log; exit 1; }; \
@@ -142,7 +146,7 @@ tcp_link_kat: package
 
 clean:
 	find lib tests \( -name '*.sams' -o -name '*.o' -o -name '*.iface' \) -delete
-	rm -f tests/partner_actor_kat/partner_actor_kat tests/tcp_link_kat/tcp_link_kat
+	rm -f tests/partner_actor_kat/partner_actor_kat tests/tcp_link_kat/tcp_link_kat tests/key_store_kat/kept.sildat
 	rm -f tests/*/silica.config.compiler tests/*/silica.atoms tests/*/silica.shapes tests/*/silica.link
 	rm -f tests/*/__silica_runtime.* tests/*/got.txt tests/*/want.txt tests/*/d.txt tests/*/err.txt tests/*/build.log
 	for t in $(TESTS); do rm -f tests/$$t/$$t; done

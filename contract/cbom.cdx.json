@@ -226,7 +226,7 @@
         },
         {
           "name": "silica:used-in",
-          "value": "Encryption (:pqc_cipher); the Noise cipher AESGCM of the handshakes and sessions (:pqc_session); the key store's wrapping of long-term secrets under a key-encryption key (pqc_key_wrap, docs/key-store.md)"
+          "value": "Encryption (:pqc_cipher); the Noise cipher AESGCM of the handshakes and sessions (:pqc_session); the key store's wrapping of long-term secrets under a key-encryption key (pqc_key_wrap, docs/key-store.md), and the seal of each of its commits"
         },
         {
           "name": "silica:note",
@@ -357,6 +357,10 @@
           {
             "location": "lib/actors/pqc_hasher.silica",
             "symbol": "pqc_sha512@"
+          },
+          {
+            "location": "lib/store/pqc_key_wrap.silica",
+            "symbol": "pqc_sha512@sha384("
           }
         ]
       },
@@ -367,7 +371,7 @@
         },
         {
           "name": "silica:used-in",
-          "value": "Hashing (:pqc_hasher); HMAC-SHA-384, HKDF-SHA-384"
+          "value": "Hashing (:pqc_hasher); HMAC-SHA-384, HKDF-SHA-384; the digest of the key store's records in the seal of a commit (pqc_key_wrap, docs/key-store.md)"
         }
       ]
     },
@@ -1449,15 +1453,15 @@
       "properties": [
         {
           "name": "silica:used-in",
-          "value": "Wraps the long-term secrets the key store (:pqc_key_store) writes to its medium; one per generation, destroyed when a forget moves the store to the next (crypto-erasure)"
+          "value": "Wraps the long-term secrets the key store (:pqc_key_store) writes to its medium, and seals each commit of its log; one per generation, destroyed when a forget moves the store to the next (crypto-erasure)"
         },
         {
           "name": "silica:exposure",
-          "value": "internal; on macOS held by the Keychain (kSecAttrAccessibleWhenUnlockedThisDeviceOnly), on Linux by a TPM 2.0 in an NV index of the owner's range (readable by any process that may open the TPM; a software TPM's state file where the machine has none), given to Silica as four 64-bit words into a buffer that is zeroised after use"
+          "value": "internal; on macOS held by the login Keychain, a file keychain: never synchronised, but a backup of that file holds the key (the data-protection keychain needs a signed program; docs/key-store.md), on Linux by a TPM 2.0 in an NV index of the owner's range (readable by any process that may open the TPM; a software TPM's state file where the machine has none), given to Silica as four 64-bit words into a buffer that is zeroised after use"
         },
         {
           "name": "silica:data-lifetime",
-          "value": "until the next forget, which destroys it; macOS and Linux (on the boards the store is memory, and its secrets are not wrapped)"
+          "value": "until the next forget, which destroys it (on macOS a backup of the login keychain made before then still holds it); macOS and Linux (on the boards the store is memory, and its secrets are not wrapped)"
         },
         {
           "name": "silica:hndl",
@@ -1510,6 +1514,52 @@
           "value": "not applicable; never sent"
         }
       ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "material/key-store-seal",
+      "name": "Key store commit seal",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "tag",
+          "algorithmRef": "algo/aes-256-gcm"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "lib/actors/dangerous_pqc_key_store.silica",
+            "symbol": "fn seal_body("
+          },
+          {
+            "location": "lib/actors/dangerous_pqc_partner_store.silica",
+            "symbol": "fn seal_body("
+          },
+          {
+            "location": "lib/store/pqc_key_wrap.silica",
+            "symbol": "fn digest_of("
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "silica:used-in",
+          "value": "Every commit of the key store's and the partner store's log: the store's identifier, the sequence number where the generation starts, the number of records the commit covers and their SHA-384 digest (a label, then each record in ascending order of kind and handle as its length and its bytes), sealed with AES-256-GCM under the generation's key-encryption key, the commit's header and a label as additional data. A store whose newest commit has no seal, a seal that does not open, or one that does not agree with its records is not read"
+        },
+        {
+          "name": "silica:exposure",
+          "value": "at rest on macOS and Linux, in the store's file; public once made (it holds no secret)"
+        },
+        {
+          "name": "silica:data-lifetime",
+          "value": "until the next commit; it does not find the file put back as it was earlier in the same generation, only one from before a forget or a change, whose key-encryption key is destroyed"
+        },
+        {
+          "name": "silica:hndl",
+          "value": "not applicable; never sent"
+        }
+      ]
     }
   ],
   "dependencies": [
@@ -1549,7 +1599,8 @@
         "material/handover-token",
         "material/release-checksum",
         "material/key-store-kek",
-        "material/key-store-record"
+        "material/key-store-record",
+        "material/key-store-seal"
       ]
     }
   ]
