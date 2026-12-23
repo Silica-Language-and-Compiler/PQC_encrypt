@@ -254,6 +254,25 @@ silica_pqc_tagged silica_pqc_kek_wipe(int64_t unused) {
     return ok(0);
 }
 
+/* Whether this program may seal a store that has no seal, one that v0.2 of the extension wrote: value 1 when it
+   was built to (tools/build_app.sh with PQC_SEAL_UNSEALED_STORE=1), 0 otherwise. The key store asks when it
+   reads a store whose commit has no seal; a program not built so refuses that store (docs/key-store.md, "A
+   store that v0.2 wrote"). It is a choice of the build, not of the environment or of a file, so whoever can
+   write the store cannot make it. */
+silica_pqc_tagged silica_pqc_kek_seal_unsealed(int64_t unused) {
+    (void)unused;
+#ifdef PQC_SEAL_UNSEALED_STORE
+    return ok(1);
+#else
+#ifdef PQC_KEK_TEST_HOOKS
+    /* A test build only (make key_store_kat): PQC_KEK_TEST_SEAL_UNSEALED in the environment stands for that
+       build, so one test program shows both. No other build has this code. */
+    if (getenv("PQC_KEK_TEST_SEAL_UNSEALED")) return ok(1);
+#endif
+    return ok(0);
+#endif
+}
+
 /* Writes zeros over the KEK named `name` and undefines its index: what was wrapped under it can no longer be
    opened. No such KEK is not an error. The answer is ok only when the TPM, read again after the undefine, holds
    no index of that name: the key store answers a forget from this (docs/key-store.md). The index is undefined

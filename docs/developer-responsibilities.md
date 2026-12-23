@@ -1,8 +1,8 @@
 # What your software is responsible for
 
 PQC_encrypt owns every secret and every cryptographic step. Everything else belongs to the program that uses it. This
-document lists that "everything else" as it stands on 2026-12-19, including the gaps a security review found that
-are not closed yet. The API is in [specification.md](specification.md); the division of work is summarised in the
+document lists that "everything else" as it stands on 2026-12-22, including the gaps a security review found that
+are not closed yet, and which of them were decided to be the program's (section 9). The API is in [specification.md](specification.md); the division of work is summarised in the
 README ("What PQC_encrypt does, and what the program using it does"). For how little PQC_encrypt does, and how
 freely it can be used, see [minimal-core.md](minimal-core.md).
 
@@ -67,12 +67,33 @@ each item is something PQC_encrypt does not and cannot do for you.
   the same bytes, whatever they are asked for. A cipher key (32 bytes) derived with the `info` of a MAC key of the
   same hash would be the first 32 bytes of that MAC key (RFC 5869 by design). The extension keeps each secret to
   its purpose, but it does not choose your `info`: use a different one for every key, and put the purpose in it.
-- **Protect the store file and the machine.** Records are wrapped under a key the platform holds, but:
-  - the store's commits are not themselves authenticated: someone who can write the store file can remove records,
-    and deleting the partner store removes a device's pin;
-  - on macOS the KEK is an item in the file-based login Keychain, which is only as strong as the user's account;
-  - on Linux the KEKs are TPM 2.0 NV indices with no authorization value: any process that may open the TPM may
-    read them. Give the TPM device only to the program's user;
+- **Protect the store file and the machine.** Records are wrapped under a key the platform holds, and each commit
+  of the store is sealed under that key, so a record removed or changed in the file stops the store from loading
+  (spec §5). What the seal cannot do is yours:
+  - **Where the file lives, who may write it, and its backups.** Keep the store in a directory only the program's
+    user can reach. A seal shows that a file was changed; it cannot bring back what was taken, so an attacker who
+    can write the file can still stop your program from starting. A backup of the store is a copy of wrapped keys:
+    protect it as you would the keys, and know that restoring an older sealed copy brings back what was in it then
+    (spec §5 says which older copies the store notices).
+  - **A store written by v0.2 is refused** until it is sealed once: build the program with
+    `PQC_SEAL_UNSEALED_STORE=1` (tools/build_app.sh), run it once so that it seals the store, then build it again
+    without the variable. A migration build takes any unsealed store as genuine for as long as it runs, so never
+    deploy one (docs/key-store.md).
+  - **The platform key's own protection, and backups on macOS.** The KEK is an item in the user's login Keychain. It
+    is never synchronised to other devices, and only the program may use it. It cannot be kept to this device: the
+    Keychain that could do that needs a program signed with an entitlement, which `tools/build_app.sh` does not do.
+    A backup of the home folder holds `login.keychain-db`, so restoring it brings back a KEK that a forget
+    destroyed, and with an old copy of the store file the forgotten records can be read again. Exclude the login
+    Keychain and the store from backups, or keep backups encrypted and as well guarded as the keys themselves. The
+    item is also only as strong as the user's account: lock the account down and run no other software as that
+    user.
+  - **On Linux, the TPM's authorization is yours.** The KEKs are TPM 2.0 NV indices with no authorization value:
+    any process that may open the TPM may read or delete them. PQC_encrypt does not set one, because an
+    authorization value is itself a secret that must be kept somewhere, and where (a file, an operator, a sealing
+    policy tied to the machine's boot state) is a decision about your deployment, not about the cryptography. Give
+    the TPM device (`/dev/tpmrm0`) only to the program's user, for example with a dedicated user and a udev rule
+    or the `tss` group, and run no other software as that user. If you need more, put the machine's TPM under a
+    policy of your own (measured boot, full-disk encryption) below the program;
   - a program built with `PQC_TPM_TCTI_FROM_ENV=1` (a machine with no TPM, or a test) takes its TPM from the
     environment variable `PQC_TPM_TCTI`. Build a production program without it: it then uses the machine's TPM
     whatever its environment says (docs/key-store.md, "Linux").
@@ -86,8 +107,11 @@ each item is something PQC_encrypt does not and cannot do for you.
 ## 6. The local machine
 
 - **Only your program should reach the extension's actors.** Internal answers and carrier messages are taken from
-  any local sender that can reach the actors' registered names. Run the extension in a program you control, and do
-  not expose its names to code you do not trust.
+  any local sender that can reach the actors' registered names: an answer is matched to its request by a random
+  number that is never shown, not by who sent it. A forged answer would need code of someone else's running inside
+  your program, and what runs inside your program is your decision, so this stays yours (section 9). Run the
+  extension in a program you control, link no code you do not trust into it, and do not expose its names to such
+  code.
 - **Use the package, not the sources.** A hosted package keeps the buffer functions private. A program that
   compiles `lib/` directly can call them and bypass every rule above.
 - **The exported behaviours are for the supervisor.** A package exports each actor's behaviour
@@ -103,9 +127,28 @@ each item is something PQC_encrypt does not and cannot do for you.
 
 The partner protocol (`:pqc_partner`, `:pqc_controller`, the TCP link) makes more decisions for you, and leaves these:
 
-- **Enrollment is trust on first use.** A device with no controller pins the first enrollment offer it receives.
-  Enroll over a cable or another channel you control, never over an open network, until enrollment is
-  authenticated.
+- **Carry the fingerprints for enrollment.** A device takes an enrollment offer only after its program has armed
+  enrollment (`:pqc_partner_expect_controller`) with the fingerprint of the controller it expects, and a controller
+  registers a device only when its program named that device's fingerprint in `:pqc_controller_enroll`; another
+  device is answered `:pqc_controller_unexpected_device` (spec §12.8). PQC_encrypt compares the fingerprints;
+  getting the right ones to each side is yours. Arming does not expire and enrolling has no timeout: clear the
+  arming (`:pqc_partner_expect_controller` with an empty key) if you give up, and time out your own
+  `:pqc_controller_enroll` request if no device answers. Read them from the other machine over a channel an attacker cannot
+  change: a label or QR code on the device, a display read by the person enrolling it, a cable, or a directory you
+  already trust. A fingerprint learned over the same network the enrollment runs on proves nothing. Arm a device
+  only when you mean to enroll it.
+- **Know what an enrollment in progress looks like.** An armed device that has answered an offer only holds it,
+  in memory, until the controller confirms it inside their first pqKK session (spec §12.8). Meanwhile
+  `:pqc_partner_status` names no controller, no command or token is honoured, and your program cannot send to the
+  controller (`:pqc_partner_not_trusted`). Your device's program is told `:pqc_partner_enrolled` when the pin is
+  durable, or `:pqc_partner_enrollment_rejected` when the confirmation did not match: someone else's offer was on
+  the link, the device is no longer armed, and whether to arm it again there is your decision. Your controller's
+  program is told `:pqc_done` only once the device has confirmed, or `:pqc_controller_enrollment_rejected`,
+  `:pqc_controller_device_store_failed` or the partner's own answer (such as `:pqc_partner_no_answer`).
+  A device restarted during an enrollment has forgotten the offer and the arming: arm it again. If your controller's
+  program never hears that an enrollment is done, the device may have a pin and be in no registry; reset the device
+  where it is and enroll it again. The manifest in the device's answer is not covered by the fingerprint: treat it
+  as a claim, not a proof.
 - **Tokens are not bound to a device.** A controller's token admits whoever holds it, at every device of that
   controller, for as long as it is valid. Keep token lifetimes short: `key_id` is how many more commands a token
   survives, and the controller refuses one below 0 or above 65,535, but a device that gets no command keeps
@@ -158,5 +201,32 @@ The partner protocol (`:pqc_partner`, `:pqc_controller`, the TCP link) makes mor
   listed peer's handshake, or makes a message wait (a message waits only for a handshake the device began or one a
   listed peer proved its own). A listed peer's message 1 is read only after a call and
   challenge, and unanswered handshakes end by themselves.
+- Enrollment refuses an offer the device's program did not expect, and a device the controller's program did not
+  name; a manifest is at most 2,048 bytes. An offer's ML-DSA-87 key and epoch become the device's only when the
+  controller confirms the whole offer inside their first session, and nothing is pinned or registered before.
+- A record removed from or changed in a store file is noticed: the store does not load.
+- A rekey that names a peer ends only that peer's sessions; a controller's registry changes only once its store has
+  kept the change.
 - Keys and session state are cleared when they are forgotten or leave an actor's state (Silica clears released
   memory).
+
+## 9. Decided: what stays with your program (2026-12-22)
+
+The second round of review left gaps that could be closed either in PQC_encrypt or in the program. Each was decided
+by asking whether the weakness lies in something PQC_encrypt owns (its protocol, its file, its actors) and whether
+closing it there would make PQC_encrypt take decisions only a deployment can make. PQC_encrypt closed the first
+kind; the rest are yours, as described above.
+
+| Gap | Rating | Closed in PQC_encrypt | Yours |
+|---|---|---|---|
+| Enrollment was trust on first use | High (over a network) | Offers and devices are taken only for the fingerprints the programs named (section 7) | Carrying those fingerprints between the machines over a channel an attacker cannot change |
+| An enrollment offer's ML-DSA-87 key and epoch were not covered by the fingerprint | Medium | The offer is held until the controller confirms it (SHA-384 of the whole offer) inside the first pqKK session; a mismatch drops it and unarms the device (section 7) | Deciding whether to arm again after `:pqc_partner_enrollment_rejected`; resetting a device whose enrollment never reported done; the manifest is a claim |
+| Store files could be changed unnoticed | Medium | Each commit is sealed; a changed or shortened file does not load (section 5) | Where the file lives, who may write it, its backups (an older copy of the same generation is not noticed); migrating a v0.2 store once; an attacker who can write it can still stop the program |
+| Platform key protection | Medium (Linux), Low to Medium (macOS) | macOS: the Keychain item is never synchronised (keeping it to this device needs a signed program, which the build does not make) | Linux: the TPM's authorization and who may open the TPM. macOS: backups of the login Keychain and the store. On both, the user account the program runs as |
+| Internal answers taken from any local sender | Low | Nothing: answers are matched by a secret random number | What code runs inside your program (section 6) |
+| A rekey that named a peer rekeyed every session | Low | Fixed: only that peer's sessions end | Nothing |
+| The controller's registry changed before its store kept it | Low | Fixed: it changes only once the store has kept it | Nothing |
+
+PQC_encrypt will not take on: managing a TPM authorization value, enrollment codes or other ways of carrying
+fingerprints, protecting files from someone who can write them, or isolating code inside your program. Each would be
+a decision about your deployment rather than about the cryptography.

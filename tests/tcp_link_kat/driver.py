@@ -6,7 +6,9 @@
 
 Three copies of the program (main.silica) run at once, each in a directory of its own: a controller C and two devices
 A and B. They speak to each other only over TCP on 127.0.0.1, through the link; the driver only sends each program its
-requests and reads its answers. C enrolls A and B, gives each a trust list that names the other, and A and B then
+requests and reads its answers. C enrolls A and B (each device armed for C's fingerprint, C expecting the
+device's, and C confirming its offer to each in a session before either keeps anything), gives each a trust list
+that names the other, and A and B then
 exchange messages over a connection of their own. Then the driver itself connects to the links' ports, as anyone on
 the network can, and checks what such a connection cannot do (the link's header, "What a connection may do"): take a
 peer's session frames by speaking for its fingerprint, be sent the calls and hails a device makes to a peer by
@@ -313,18 +315,24 @@ def scenario(exe, dirs):
         C.request("pqc_tcp_link", "pqc_tcp_connect", 7, data=f"127.0.0.1:{port_a}:5000".encode())
         a = C.answer("pqc_tcp_connect", 7)
         check("the controller connects to A", a.answer == "pqc_done", a.answer)
-        C.request("pqc_controller", "pqc_controller_enroll", 8)
+        # Each program names the other by the fingerprint it expects (given here by the driver, out of band): A arms
+        # enrollment for C's offer, and C enrolls the device whose fingerprint is A's.
+        armed = A.ask("pqc_partner", "pqc_partner_expect_controller", 30, key=fp_c)
+        C.request("pqc_controller", "pqc_controller_enroll", 8, key=fp_a)
         a = C.answer("pqc_controller_enroll", 8)
-        check("A is enrolled over TCP, with its manifest", a.answer == "pqc_done" and a.key == fp_a and a.data == b"manifest A", a.answer)
+        check("A is enrolled over TCP, with its manifest", armed.answer == "pqc_done" and a.answer == "pqc_done" and a.key == fp_a and a.data == b"manifest A",
+              (armed.answer, a.answer))
         e = A.wait(lambda m: m.op == "pqc_partner_event" and m.answer == "pqc_partner_enrolled")
         check("A's listener is told of the enrollment", e is not None)
 
         C.request("pqc_tcp_link", "pqc_tcp_connect", 9, data=f"127.0.0.1:{port_b}:5000".encode())
         a = C.answer("pqc_tcp_connect", 9)
         check("the controller connects to B", a.answer == "pqc_done", a.answer)
-        C.request("pqc_controller", "pqc_controller_enroll", 10)
+        armed = B.ask("pqc_partner", "pqc_partner_expect_controller", 30, key=fp_c)
+        C.request("pqc_controller", "pqc_controller_enroll", 10, key=fp_b)
         a = C.answer("pqc_controller_enroll", 10)
-        check("B is enrolled over TCP, with its manifest", a.answer == "pqc_done" and a.key == fp_b and a.data == b"manifest B", a.answer)
+        check("B is enrolled over TCP, with its manifest", armed.answer == "pqc_done" and a.answer == "pqc_done" and a.key == fp_b and a.data == b"manifest B",
+              (armed.answer, a.answer))
 
         C.request("pqc_controller", "pqc_controller_trust", 11, key=fp_a, data=fp_b, length=5)
         a = C.answer("pqc_controller_trust", 11)
@@ -596,7 +604,7 @@ def scenario(exe, dirs):
         # dialed (to B, which has a controller and refuses it), never to a connection the controller accepted.
         lurker = raw(port_c)
         time.sleep(0.5)
-        C.request("pqc_controller", "pqc_controller_enroll", 24)
+        C.request("pqc_controller", "pqc_controller_enroll", 24, key=fp(os.urandom(1568)))
         offered = lurker.read(3)
         check("an enrollment offer goes only to a connection the controller dialed", not offered and not lurker.closed,
               (f"the stranger got {len(offered)} frames", f"closed: {lurker.closed}"))

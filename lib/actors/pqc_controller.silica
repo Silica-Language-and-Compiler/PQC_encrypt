@@ -22,8 +22,8 @@
 // pqc-actor id=:pqc_controller behavior=serve group=PqcKeys needs=partner state=own targets=hosted
 // pqc-actor-does the controller of the partner protocol: enrollment, the registry, commands to devices, tokens for temporary peers
 //
-// The controller enrolls devices over a cable, keeps a registry of them, sends them commands in its sessions
-// with them, and issues tokens that let a temporary peer call a device. It is a device itself: its sessions are
+// The controller enrolls devices, each named by the fingerprint its program expects, keeps a registry of them,
+// sends them commands in its sessions with them, and issues tokens that let a temporary peer call a device. It is a device itself: its sessions are
 // those of :pqc_partner, set up with the controller's identity, which it tells which devices it may talk to (the
 // registry). The registry and the controller's epoch are kept in the partner store (kind 5), so they survive a
 // restart and cannot be rolled back. This actor holds no secret: its identity is a handle in :pqc_session and its
@@ -38,9 +38,20 @@
 //                            key in :pqc_signer (0: none, and then no tokens); key: that key's public half (2592
 //                            bytes, given to devices at enrollment). Sets up :pqc_partner with the same identity.
 //                            Answer data: the controller's fingerprint.
-//   :pqc_controller_enroll   Sends an offer to whoever is on the cable, with the controller's keys and its epoch,
-//                            at which the device begins. Answer key: the new device's fingerprint; data: its
-//                            manifest.
+//   :pqc_controller_enroll   key: the fingerprint of the device the program expects (48 bytes: SHA-384 of the
+//                            device's encapsulation key, which the program was given out of band). Sends an offer
+//                            to whoever the link reaches, with the controller's keys and its epoch, at which the
+//                            device begins. Answer key: the new device's fingerprint; data: its manifest. Only
+//                            the expected device is registered: an answer from another is refused
+//                            (:pqc_controller_unexpected_device, key: the fingerprint that answered), and so is
+//                            one whose manifest is over 2048 bytes (:pqc_partner_manifest_too_long); the
+//                            enrollment is then over, and nothing is registered (see enrollment_answer). The
+//                            expected device is registered, and the program answered :pqc_done, only after the
+//                            controller has confirmed its offer to the device inside a session with it and the
+//                            device has answered that it made the pin (see confirmation_answer); otherwise the
+//                            answer is :pqc_controller_enrollment_rejected, :pqc_controller_device_store_failed
+//                            or :pqc_partner's own for the session that could not be had, and nothing is
+//                            registered.
 //   :pqc_controller_devices  Answer data: the fingerprints of the enrolled devices; length: the epoch.
 //   :pqc_controller_trust    key: a device; data: fingerprints of enrolled devices it may talk to; length: the
 //                            permissions each gets. The device's whole trust list is replaced.
@@ -70,7 +81,14 @@
 //   :pqc_controller_not_set_up   no :pqc_controller_setup yet
 //   :pqc_controller_identity_lost  it was set up, and :pqc_session no longer has that identity
 //   :pqc_controller_no_signing_key  a token was asked for, and the controller has no ML-DSA-87 key
-//   :pqc_bad_key_length, :pqc_key_store_* from the partner store
+//   :pqc_controller_unexpected_device  the device that answered an offer is not the one the program expected
+//   :pqc_controller_enrollment_rejected  the expected device did not take the controller's confirmation of its
+//                                offer (length 1: the offer the device held was not the controller's, and the
+//                                device is no longer armed; 2: the device held no offer). Nothing is registered
+//   :pqc_partner_manifest_too_long     the expected device answered an offer with a manifest over 2048 bytes
+//   :pqc_bad_key_length, :pqc_key_store_* from the partner store. After a :pqc_key_store_* answer to a change of
+//   the registry (an enrollment, a command's epoch, a drop, setup), the registry is read back from the store, and
+//   requests are answered :pqc_key_store_not_ready meanwhile (see reloaded).
 
 use pqc_frames;
 
@@ -117,7 +135,7 @@ fn begun_at(st: { token: string, phase: atom, asked: int64, head: string, dsa: s
 fn served(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> (:no_reply, { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) {
     case m.answer == :pqc_handoff and same_token(m.nonce, st.token) of {
         true -> (:no_reply, from_store(m, st));
-        false -> case m.op == :pqc_partner_enrollment_answer or m.op == :pqc_partner_command_answer or m.op == :pqc_controller_tick of {
+        false -> case m.op == :pqc_partner_enrollment_answer or m.op == :pqc_partner_confirmation_answer or m.op == :pqc_partner_command_answer or m.op == :pqc_controller_tick of {
             true -> case same_token(m.nonce, st.token) of {
                 true -> (:no_reply, from_partner(m, st));
                 false -> (:no_reply, st)
@@ -235,8 +253,8 @@ fn identity_found(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, an
                 }
             }
         };
-        false -> case m.answer == :pqc_done of {
-            false -> answer_waiting(st, m.id, m.answer, "", "");
+        false -> case m.answer == :pqc_done and st.phase == :ready of {
+            false -> answer_waiting(st, m.id, case m.answer == :pqc_done of { true -> :pqc_key_store_not_ready; false -> m.answer }, "", "");
             true -> {
                 w: { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- waiting_of(st.waits, m.id);
                 head: string <- head_of(pqc_frames@be_at(w.m.info, 0, 8), w.m.length, head_epoch(st.head));
@@ -272,40 +290,160 @@ fn found_again(st: { token: string, phase: atom, asked: int64, head: string, dsa
     }
 }
 
-// The partner is told who answers for the controller, and which devices it may talk to.
+// The partner is told who answers for the controller, and which devices it may talk to: those of the registry,
+// and those whose enrollment is being confirmed (they are not in the registry yet, and the confirmation needs a
+// session with them).
 fn attached(st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
     _: boolean <- to_partner(st, 0, :pqc_partner_local_attach, "", "", 0);
-    _: boolean <- to_partner(st, 0, :pqc_partner_local_trust, "", registry_trust(st.devices), 0);
+    _: boolean <- to_partner(st, 0, :pqc_partner_local_trust, "", pqc_frames@cat2(registry_trust(st.devices), confirming_trust(st.waits)), 0);
     st
+}
+
+fn confirming_trust(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]) -> string {
+    case queue of {
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> "";
+        [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.answer == :pqc_controller_confirming of {
+            true -> pqc_frames@cat3(r.info, pqc_frames@be(0, 8), confirming_trust(rest));
+            false -> confirming_trust(rest)
+        }
+    }
 }
 
 // --- enrollment ------------------------------------------------------------------------------------------------
 
+// The program names the device it expects by its fingerprint (the request's key, which the waiting request
+// keeps): frames 4 and 5 are not authenticated, so the fingerprint, which the program was given out of band, is
+// what says whose key is registered. The waiting request keeps the SHA-384 of the offer's body (in data), which
+// is what the controller confirms to the device afterwards: the offer as it was sent, whatever the epoch is by
+// then.
 fn enroll(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
-    number: string <- pqc_frames@be(pqc_frames@random_number(), 8);
-    _: boolean <- to_partner(st, 0, :pqc_partner_local_frame, "", pqc_frames@frame(4, st.me, 0, pqc_frames@cat5(st.my_ek, pqc_frames@be(length_bytes(st.dsa), 2), st.dsa, number, pqc_frames@be(head_epoch(st.head), 8))), 0);
-    with_wait(st, marked(m, :pqc_controller_enrolling, number, 0))
+    case length_bytes(m.key) == 48 of {
+        false -> refused(st, m, :pqc_bad_key_length);
+        true -> {
+            number: string <- pqc_frames@be(pqc_frames@random_number(), 8);
+            offer: string <- pqc_frames@cat5(st.my_ek, pqc_frames@be(length_bytes(st.dsa), 2), st.dsa, number, pqc_frames@be(head_epoch(st.head), 8));
+            _: boolean <- to_partner(st, 0, :pqc_partner_local_frame, "", pqc_frames@frame(4, st.me, 0, offer), 0);
+            with_wait(st, { op: m.op, id: m.id, reply_to: m.reply_to, reply: m.reply, answer: :pqc_controller_enrolling, data: pqc_frames@fingerprint(offer), key: m.key, info: number, nonce: "", length: m.length, key_id: 0 })
+        }
+    }
 }
 
-// A device's answer to an offer: its key (1568), the offer's number (8), its manifest.
+// A device's answer to an offer: its key (1568), the offer's number (8), its manifest. One that is not well
+// formed, carries no number of an offer that waits, or whose key is not the frame's sender's is dropped. Then:
+//   - the key's fingerprint is not the one the program expected for that offer: nothing is registered, and the
+//     program is answered :pqc_controller_unexpected_device with the fingerprint that answered;
+//   - the manifest is over 2048 bytes (manifest_limit): nothing is registered, and the program is answered
+//     :pqc_partner_manifest_too_long;
+//   - otherwise the offer is confirmed to the device (confirming): nothing is registered yet.
+// In each case an offer's number is good for one answer.
 fn enrollment_answer(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
     ek: string <- pqc_frames@piece(m.data, 0, 1568);
     number: string <- pqc_frames@piece(m.data, 1568, 1576);
     w: { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- enrolling_of(st.waits, number);
-    case w.found and length_bytes(m.data) >= 1576 and pqc_frames@same_bytes(pqc_frames@fingerprint(ek), m.key) of {
+    case st.phase == :ready and w.found and length_bytes(m.data) >= 1576 and pqc_frames@same_bytes(pqc_frames@fingerprint(ek), m.key) of {
         false -> st;
         true -> {
             s1: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- with_waits(st, without_enrolling(st.waits, number));
-            d: { found: boolean, id: int64, key: string } <- device_of(st.devices, m.key);
-            entry: string <- pqc_frames@cat3(m.key, ek, pqc_frames@piece(m.data, 1576, length_bytes(m.data)));
-            devices: List[{ id: int64, key: string }, mem(normal)] <- case d.found of {
-                true -> with_key(without(st.devices, d.id), d.id, entry);
-                false -> with_key(st.devices, next_handle(st.devices, 3), entry)
-            };
-            registry_kept(marked(w.m, :pqc_controller_waiting, m.key, 0), with_devices(s1, devices), st.head, "E")
+            case pqc_frames@same_bytes(m.key, w.m.key) of {
+                false -> {
+                    _: boolean <- answer_with(w.m, :pqc_controller_unexpected_device, "", m.key, "", 0, 0);
+                    s1
+                };
+                true -> case length_bytes(m.data) - 1576 > manifest_limit() of {
+                    true -> refused(s1, w.m, :pqc_partner_manifest_too_long);
+                    false -> confirming(s1, w.m, ek, pqc_frames@piece(m.data, 1576, length_bytes(m.data)))
+                }
+            }
         }
     }
 }
+
+// Frames 4 and 5 are in the clear, and the fingerprint the device's program expected covers the controller's
+// encapsulation key only: whoever knows that key can send the device an offer under it with another ML-DSA-87
+// key and epoch. So the device only holds an offer, and the controller confirms its own inside a session with the
+// device (pqKK, which only the holders of the two secret keys can have): it sends the SHA-384 of the body of the
+// offer it sent (kept by the waiting request, w.data) on channel 6, and the device answers on channel 7
+// (confirmation_answer). For the session, :pqc_partner is told the device is one the controller may talk to
+// (attached, confirming_trust), and whatever it held with that fingerprint before (a session of before a wipe
+// that was not confirmed, say) is ended first: a device that is being enrolled has none. The waiting request
+// keeps the device's fingerprint (key), its encapsulation key (info) and its manifest (data).
+fn confirming(st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, w: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, ek: string, manifest: string) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    c: { st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, n: int64 } <- new_call(st, 6, "");
+    s1: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- with_wait(c.st, { op: w.op, id: w.id, reply_to: w.reply_to, reply: w.reply, answer: :pqc_controller_confirming, data: manifest, key: w.key, info: ek, nonce: "", length: w.length, key_id: c.n });
+    _: boolean <- to_partner(st, 0, :pqc_partner_local_end, w.key, "", 0);
+    s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(s1);
+    _: boolean <- to_partner(st, c.n, :pqc_partner_local_send, w.key, pqc_frames@cat2(pqc_frames@be(6, 1), w.data), 0);
+    s2
+}
+
+// :pqc_partner could not send the confirmation (no link, no answer to the handshake: a device that was started
+// again holds no offer and refuses the call): the program is told, nothing is registered, and the device is no
+// longer one :pqc_partner may talk to.
+fn confirmation_not_sent(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    w: { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- waiting_of(st.waits, m.id);
+    case m.answer == :pqc_done or not w.found of {
+        true -> st;
+        false -> unconfirmed(with_waits(st, without_wait(st.waits, m.id)), w.m, m.answer, m.length)
+    }
+}
+
+// The device's answer to the confirmation (one byte, on channel 7 of the session):
+//   - 0: the device made the pin of the controller's offer and has it in its store. The device is registered, and
+//     the program answered when the store has the registry (kept). The waiting request carries the manifest
+//     until then;
+//   - 3: the device's store refused the pin (:pqc_controller_device_store_failed);
+//   - anything else: :pqc_controller_enrollment_rejected, with the byte in length (1: the offer the device held
+//     was not this one; 2: it held none).
+// But for 0, nothing is registered, the session is ended, and the device is no longer one :pqc_partner may talk
+// to. An answer from a device whose confirmation does not wait is dropped.
+fn confirmation_answer(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    w: { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- confirming_of(st.waits, m.key);
+    case st.phase == :ready and w.found and length_bytes(m.data) == 1 of {
+        false -> st;
+        true -> {
+            s1: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- with_waits(st, without_wait(st.waits, w.m.key_id));
+            result: int64 <- pqc_frames@be_at(m.data, 0, 1);
+            case result of {
+                0 -> {
+                    d: { found: boolean, id: int64, key: string } <- device_of(st.devices, m.key);
+                    entry: string <- pqc_frames@cat3(m.key, w.m.info, w.m.data);
+                    devices: List[{ id: int64, key: string }, mem(normal)] <- case d.found of {
+                        true -> with_key(without(st.devices, d.id), d.id, entry);
+                        false -> with_key(st.devices, next_handle(st.devices, 3), entry)
+                    };
+                    registry_kept({ op: w.m.op, id: w.m.id, reply_to: w.m.reply_to, reply: w.m.reply, answer: :pqc_controller_waiting, data: w.m.data, key: w.m.key, info: m.key, nonce: "", length: w.m.length, key_id: 0 }, with_devices(s1, devices), st.head, "E")
+                };
+                3 -> unconfirmed(s1, w.m, :pqc_controller_device_store_failed, 0);
+                _: int64 -> unconfirmed(s1, w.m, :pqc_controller_enrollment_rejected, result)
+            }
+        }
+    }
+}
+
+// An enrollment that was not confirmed is over: st no longer has its waiting request, so the device is not among
+// those :pqc_partner is told of (attached), and what is held with it is ended, unless it is in the registry from
+// an enrollment before.
+fn unconfirmed(st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, w: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, why: atom, reason: int64) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    _: boolean <- case device_of(st.devices, w.key).found of {
+        true -> false;
+        false -> to_partner(st, 0, :pqc_partner_local_end, w.key, "", 0)
+    };
+    _: boolean <- answer_with(w, why, "", w.key, "", reason, 0);
+    attached(st)
+}
+
+fn confirming_of(queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], fp: string) -> { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } {
+    case queue of {
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> { found: false, m: no_request() };
+        [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.answer == :pqc_controller_confirming and pqc_frames@same_bytes(r.key, fp) of {
+            true -> { found: true, m: r };
+            false -> confirming_of(rest, fp)
+        }
+    }
+}
+
+// The longest manifest a device may have (as :pqc_partner_setup allows).
+fn manifest_limit() -> int64 { 2048 }
 
 // --- commands --------------------------------------------------------------------------------------------------
 
@@ -346,7 +484,7 @@ fn command_not_sent(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, 
 // A device's answer: command (1), epoch (8), result (1).
 fn command_answer(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
     w: { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- commanded_of(st.waits, m.key, pqc_frames@piece(m.data, 0, 9));
-    case w.found and length_bytes(m.data) == 10 of {
+    case st.phase == :ready and w.found and length_bytes(m.data) == 10 of {
         false -> st;
         true -> {
             s1: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- with_waits(st, without_wait(st.waits, w.m.key_id));
@@ -411,7 +549,9 @@ fn signed(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: at
 // --- the registry, kept ----------------------------------------------------------------------------------------
 
 // The registry is kept as it now is, with this head; what then follows is said by `what`: S set up, E enrolled,
-// C a command's epoch kept, D a device dropped.
+// C a command's epoch kept, D a device dropped. The change is made here at once (the caller's devices, this
+// head), and what follows waits for the store: the program is answered, the command sent and :pqc_partner told of
+// the registry only when the store has it (kept).
 fn registry_kept(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, head: string, what: string) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
     c: { st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, n: int64 } <- new_call(st, 3, what);
     _: boolean <- to_store(st, c.n, kind_5(head, st.dsa, st.devices));
@@ -423,33 +563,81 @@ fn registry_kept_from(st: { token: string, phase: atom, asked: int64, head: stri
     registry_kept(w.m, with_waits(st, without_wait(st.waits, old)), head, what)
 }
 
+// The partner store answered a change of the registry.
+//   - It has the change: what was waited for follows.
+//   - It refused: the change was already made here (a device added or taken out, a command's epoch, the head of a
+//     setup), and the store does not have it. The program is answered with the store's answer, and the registry is
+//     asked of the store again (reloaded), so that this actor never goes on with a registry or an epoch the store
+//     does not have: nothing was sent to a device, and :pqc_partner was not told of the change.
+//   - It has the change, and the registry is being read back because an earlier change was refused: the program is
+//     answered :pqc_key_store_not_ready, and nothing follows here (a command is not sent). What the store has is
+//     what this actor will have when the registry is back.
 fn kept(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, what: string) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
     w: { found: boolean, m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 } } <- waiting_of(st.waits, m.id);
     s1: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- with_waits(st, without_wait(st.waits, m.id));
     case m.answer == :pqc_done of {
         false -> {
             _: boolean <- answer_with(w.m, m.answer, "", "", "", 0, 0);
-            s1
+            reloaded(s1, m.answer)
         };
-        true -> case pqc_frames@be_at(what, 0, 1) of {
-            83 -> {
-                s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(with_ready(s1));
-                _: boolean <- answer_with(w.m, :pqc_done, st.me, "", "", 0, 0);
-                s2
-            };
-            69 -> {
-                s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(s1);
-                d: { found: boolean, id: int64, key: string } <- device_of(st.devices, w.m.info);
-                _: boolean <- answer_with(w.m, :pqc_done, pqc_frames@piece(d.key, 1616, length_bytes(d.key)), w.m.info, "", 0, 0);
-                s2
-            };
-            67 -> sent_command(s1, w.m);
-            68 -> {
-                s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(s1);
-                _: boolean <- answer_with(w.m, :pqc_done, "", "", "", 0, 0);
-                s2
-            };
-            _: int64 -> s1
+        true -> case st.phase == :ready of {
+            false -> refused(s1, w.m, :pqc_key_store_not_ready);
+            true -> case pqc_frames@be_at(what, 0, 1) of {
+                83 -> {
+                    s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(s1);
+                    _: boolean <- answer_with(w.m, :pqc_done, st.me, "", "", 0, 0);
+                    s2
+                };
+                69 -> {
+                    s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(s1);
+                    _: boolean <- answer_with(w.m, :pqc_done, w.m.data, w.m.info, "", 0, 0);
+                    s2
+                };
+                67 -> sent_command(s1, w.m);
+                68 -> {
+                    s2: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- attached(s1);
+                    _: boolean <- answer_with(w.m, :pqc_done, "", "", "", 0, 0);
+                    s2
+                };
+                _: int64 -> s1
+            }
+        }
+    }
+}
+
+// The partner store refused a change of the registry that this actor had already made here: what is here is no
+// longer what is kept. So the registry, its head and the controller's key are forgotten here and asked of the
+// store again, as when this actor starts: after that, what is here is what the store has. Until the registry is
+// back the actor is not ready (requests are answered :pqc_key_store_not_ready, and answers of devices are
+// dropped); if the store cannot give it back (a change it could not finish puts it out of use,
+// docs/key-store.md), the actor answers :pqc_key_store_unavailable from then on. The enrollments and commands
+// that waited for a device's answer are answered with the store's answer (why): their answers would be read
+// against a registry that is not here.
+fn reloaded(st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, why: atom) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    s1: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } <- released_waits(st, st.waits, why);
+    _: boolean <- ask_store(s1);
+    with_asked(with_phase(unkept(s1), :restoring), 1)
+}
+
+fn unkept(st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    sequence proc[mem(normal)]
+        nothing: List[{ id: int64, key: string }, mem(normal)] <- empty[{ id: int64, key: string }, mem(normal)]()
+    produces
+        pure { token: st.token, phase: st.phase, asked: st.asked, head: "", dsa: "", devices: nothing, me: "", my_ek: "", calls: st.calls, waits: st.waits, next: st.next }
+    end
+}
+
+// Every request that waits for a device (an offer's answer, a confirmation's, a command's) is answered, and waits
+// no longer.
+fn released_waits(st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }, queue: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], why: atom) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
+    case queue of {
+        []: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)] -> st;
+        [r: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, rest: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)]] -> case r.answer == :pqc_controller_enrolling of {
+            true -> released_waits(refused(with_waits(st, without_enrolling(st.waits, r.info)), r, why), rest, why);
+            false -> case r.answer == :pqc_controller_commanding or r.answer == :pqc_controller_confirming of {
+                true -> released_waits(refused(with_waits(st, without_wait(st.waits, r.key_id)), r, why), rest, why);
+                false -> released_waits(st, rest, why)
+            }
         }
     }
 }
@@ -584,6 +772,7 @@ fn from_store(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer
 fn from_partner(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, st: { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 }) -> { token: string, phase: atom, asked: int64, head: string, dsa: string, devices: List[{ id: int64, key: string }, mem(normal)], me: string, my_ek: string, calls: List[{ id: int64, key: string }, mem(normal)], waits: List[{ op: atom, id: int64, reply_to: atom, reply: actor_ref, answer: atom, data: string, key: string, info: string, nonce: string, length: int64, key_id: int64 }, mem(normal)], next: int64 } {
     case m.op of {
         :pqc_partner_enrollment_answer -> enrollment_answer(m, st);
+        :pqc_partner_confirmation_answer -> confirmation_answer(m, st);
         :pqc_partner_command_answer -> command_answer(m, st);
         :pqc_controller_tick -> found_again(st);
         _: atom -> st
@@ -605,6 +794,7 @@ fn answer_for(m: { op: atom, id: int64, reply_to: atom, reply: actor_ref, answer
         3 -> kept(m, st, extra);
         4 -> command_not_sent(m, st);
         5 -> signed(m, st);
+        6 -> confirmation_not_sent(m, st);
         _: int64 -> st
     }
 }

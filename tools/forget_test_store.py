@@ -11,8 +11,9 @@ reads the store's identifier from its commit records, deletes every KEK of that 
 the file. Only this store's KEKs are touched.
 
 The file is the carrier's log (Silica spec §16.4.11): 4096-byte blocks, each a 16-byte header and then records of
-length (4 bytes), sequence number (8), CRC-32C (4) and payload, all big-endian. A commit's payload is 34 bytes:
-version 1, kind 17, the generation (8), handle 0 (8), the store's identifier (16).
+length (4 bytes), sequence number (8), CRC-32C (4) and payload, all big-endian. A commit's payload begins with
+version 1, kind 17, the generation (8), handle 0 (8) and the store's identifier (16): 34 bytes in a store that
+v0.2 wrote, and 142 or more with its seal (docs/key-store.md, "The log").
 """
 import os
 import subprocess
@@ -36,7 +37,7 @@ def commits(data):
             if at + 16 + length > start + BLOCK:
                 break
             payload = data[at + 16:at + 16 + length]
-            if length == 34 and payload[0] == 1 and payload[1] == 17:
+            if (length == 34 or length >= 142) and payload[0] == 1 and payload[1] == 17:
                 yield int.from_bytes(payload[2:10], "big"), payload[18:34]
             at += 16 + length
 

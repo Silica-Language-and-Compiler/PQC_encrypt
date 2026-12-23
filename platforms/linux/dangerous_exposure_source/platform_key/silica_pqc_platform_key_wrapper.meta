@@ -35,3 +35,9 @@ wrapper silica_pqc_kek_word {
     result: "tagged_result"
     error_domain: "dangerous_pqc_platform_key"
 }
+
+wrapper silica_pqc_kek_seal_unsealed {
+    symbol: "silica_pqc_kek_seal_unsealed"
+    result: "tagged_result"
+    error_domain: "dangerous_pqc_platform_key"
+}

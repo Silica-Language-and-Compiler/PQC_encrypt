@@ -1,10 +1,21 @@
 /* PQC_encrypt: the platform-held key-encryption key (KEK) of the key store, macOS.
 
    The KEK is 32 random bytes made by the system's random source and kept in the login Keychain as a
-   generic-password item (service "PQC_encrypt key store", account = the name Silica gives), marked
-   usable on this device only. Silica never supplies a KEK. It reads one back as four 64-bit words
-   (silica_pqc_kek_word), so the key never passes through a heap string; the thread's copy is wiped
-   when the fourth word is read, by silica_pqc_kek_wipe, and whenever a call fails.
+   generic-password item (service "PQC_encrypt key store", account = the name Silica gives). Silica never
+   supplies a KEK. It reads one back as four 64-bit words (silica_pqc_kek_word), so the key never passes
+   through a heap string; the thread's copy is wiped when the fourth word is read, by silica_pqc_kek_wipe,
+   and whenever a call fails.
+
+   Which keychain, and what the item's attributes do (measured 2026-12-22, macOS 27.2; docs/key-store.md,
+   "macOS"). An item is asked for as never synchronised (kSecAttrSynchronizable false) and as usable on this
+   device only, while it is unlocked (kSecAttrAccessibleWhenUnlockedThisDeviceOnly). The login keychain is a
+   file keychain, which takes both attributes and records neither: it synchronises no item, and it is itself
+   a file (~/Library/Keychains/login.keychain-db) that a backup copies and restores, with every KEK that was
+   in it. Only the data-protection keychain (kSecUseDataProtectionKeychain) keeps an item on the device and
+   out of backups, and it refuses a program that is not signed with a keychain-access-group or application
+   identifier entitlement (errSecMissingEntitlement, -34018), as a program built by tools/build_app.sh is
+   not. So the item stays in the login keychain, and a destroyed KEK is gone from this keychain but not from
+   a backup of it.
 
    Every answer is the Fifi tagged result { tag, value, error_code }: tag 0 ok, 1 error (the
    Security framework's OSStatus in error_code), 2 no such item. */
@@ -75,6 +86,8 @@ silica_pqc_tagged silica_pqc_kek_create(const uint8_t *name_ptr, uint64_t name_l
     CFMutableDictionaryRef q = query_for(name_ptr, name_len);
     CFDataRef data = CFDataCreate(NULL, kek, 32);
     CFDictionarySetValue(q, kSecValueData, data);
+    /* Never synchronised, and for this device only. The login keychain records neither (the header). */
+    CFDictionarySetValue(q, kSecAttrSynchronizable, kCFBooleanFalse);
     CFDictionarySetValue(q, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly);
     OSStatus s = SecItemAdd(q, NULL);
     CFRelease(data);
@@ -98,6 +111,25 @@ silica_pqc_tagged silica_pqc_kek_wipe(int64_t unused) {
     (void)unused;
     wipe();
     return ok(0);
+}
+
+/* Whether this program may seal a store that has no seal, one that v0.2 of the extension wrote: value 1 when it
+   was built to (tools/build_app.sh with PQC_SEAL_UNSEALED_STORE=1), 0 otherwise. The key store asks when it
+   reads a store whose commit has no seal; a program not built so refuses that store (docs/key-store.md, "A
+   store that v0.2 wrote"). It is a choice of the build, not of the environment or of a file, so whoever can
+   write the store cannot make it. */
+silica_pqc_tagged silica_pqc_kek_seal_unsealed(int64_t unused) {
+    (void)unused;
+#ifdef PQC_SEAL_UNSEALED_STORE
+    return ok(1);
+#else
+#ifdef PQC_KEK_TEST_HOOKS
+    /* A test build only (make key_store_kat): PQC_KEK_TEST_SEAL_UNSEALED in the environment stands for that
+       build, so one test program shows both. No other build has this code. */
+    if (getenv("PQC_KEK_TEST_SEAL_UNSEALED")) return ok(1);
+#endif
+    return ok(0);
+#endif
 }
 
 /* Whether the Keychain holds an item named `name`: errSecSuccess when it does, errSecItemNotFound when it does

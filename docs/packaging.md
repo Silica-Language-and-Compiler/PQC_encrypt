@@ -175,6 +175,20 @@ group's helper asks each store to give each of its owners their records back, ki
    where no TPM 2.0 answers; such a machine runs a software TPM, names it in `PQC_TPM_TCTI`, and builds with
    `PQC_TPM_TCTI_FROM_ENV=1`, without which a program does not read that variable (docs/key-store.md).
 
+   **Moving a v0.2 store to v0.3.** v0.3 seals every commit of the store and refuses a store with no seal. To keep
+   the identities a v0.2 program kept, build the program once with `PQC_SEAL_UNSEALED_STORE=1 tools/build_app.sh`,
+   run it once (it reads the old store and seals it before anything else), then build it again without the
+   variable and deploy that build. A migration build takes any unsealed store as genuine for as long as it runs:
+   never deploy one (docs/key-store.md).
+
+   | Build variable | Who sets it | What it does |
+   |---|---|---|
+   | `PQC_TPM_TCTI_FROM_ENV=1` | tests, and machines with no TPM (Linux) | the program reads which TPM to use from `PQC_TPM_TCTI` |
+   | `PQC_KEK_TEST_HOOKS=1` | `make key_store_kat` and `make partner_actor_kat` only | the platform wrapper's test hooks (a destroy that fails) |
+   | `PQC_SEAL_UNSEALED_STORE=1` | a one-time migration from v0.2 | the store seals an unsealed store when it loads it |
+
+   A production program is built with none of them.
+
 2. **Start the extension, then wait for it.** Register the failure reporter first, whichever way you start it.
 
    **Why not `PqcEncrypt@start()`.** Silica lets no program call into a `dangerous_` module except from an FFI
@@ -261,7 +275,7 @@ The buffer functions are called as `module@function`. Two rules of the current c
 |---|---|
 | `key_actor_kat`, `kem_actor_kat`, `signer_actor_kat`, `session_actor_kat` | A program starts the extension's root and waits with `PqcReady`, reaches the key-holding actors by message and gets right answers; keys are established, derived and used by handle and never leave the extension. |
 | `actor_kat` | A program makes the extension a child of its own supervisor with `add_child`, restarts the extension's root, and then gets every answer right: the restarted root attached its groups again. |
-| `key_store_kat` | macOS and Linux: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run four times on one store); a forget whose key-encryption key the platform does not destroy is answered `:pqc_key_store_not_erased`, and the store is in use again after the next start. |
+| `key_store_kat` | macOS and Linux: identities and ML-DSA-87 key pairs kept in the key store survive the program, and a forgotten one stays forgotten (one program run nine times on one store); a store whose file was changed, or that has no seal, is refused; a forget whose key-encryption key the platform does not destroy is answered `:pqc_key_store_not_erased`, and the store is in use again after the next start. |
 | `hosted_private_check` | The compiler refuses a direct call to a buffer function in the hosted package. |
 | `package_check` | Two Nucleo packages compile with the Nucleo cross compiler: `pqc_aes256_gcm` alone, and every actor with function modules beside it. Nothing is linked or run on a board. Not part of `make test`: the Nucleo is not currently supported (README, "Supported platforms"). |
 
