@@ -37,18 +37,18 @@ Items 1, 5, 6 and 7 are merged in Silica main (PR #107), and the published compi
 | 22 | Defect: a Nucleo flash run sometimes restarts part-way | Defect | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not investigated |
 | 23 | Key-grade `random_bytes` on the ESP32-S3 | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not started (asked 2026-12-10) |
 | 24 | A storage carrier on the boards (`:flash_region`) | Board | **No longer needed** (2026-12-23): boards are not supported (16 MB minimum). Was: Not started (asked 2026-12-10) |
-| 25 | Buffer to string and string to buffer | Should have | **No longer needed** (2026-12-23): worked around in PQC (tools/gen_strings.py); the memory growth it avoided mattered only on the boards. Was: Planned (not started) |
+| 25 | Buffer to string and string to buffer | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/gen_strings.py; the memory growth it avoided mattered only on the boards), and requests to Silica stopped 2026-12-17. Was: Planned (not started) |
 | 26 | A buffer parameter that takes a buffer of any length | Should have | Done — merged (PR #121), spec §4.4.4; not yet used here |
-| 27 | The compiler links a storage medium's foreign wrappers itself | Should have | **No longer needed** (2026-12-23): worked around: tools/build_app.sh builds and links Silica's own store archive. Was: Not started (asked 2026-12-11) |
+| 27 | The compiler links a storage medium's foreign wrappers itself | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/build_app.sh builds and links Silica's own store archive), and requests to Silica stopped 2026-12-17. Was: Not started (asked 2026-12-11) |
 | 28 | A store carrier whose owner has ended gives its medium back | Should have | Not started (asked 2026-12-11) |
 | 29 | A trim that overwrites what it releases | Should have | **No longer needed** (2026-12-23): it was for a board's flash with no platform key; on hosts the key store erases by re-wrapping under a new key-encryption key. Was: Not started (asked 2026-12-11) |
-| 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | **No longer needed** (2026-12-23): worked around in PQC (tools/package.py adds every child with add_child). Was: Found 2026-12-11; worked around in PQC |
-| 31 | Reserved names that the keyword list does not name | Should have | **No longer needed** (2026-12-23): worked around in PQC (the names were changed). Was: Found 2026-12-12 |
-| 32 | A list literal as a call argument | Should have | **No longer needed** (2026-12-23): worked around in PQC (cat2 to cat8 in lib/partner/pqc_frames.silica). Was: Found 2026-12-12 |
+| 30 | Defect: adding a `:dangerous` child to a supervisor with `init` children damages its table | Defect | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/package.py adds every child with add_child), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-11; worked around in PQC |
+| 31 | Reserved names that the keyword list does not name | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (the names were changed), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 |
+| 32 | A list literal as a call argument | Should have | **No longer needed** (2026-12-23): asked, no answer; worked around when found (cat2 to cat8 in lib/partner/pqc_frames.silica), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 |
 | 33 | Compile time grows with the square of a file's size | Defect | Done — fixed (PR #130 and the constant-time copy-out), in v0.1.6 |
 | 34 | A dangerous actor's thread refused on Linux when static TLS exceeds its stack | Defect | Done — fixed (PR #136), in v0.1.6 |
 | 15 | Defect: a function named `m` aborts at startup | Defect | Fixed — merged (PR #107) |
-| 16 | Defect: library build output lands beside the sources | Defect | **No longer needed** (2026-12-23): worked around: tools/board_test.sh and tools/build_app.sh keep each build's output apart. Was: Planned (not started) |
+| 16 | Defect: library build output lands beside the sources | Defect | **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/board_test.sh and tools/build_app.sh keep each build's output apart), and requests to Silica stopped 2026-12-17. Was: Planned (not started) |
 | 17 | Defect: project Makefiles do not link on macOS | Defect | Fixed — merged (PR #107) |
 | 18 | Buffer XOR builtin | Should have | Done — merged (PR #116), as `xor_buf` |
 | 19 | Constant-time buffer equality builtin | Must have | Done — merged (PR #113), as `con_time_buf_eq` |
@@ -269,7 +269,7 @@ The board AES computes its S-box as a Boolean circuit with no table (`con_time_f
 
 ### 25. Buffer to string and string to buffer
 
-**Status:** **No longer needed** (2026-12-23): worked around in PQC (tools/gen_strings.py); the memory growth it avoided mattered only on the boards. Was: Not started (asked for 2026-12-10).
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/gen_strings.py; the memory growth it avoided mattered only on the boards), and requests to Silica stopped 2026-12-17. Was: Not started (asked for 2026-12-10).
 
 **Why:** An actor's message carries bytes as a string, and the algorithms work on buffers, so every request to the extension's actors copies a string into a buffer and every answer copies a buffer into a string: keys of 1,568 to 4,896 bytes, ciphertexts, signatures of 4,627 bytes. String to buffer is one `byte_at` and one `write_buf` per byte, which allocates nothing. Buffer to string has only `bytes_of(List[int64, S])` and `join_bytes(List[string, S])`. A list of every byte, built by tail recursion, keeps each step's allocations until the recursion returns (§15.1.2.2, "Tail loops"), so its memory grows with the square of the length. That ran the Nucleo out of memory on a 1,568-byte key (item 13). PQC now builds each string as a balanced tree of 16-byte pieces joined in pairs (`tools/gen_strings.py`): correct, but about 60 generated functions for what is one copy.
 
@@ -291,7 +291,7 @@ Both should declare `transport` beside `mem(S)`, like `bytes_of`. A string made 
 
 ### 27. The compiler links a storage medium's foreign wrappers itself
 
-**Status:** **No longer needed** (2026-12-23): worked around: tools/build_app.sh builds and links Silica's own store archive. Was: Not started (asked 2026-12-11).
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/build_app.sh builds and links Silica's own store archive), and requests to Silica stopped 2026-12-17. Was: Not started (asked 2026-12-11).
 
 **Why:** The key store (docs/key-store.md) keeps its records on a host in a `(:backing)` store. A program that declares one compiles only if it lists `dangerous_store_backing_carrier`, `dangerous_store`, `storelog` and `Carrier` in its `silica.config`. It must also place `silica_store_wrapper.meta` under `dangerous_exposure_source/sockets/` and build `libsilica_store.a` from Silica's own `compiler/stdlib/net/silica_store.c`, which it then links itself. The owner's rule for PQC_encrypt is that it brings no C library of its own for a storage medium. `tools/build_app.sh` now builds Silica's archive from Silica's source and links it, which is Silica's work done in this repository.
 
@@ -470,7 +470,7 @@ The program compiles, then aborts with `[silica] abort: stack reservation failed
 
 ### 16. Library modules write build output beside their sources
 
-**Status:** **No longer needed** (2026-12-23): worked around: tools/board_test.sh and tools/build_app.sh keep each build's output apart. Was: Tested.
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/board_test.sh and tools/build_app.sh keep each build's output apart), and requests to Silica stopped 2026-12-17. Was: Tested.
 
 A module listed in `silica.config` by a path outside the application, such as `../lib/pqc_sha512.silica`, gets its `.sams` and `.iface` files written into that library directory. A library shared by several applications then collects build output from all of them, and two applications built at the same time can overwrite each other's files.
 
@@ -502,7 +502,7 @@ With `project_makefiles/Makefile` as shipped, linking on macOS fails with `Undef
 
 ### 30. Adding a `:dangerous` child to a supervisor that has `init` children damages its table
 
-**Status:** **No longer needed** (2026-12-23): worked around in PQC (tools/package.py adds every child with add_child). Was: Found 2026-12-11 (macOS, compiler 999920); worked around in PQC.
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (tools/package.py adds every child with add_child), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-11 (macOS, compiler 999920); worked around in PQC.
 
 **Why:** The key store is a `:dangerous` child (an FFI worker) of the group `PqcKeys`, added with `add_child` from a helper that the group's `init` starts. When that supervisor also has children listed in `init`, the `add_child` answers `:child_started`. But about two times in three the supervisor's table is damaged from then on:
 - `:get_child` for an `init` child answers a `child_info` whose `id` is an atom no child has (`efficiency`), and the reference is another child's.
@@ -518,7 +518,7 @@ Waiting 200 ms before the next call to the supervisor changes nothing. With the 
 
 ### 31. Reserved names that the keyword list does not name
 
-**Status:** **No longer needed** (2026-12-23): worked around in PQC (the names were changed). Was: Found 2026-12-12 (compiler 999889); still so in the specification of Silica main 2c25dbdbc2.
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (the names were changed), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 (compiler 999889); still so in the specification of Silica main 2c25dbdbc2.
 
 **Why:** `link` as a record field name and `bytes` as a parameter name are rejected with parse errors, but neither is in the keyword list (§2.2.1), and §3.10.5 says only that a reserved word is E1058 or E1059. The partner actor had to rename them (`route`, `body`) by trial and error.
 
@@ -528,7 +528,7 @@ Waiting 200 ms before the next call to the supervisor changes nothing. With the 
 
 ### 32. A list literal as a call argument
 
-**Status:** **No longer needed** (2026-12-23): worked around in PQC (cat2 to cat8 in lib/partner/pqc_frames.silica). Was: Found 2026-12-12 (compiler 999889).
+**Status:** **No longer needed** (2026-12-23): asked, no answer; worked around when found (cat2 to cat8 in lib/partner/pqc_frames.silica), and requests to Silica stopped 2026-12-17. Was: Found 2026-12-12 (compiler 999889).
 
 **Why:** `f([a, b, c])` is E2005, "cannot infer concrete type", although the parameter's type is `List[string, mem(normal)]`. `lib/partner/pqc_frames.silica` has fixed-arity helpers `cat2` to `cat8` only to bind the list to a typed name first.
 
