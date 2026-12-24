@@ -63,45 +63,48 @@ fn print_byte(b: uint8) -> int64 {
     end
 }
 
-fn hex_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), i: int64) -> atom {
+fn hex_1568(o_p: (region(L, normal), buf(L, normal, uint8, 1568)), i: int64) -> atom {
     case i >= 1568 of {
         true -> :pqc_done;
-        false -> hex_1568(r, o, i + print_byte(byte_1568(r, o, i)))
+        false -> hex_1568(o_p, i + print_byte(byte_1568(o_p, i)))
     }
 }
 
-fn byte_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), i: int64) -> uint8 {
+fn byte_1568(o_p: (region(L, normal), buf(L, normal, uint8, 1568)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 1568)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
     end
 }
 
-fn hex_3168(r: region(L, normal), o: buf(L, normal, uint8, 3168), i: int64) -> atom {
+fn hex_3168(o_p: (region(L, normal), buf(L, normal, uint8, 3168)), i: int64) -> atom {
     case i >= 3168 of {
         true -> :pqc_done;
-        false -> hex_3168(r, o, i + print_byte(byte_3168(r, o, i)))
+        false -> hex_3168(o_p, i + print_byte(byte_3168(o_p, i)))
     }
 }
 
-fn byte_3168(r: region(L, normal), o: buf(L, normal, uint8, 3168), i: int64) -> uint8 {
+fn byte_3168(o_p: (region(L, normal), buf(L, normal, uint8, 3168)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 3168)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
     end
 }
 
-fn hex_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> atom {
+fn hex_32(o_p: (region(L, normal), buf(L, normal, uint8, 32)), i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> hex_32(r, o, i + print_byte(byte_32(r, o, i)))
+        false -> hex_32(o_p, i + print_byte(byte_32(o_p, i)))
     }
 }
 
-fn byte_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> uint8 {
+fn byte_32(o_p: (region(L, normal), buf(L, normal, uint8, 32)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 32)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
@@ -109,19 +112,20 @@ fn byte_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> uint
 }
 
 // byte i = (m * i + a) mod 256, for bytes from .. from + count - 1.
-fn fill_64(r: region(L, normal), o: buf(L, normal, uint8, 64), from: int64, count: int64, m: int64, a: int64) -> atom {
-    fill_64_from(r, o, from, 0, count, { m: m, a: a })
+fn fill_64(o_p: (region(L, normal), buf(L, normal, uint8, 64)), from: int64, count: int64, m: int64, a: int64) -> atom {
+    fill_64_from(o_p, from, 0, count, { m: m, a: a })
 }
 
-fn fill_64_from(r: region(L, normal), o: buf(L, normal, uint8, 64), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
+fn fill_64_from(o_p: (region(L, normal), buf(L, normal, uint8, 64)), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
     case i >= count of {
         true -> :pqc_done;
-        false -> fill_64_from(r, o, from, i + put_64(r, o, from + i, pqc_numbers@u8_of((p.m * i + p.a) % 256)), count, p)
+        false -> fill_64_from(o_p, from, i + put_64(o_p, from + i, pqc_numbers@u8_of((p.m * i + p.a) % 256)), count, p)
     }
 }
 
-fn put_64(r: region(L, normal), o: buf(L, normal, uint8, 64), i: int64, v: uint8) -> int64 {
+fn put_64(o_p: (region(L, normal), buf(L, normal, uint8, 64)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 64)) <- o_p;
         _: atom <- write_buf(o, i, v)
     produces
         pure 1
@@ -129,19 +133,20 @@ fn put_64(r: region(L, normal), o: buf(L, normal, uint8, 64), i: int64, v: uint8
 }
 
 // byte i = (m * i + a) mod 256, for bytes from .. from + count - 1.
-fn fill_32(r: region(L, normal), o: buf(L, normal, uint8, 32), from: int64, count: int64, m: int64, a: int64) -> atom {
-    fill_32_from(r, o, from, 0, count, { m: m, a: a })
+fn fill_32(o_p: (region(L, normal), buf(L, normal, uint8, 32)), from: int64, count: int64, m: int64, a: int64) -> atom {
+    fill_32_from(o_p, from, 0, count, { m: m, a: a })
 }
 
-fn fill_32_from(r: region(L, normal), o: buf(L, normal, uint8, 32), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
+fn fill_32_from(o_p: (region(L, normal), buf(L, normal, uint8, 32)), from: int64, i: int64, count: int64, p: { m: int64, a: int64 }) -> atom {
     case i >= count of {
         true -> :pqc_done;
-        false -> fill_32_from(r, o, from, i + put_32(r, o, from + i, pqc_numbers@u8_of((p.m * i + p.a) % 256)), count, p)
+        false -> fill_32_from(o_p, from, i + put_32(o_p, from + i, pqc_numbers@u8_of((p.m * i + p.a) % 256)), count, p)
     }
 }
 
-fn put_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+fn put_32(o_p: (region(L, normal), buf(L, normal, uint8, 32)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 32)) <- o_p;
         _: atom <- write_buf(o, i, v)
     produces
         pure 1
@@ -161,8 +166,9 @@ fn label(what: string, seed: int64, message: int64, part: string) -> atom {
     end
 }
 
-fn flip_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), at: int64, bits: uint8) -> atom {
+fn flip_1568(o_p: (region(L, normal), buf(L, normal, uint8, 1568)), at: int64, bits: uint8) -> atom {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 1568)) <- o_p;
         _: atom <- write_buf(o, at, read_buf(o, at) bxor bits)
     produces
         pure :pqc_done
@@ -170,8 +176,9 @@ fn flip_1568(r: region(L, normal), o: buf(L, normal, uint8, 1568), at: int64, bi
 }
 
 // Sets the first 12-bit coefficient of an encapsulation key to 4095, which is not below q.
-fn make_first_coefficient_4095(r: region(L, normal), o: buf(L, normal, uint8, 1568)) -> atom {
+fn make_first_coefficient_4095(o_p: (region(L, normal), buf(L, normal, uint8, 1568))) -> atom {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 1568)) <- o_p;
         _: atom <- write_buf(o, 0, 255);
         _: atom <- write_buf(o, 1, read_buf(o, 1) bor 15)
     produces
@@ -179,8 +186,9 @@ fn make_first_coefficient_4095(r: region(L, normal), o: buf(L, normal, uint8, 15
     end
 }
 
-fn flip_3168(r: region(L, normal), o: buf(L, normal, uint8, 3168), at: int64, bits: uint8) -> atom {
+fn flip_3168(o_p: (region(L, normal), buf(L, normal, uint8, 3168)), at: int64, bits: uint8) -> atom {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 3168)) <- o_p;
         _: atom <- write_buf(o, at, read_buf(o, at) bxor bits)
     produces
         pure :pqc_done
@@ -194,12 +202,12 @@ fn one_case(seed_step: int64, message_step: int64) -> atom {
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         seed: buf(LD, normal, uint8, 64) <- alloc_buf(rd, 64);
-        _: atom <- fill_64(rd, seed, 0, 32, seed_step, 1);
-        _: atom <- fill_64(rd, seed, 32, 32, seed_step, 7);
+        _: atom <- fill_64((rd, seed), 0, 32, seed_step, 1);
+        _: atom <- fill_64((rd, seed), 32, 32, seed_step, 7);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         m: buf(LM, normal, uint8, 32) <- alloc_buf(rm, 32);
-        _: atom <- fill_32(rm, m, 0, 32, message_step, 5);
+        _: atom <- fill_32((rm, m), 0, 32, message_step, 5);
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
@@ -213,53 +221,53 @@ fn one_case(seed_step: int64, message_step: int64) -> atom {
         rs: region(LS, normal) <- alloc_region(normal);
         ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
 
-        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
+        _: atom <- pqc_mlkem1024@keygen_from_seed((rd, seed), (re, ek), (rk, dk));
         _: atom <- label("keygen", seed_step, message_step, " ek ");
-        _: atom <- hex_1568(re, ek, 0);
+        _: atom <- hex_1568((re, ek), 0);
         println("");
         _: atom <- label("keygen", seed_step, message_step, " dk ");
-        _: atom <- hex_3168(rk, dk, 0);
+        _: atom <- hex_3168((rk, dk), 0);
         println("");
 
-        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
+        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed((re, ek), (rm, m), (rx, ct), (rs, ss));
         _: atom <- label("encaps", seed_step, message_step, " ");
         print(atom_name(sealed));
         print(" ct ");
-        _: atom <- hex_1568(rx, ct, 0);
+        _: atom <- hex_1568((rx, ct), 0);
         println("");
         _: atom <- label("encaps", seed_step, message_step, " key ");
-        _: atom <- hex_32(rs, ss, 0);
+        _: atom <- hex_32((rs, ss), 0);
         println("");
 
-        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
         _: atom <- label("decaps", seed_step, message_step, " ");
         print(atom_name(opened));
         print(" key ");
-        _: atom <- hex_32(rs, ss, 0);
+        _: atom <- hex_32((rs, ss), 0);
         println("");
 
-        _: atom <- flip_1568(rx, ct, 0, 1);
-        rejected: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- flip_1568((rx, ct), 0, 1);
+        rejected: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
         _: atom <- label("decaps", seed_step, message_step, " ");
         print(atom_name(rejected));
         print(" altered ciphertext key ");
-        _: atom <- hex_32(rs, ss, 0);
+        _: atom <- hex_32((rs, ss), 0);
         println("");
 
-        good_check: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key(re, ek);
+        good_check: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key((re, ek));
         _: atom <- label("check", seed_step, message_step, " ");
         println(atom_name(good_check));
 
-        _: atom <- make_first_coefficient_4095(re, ek);
-        bad_ek: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
+        _: atom <- make_first_coefficient_4095((re, ek));
+        bad_ek: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed((re, ek), (rm, m), (rx, ct), (rs, ss));
         _: atom <- label("encaps", seed_step, message_step, " first coefficient made 4095: ");
         println(atom_name(bad_ek));
-        bad_check: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key(re, ek);
+        bad_check: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key((re, ek));
         _: atom <- label("check", seed_step, message_step, " first coefficient made 4095: ");
         println(atom_name(bad_check));
 
-        _: atom <- flip_3168(rk, dk, 3104, 1);
-        bad_dk: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- flip_3168((rk, dk), 3104, 1);
+        bad_dk: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
         _: atom <- label("decaps", seed_step, message_step, " stored hash altered: ");
         println(atom_name(bad_dk))
     produces
@@ -281,10 +289,10 @@ fn each_case(cases: List[{ seed: int64, message: int64 }, mem(normal)]) -> atom 
     }
 }
 
-fn same_32(ra: region(LA, normal), a: buf(LA, normal, uint8, 32), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), i: int64, differing: int64) -> boolean {
+fn same_32(a_p: (region(LA, normal), buf(LA, normal, uint8, 32)), ss_p: (region(LS, normal), buf(LS, normal, uint8, 32)), i: int64, differing: int64) -> boolean {
     case i >= 32 of {
         true -> differing == 0;
-        false -> same_32(ra, a, rs, ss, i + 1, differing + differs(byte_32(ra, a, i), byte_32(rs, ss, i)))
+        false -> same_32(a_p, ss_p, i + 1, differing + differs(byte_32(a_p, i), byte_32(ss_p, i)))
     }
 }
 
@@ -313,26 +321,26 @@ fn random_round_trip() -> atom {
         LA: lifetime <- fresh_lifetime();
         ra: region(LA, normal) <- alloc_region(normal);
         theirs: buf(LA, normal, uint8, 32) <- alloc_buf(ra, 32);
-        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
-        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps(re, ek, rx, ct, rs, ss);
-        _: atom <- copy_32(rs, ss, ra, theirs, 0);
-        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        _: atom <- pqc_mlkem1024@keygen((re, ek), (rk, dk));
+        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps((re, ek), (rx, ct), (rs, ss));
+        _: atom <- copy_32((rs, ss), (ra, theirs), 0);
+        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
         print("random key pair: encaps ");
         print(atom_name(sealed));
         print(", decaps ");
         print(atom_name(opened));
         print(", same secret: ");
-        _: atom <- print_boolean(same_32(ra, theirs, rs, ss, 0, 0));
+        _: atom <- print_boolean(same_32((ra, theirs), (rs, ss), 0, 0));
         println("")
     produces
         pure :pqc_done
     end
 }
 
-fn copy_32(rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), ra: region(LA, normal), a: buf(LA, normal, uint8, 32), i: int64) -> atom {
+fn copy_32(ss_p: (region(LS, normal), buf(LS, normal, uint8, 32)), a_p: (region(LA, normal), buf(LA, normal, uint8, 32)), i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> copy_32(rs, ss, ra, a, i + put_32(ra, a, i, byte_32(rs, ss, i)))
+        false -> copy_32(ss_p, a_p, i + put_32(a_p, i, byte_32(ss_p, i)))
     }
 }
 

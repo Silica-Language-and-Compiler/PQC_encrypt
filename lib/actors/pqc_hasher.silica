@@ -78,13 +78,13 @@ fn sha384_of(message: string) -> { answer: atom, data: string } {
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(message);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), message, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
-        _: atom <- pqc_sha512@sha384(rm, msg_n, msg, 0, msg_n, ro, out)
+        _: atom <- pqc_sha512@sha384(msg_n, (rm, msg), 0, msg_n, (ro, out))
     produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out48(ro, out) }
+        pure { answer: :pqc_done, data: pqc_strings@text_of_out48((ro, out)) }
     end
 }
 
@@ -94,13 +94,13 @@ fn sha512_of(message: string) -> { answer: atom, data: string } {
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(message);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), message, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_sha512@sha512(rm, msg_n, msg, 0, msg_n, ro, out)
+        _: atom <- pqc_sha512@sha512(msg_n, (rm, msg), 0, msg_n, (ro, out))
     produces
-        pure { answer: :pqc_done, data: pqc_strings@text_of_out64(ro, out) }
+        pure { answer: :pqc_done, data: pqc_strings@text_of_out64((ro, out)) }
     end
 }
 

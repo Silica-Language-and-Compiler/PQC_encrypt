@@ -18,8 +18,8 @@
 // pqc_hkdf: HKDF with SHA-384 or SHA-512, as RFC 5869 defines it (the KDF of TLS 1.3's key schedule).
 //
 // Use
-//   extract_sha384(rk, key_n, salt, rm, msg_n, ikm, ro, prk48)        extract_sha512(... prk64)
-//   expand_sha384(rk, prk48, rm, info_n, info, ro, out_n, out)        expand_sha512(rk, prk64, ...)
+//   extract_sha384(key_n, (rk, salt), msg_n, (rm, ikm), (ro, prk48))        extract_sha512(... prk64)
+//   expand_sha384((rk, prk48), info_n, (rm, info), out_n, (ro, out))        expand_sha512((rk, prk64), ...)
 //
 // extract takes all key_n bytes of salt and all msg_n bytes of ikm; an empty salt (key_n = 0) means a salt
 // of HashLen zero bytes, as RFC 5869 says. expand fills all out_n bytes of out and answers :pqc_done. RFC 5869
@@ -44,16 +44,16 @@
 
 use pqc_numbers, pqc_hmac;
 
-export extract_sha384/8, extract_sha512/8, expand_sha384/8, expand_sha512/8;
+export extract_sha384/5, extract_sha512/5, expand_sha384/5, expand_sha512/5;
 
 // HKDF-Extract with SHA-384: PRK = HMAC-SHA-384(salt, IKM).
-fn extract_sha384(rk: region(LK, normal), key_n: int64, salt: buf(LK, normal, uint8, key_n), rm: region(LM, normal), msg_n: int64, ikm: buf(LM, normal, uint8, msg_n), ro: region(LO, normal), prk: buf(LO, normal, uint8, 48)) -> atom {
-    pqc_hmac@hmac_sha384(rk, key_n, salt, rm, msg_n, ikm, ro, prk)
+fn extract_sha384(key_n: int64, salt_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), msg_n: int64, ikm_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), prk_p: (region(LO, normal), buf(LO, normal, uint8, 48))) -> atom {
+    pqc_hmac@hmac_sha384(key_n, salt_p, msg_n, ikm_p, prk_p)
 }
 
 // HKDF-Extract with SHA-512: PRK = HMAC-SHA-512(salt, IKM).
-fn extract_sha512(rk: region(LK, normal), key_n: int64, salt: buf(LK, normal, uint8, key_n), rm: region(LM, normal), msg_n: int64, ikm: buf(LM, normal, uint8, msg_n), ro: region(LO, normal), prk: buf(LO, normal, uint8, 64)) -> atom {
-    pqc_hmac@hmac_sha512(rk, key_n, salt, rm, msg_n, ikm, ro, prk)
+fn extract_sha512(key_n: int64, salt_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), msg_n: int64, ikm_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), prk_p: (region(LO, normal), buf(LO, normal, uint8, 64))) -> atom {
+    pqc_hmac@hmac_sha512(key_n, salt_p, msg_n, ikm_p, prk_p)
 }
 
 fn hash_len(hash: :pqc_sha512 | :pqc_sha384) -> int64 {
@@ -69,105 +69,113 @@ fn hash_len(hash: :pqc_sha512 | :pqc_sha384) -> int64 {
 //   HashLen .. 2*HashLen-1      the previous block T(i-1)
 //   2*HashLen .. s_n-1          info
 
-fn get_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> uint8 {
+fn get_s(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LS, normal), s: buf(LS, normal, uint8, s_n)) <- s_p;
         v: uint8 <- read_buf(s, i)
     produces
         pure v
     end
 }
 
-fn put_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64, v: uint8) -> int64 {
+fn put_s(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LS, normal), s: buf(LS, normal, uint8, s_n)) <- s_p;
         _: atom <- write_buf(s, i, v)
     produces
         pure 1
     end
 }
 
-fn get_48(r: region(L, normal), b: buf(L, normal, uint8, 48), i: int64) -> uint8 {
+fn get_48(b_p: (region(L, normal), buf(L, normal, uint8, 48)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, 48)) <- b_p;
         v: uint8 <- read_buf(b, i)
     produces
         pure v
     end
 }
 
-fn get_64(r: region(L, normal), b: buf(L, normal, uint8, 64), i: int64) -> uint8 {
+fn get_64(b_p: (region(L, normal), buf(L, normal, uint8, 64)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, 64)) <- b_p;
         v: uint8 <- read_buf(b, i)
     produces
         pure v
     end
 }
 
-fn get_info(ri: region(LI, normal), info_n: int64, info: buf(LI, normal, uint8, info_n), i: int64) -> uint8 {
+fn get_info(info_n: int64, info_p: (region(LI, normal), buf(LI, normal, uint8, info_n)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LI, normal), info: buf(LI, normal, uint8, info_n)) <- info_p;
         v: uint8 <- read_buf(info, i)
     produces
         pure v
     end
 }
 
-fn put_key(rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n), i: int64, v: uint8) -> int64 {
+fn put_key(key_n: int64, key_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), key: buf(LK, normal, uint8, key_n)) <- key_p;
         _: atom <- write_buf(key, i, v)
     produces
         pure 1
     end
 }
 
-fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: uint8) -> int64 {
+fn put_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, i, v)
     produces
         pure 1
     end
 }
 
-fn put_out(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64, v: uint8) -> int64 {
+fn put_out(out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), out: buf(LO, normal, uint8, out_n)) <- out_p;
         _: atom <- write_buf(out, i, v)
     produces
         pure 1
     end
 }
 
-fn copy_prk48(rp: region(LP, normal), prk: buf(LP, normal, uint8, 48), rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
+fn copy_prk48(prk_p: (region(LP, normal), buf(LP, normal, uint8, 48)), s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> atom {
     case i >= 48 of {
         true -> :pqc_done;
-        false -> copy_prk48(rp, prk, rs, s_n, s, i + put_s(rs, s_n, s, i, get_48(rp, prk, i)))
+        false -> copy_prk48(prk_p, s_n, s_p, i + put_s(s_n, s_p, i, get_48(prk_p, i)))
     }
 }
 
-fn copy_prk64(rp: region(LP, normal), prk: buf(LP, normal, uint8, 64), rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
+fn copy_prk64(prk_p: (region(LP, normal), buf(LP, normal, uint8, 64)), s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> atom {
     case i >= 64 of {
         true -> :pqc_done;
-        false -> copy_prk64(rp, prk, rs, s_n, s, i + put_s(rs, s_n, s, i, get_64(rp, prk, i)))
+        false -> copy_prk64(prk_p, s_n, s_p, i + put_s(s_n, s_p, i, get_64(prk_p, i)))
     }
 }
 
 // Copies info into s from byte `base` on.
-fn copy_info(ri: region(LI, normal), info_n: int64, info: buf(LI, normal, uint8, info_n), rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), base: int64, i: int64) -> atom {
+fn copy_info(info_n: int64, info_p: (region(LI, normal), buf(LI, normal, uint8, info_n)), s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), base: int64, i: int64) -> atom {
     case i >= info_n of {
         true -> :pqc_done;
-        false -> copy_info(ri, info_n, info, rs, s_n, s, base, i + put_s(rs, s_n, s, base + i, get_info(ri, info_n, info, i)))
+        false -> copy_info(info_n, info_p, s_n, s_p, base, i + put_s(s_n, s_p, base + i, get_info(info_n, info_p, i)))
     }
 }
 
 // Copies s[from .. from+n-1] to key[0 .. n-1].
-fn s_to_key(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), from: int64, rk: region(LK, normal), key_n: int64, key: buf(LK, normal, uint8, key_n), i: int64) -> atom {
+fn s_to_key(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), from: int64, key_n: int64, key_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), i: int64) -> atom {
     case i >= key_n of {
         true -> :pqc_done;
-        false -> s_to_key(rs, s_n, s, from, rk, key_n, key, i + put_key(rk, key_n, key, i, get_s(rs, s_n, s, from + i)))
+        false -> s_to_key(s_n, s_p, from, key_n, key_p, i + put_key(key_n, key_p, i, get_s(s_n, s_p, from + i)))
     }
 }
 
 // Copies s[delta + i] to msg[i] for i = 0 .. msg_n-2 (the last byte of msg is the counter).
-fn s_to_msg_at(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), delta: int64, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
+fn s_to_msg_at(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), delta: int64, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64) -> atom {
     case i >= msg_n - 1 of {
         true -> :pqc_done;
-        false -> s_to_msg_at(rs, s_n, s, delta, rm, msg_n, msg, i + put_msg(rm, msg_n, msg, i, get_s(rs, s_n, s, i + delta)))
+        false -> s_to_msg_at(s_n, s_p, delta, msg_n, msg_p, i + put_msg(msg_n, msg_p, i, get_s(s_n, s_p, i + delta)))
     }
 }
 
@@ -175,10 +183,11 @@ fn s_to_msg_at(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n
 
 // T(i) = HMAC(PRK, T(i-1) || info || i). For i = 1, T(0) is empty. The message is built in a buffer of
 // its own: from s, starting at T(i-1) (or at info when i = 1), then the counter byte.
-fn block_message(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), hl: int64, i: int64, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+fn block_message(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), hl: int64, i: int64, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         first: int64 <- first_byte(hl, i);
-        _: atom <- s_to_msg_at(rs, s_n, s, first, rm, msg_n, msg, 0);
+        _: atom <- s_to_msg_at(s_n, s_p, first, msg_n, msg_p, 0);
         _: atom <- write_buf(msg, msg_n - 1, pqc_numbers@u8_of(i))
     produces
         pure :pqc_done
@@ -198,17 +207,17 @@ fn message_bytes(s_n: int64, hl: int64, i: int64) -> int64 {
 }
 
 // Computes T(i), stores it in s as the new previous block, and copies its first bytes to out. Returns 1.
-fn one_block(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), hash: :pqc_sha512 | :pqc_sha384, i: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> int64 {
+fn one_block(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), hash: :pqc_sha512 | :pqc_sha384, i: int64, out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> int64 {
     case hash of {
-        :pqc_sha512 -> block512(rs, s_n, s, i, ro, out_n, out);
-        :pqc_sha384 -> block384(rs, s_n, s, i, ro, out_n, out)
+        :pqc_sha512 -> block512(s_n, s_p, i, out_n, out_p);
+        :pqc_sha384 -> block384(s_n, s_p, i, out_n, out_p)
     }
 }
 
-fn block512(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> int64 {
+fn block512(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64, out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> int64 {
     sequence
-        _: atom <- t512_into_s(rs, s_n, s, i);
-        _: atom <- s_to_out(rs, s_n, s, ro, out_n, out, (i - 1) * 64, { delta: 64 - (i - 1) * 64, stop: smaller(out_n, i * 64) })
+        _: atom <- t512_into_s(s_n, s_p, i);
+        _: atom <- s_to_out(s_n, s_p, out_n, out_p, (i - 1) * 64, { delta: 64 - (i - 1) * 64, stop: smaller(out_n, i * 64) })
     produces
         pure 1
     end
@@ -216,35 +225,35 @@ fn block512(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), 
 
 // T(i) = HMAC(PRK, message of block i), stored in s as the new previous block. The regions are named LK,
 // LM and LO because pqc_hmac's parameters are (Silica matches lifetime names by name across modules).
-fn t512_into_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
+fn t512_into_s(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> atom {
     sequence proc[mem(normal)]
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key_n: int64 <- 64;
         key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
-        _: atom <- s_to_key(rs, s_n, s, 0, rk, key_n, key, 0);
+        _: atom <- s_to_key(s_n, s_p, 0, key_n, (rk, key), 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- message_bytes(s_n, 64, i);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- block_message(rs, s_n, s, 64, i, rm, msg_n, msg);
+        _: atom <- block_message(s_n, s_p, 64, i, msg_n, (rm, msg));
         LO: lifetime <- fresh_lifetime();
         rt: region(LO, normal) <- alloc_region(normal);
         t: buf(LO, normal, uint8, 64) <- alloc_buf(rt, 64);
-        _: atom <- pqc_hmac@hmac_sha512(rk, key_n, key, rm, msg_n, msg, rt, t);
+        _: atom <- pqc_hmac@hmac_sha512(key_n, (rk, key), msg_n, (rm, msg), (rt, t));
         _: atom <- zeroize(rk, key);
         _: atom <- zeroize(rm, msg);
-        _: atom <- t64_to_s(rt, t, rs, s_n, s, 0);
+        _: atom <- t64_to_s((rt, t), s_n, s_p, 0);
         _: atom <- zeroize(rt, t)
     produces
         pure :pqc_done
     end
 }
 
-fn block384(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> int64 {
+fn block384(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64, out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> int64 {
     sequence
-        _: atom <- t384_into_s(rs, s_n, s, i);
-        _: atom <- s_to_out(rs, s_n, s, ro, out_n, out, (i - 1) * 48, { delta: 48 - (i - 1) * 48, stop: smaller(out_n, i * 48) })
+        _: atom <- t384_into_s(s_n, s_p, i);
+        _: atom <- s_to_out(s_n, s_p, out_n, out_p, (i - 1) * 48, { delta: 48 - (i - 1) * 48, stop: smaller(out_n, i * 48) })
     produces
         pure 1
     end
@@ -252,42 +261,42 @@ fn block384(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), 
 
 // T(i) = HMAC(PRK, message of block i), stored in s as the new previous block. The regions are named LK,
 // LM and LO because pqc_hmac's parameters are (Silica matches lifetime names by name across modules).
-fn t384_into_s(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
+fn t384_into_s(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> atom {
     sequence proc[mem(normal)]
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key_n: int64 <- 48;
         key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
-        _: atom <- s_to_key(rs, s_n, s, 0, rk, key_n, key, 0);
+        _: atom <- s_to_key(s_n, s_p, 0, key_n, (rk, key), 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- message_bytes(s_n, 48, i);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- block_message(rs, s_n, s, 48, i, rm, msg_n, msg);
+        _: atom <- block_message(s_n, s_p, 48, i, msg_n, (rm, msg));
         LO: lifetime <- fresh_lifetime();
         rt: region(LO, normal) <- alloc_region(normal);
         t: buf(LO, normal, uint8, 48) <- alloc_buf(rt, 48);
-        _: atom <- pqc_hmac@hmac_sha384(rk, key_n, key, rm, msg_n, msg, rt, t);
+        _: atom <- pqc_hmac@hmac_sha384(key_n, (rk, key), msg_n, (rm, msg), (rt, t));
         _: atom <- zeroize(rk, key);
         _: atom <- zeroize(rm, msg);
-        _: atom <- t48_to_s(rt, t, rs, s_n, s, 0);
+        _: atom <- t48_to_s((rt, t), s_n, s_p, 0);
         _: atom <- zeroize(rt, t)
     produces
         pure :pqc_done
     end
 }
 
-fn t64_to_s(rt: region(LT, normal), t: buf(LT, normal, uint8, 64), rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
+fn t64_to_s(t_p: (region(LT, normal), buf(LT, normal, uint8, 64)), s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> atom {
     case i >= 64 of {
         true -> :pqc_done;
-        false -> t64_to_s(rt, t, rs, s_n, s, i + put_s(rs, s_n, s, 64 + i, get_64(rt, t, i)))
+        false -> t64_to_s(t_p, s_n, s_p, i + put_s(s_n, s_p, 64 + i, get_64(t_p, i)))
     }
 }
 
-fn t48_to_s(rt: region(LT, normal), t: buf(LT, normal, uint8, 48), rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), i: int64) -> atom {
+fn t48_to_s(t_p: (region(LT, normal), buf(LT, normal, uint8, 48)), s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), i: int64) -> atom {
     case i >= 48 of {
         true -> :pqc_done;
-        false -> t48_to_s(rt, t, rs, s_n, s, i + put_s(rs, s_n, s, 48 + i, get_48(rt, t, i)))
+        false -> t48_to_s(t_p, s_n, s_p, i + put_s(s_n, s_p, 48 + i, get_48(t_p, i)))
     }
 }
 
@@ -301,17 +310,17 @@ fn smaller(a: int64, b: int64) -> int64 {
 // Copies T(i) from s to out: out[j] = s[j + span.delta] for j up to span.stop, which is the end of the
 // block or the end of out, whichever comes first. The two fixed numbers travel as one record because a
 // function takes at most eight parameters.
-fn s_to_out(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), j: int64, span: { delta: int64, stop: int64 }) -> atom {
+fn s_to_out(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n)), j: int64, span: { delta: int64, stop: int64 }) -> atom {
     case j >= span.stop of {
         true -> :pqc_done;
-        false -> s_to_out(rs, s_n, s, ro, out_n, out, j + put_out(ro, out_n, out, j, get_s(rs, s_n, s, j + span.delta)), span)
+        false -> s_to_out(s_n, s_p, out_n, out_p, j + put_out(out_n, out_p, j, get_s(s_n, s_p, j + span.delta)), span)
     }
 }
 
-fn all_blocks(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n), hash: :pqc_sha512 | :pqc_sha384, i: int64, ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> atom {
+fn all_blocks(s_n: int64, s_p: (region(LS, normal), buf(LS, normal, uint8, s_n)), hash: :pqc_sha512 | :pqc_sha384, i: int64, out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> atom {
     case (i - 1) * hash_len(hash) >= out_n of {
         true -> :pqc_done;
-        false -> all_blocks(rs, s_n, s, hash, i + one_block(rs, s_n, s, hash, i, ro, out_n, out), ro, out_n, out)
+        false -> all_blocks(s_n, s_p, hash, i + one_block(s_n, s_p, hash, i, out_n, out_p), out_n, out_p)
     }
 }
 
@@ -319,22 +328,22 @@ fn all_blocks(rs: region(LS, normal), s_n: int64, s: buf(LS, normal, uint8, s_n)
 
 // HKDF-Expand with SHA-384: fills all out_n bytes of out from PRK and info. RFC 5869 allows at most
 // 255 blocks; for a longer out the answer is :pqc_hkdf_output_too_long and out is left untouched.
-fn expand_sha384(rk: region(LK, normal), prk: buf(LK, normal, uint8, 48), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> :pqc_done | :pqc_hkdf_output_too_long {
+fn expand_sha384(prk_p: (region(LK, normal), buf(LK, normal, uint8, 48)), info_n: int64, info_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> :pqc_done | :pqc_hkdf_output_too_long {
     case out_n > 255 * 48 of {
         true -> :pqc_hkdf_output_too_long;
-        false -> expand384(rk, prk, rm, info_n, info, ro, out_n, out)
+        false -> expand384(prk_p, info_n, info_p, out_n, out_p)
     }
 }
 
-fn expand384(rk: region(LK, normal), prk: buf(LK, normal, uint8, 48), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> :pqc_done | :pqc_hkdf_output_too_long {
+fn expand384(prk_p: (region(LK, normal), buf(LK, normal, uint8, 48)), info_n: int64, info_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> :pqc_done | :pqc_hkdf_output_too_long {
     sequence proc[mem(normal)]
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         s_n: int64 <- 96 + info_n;
         s: buf(LS, normal, uint8, s_n) <- alloc_buf(rs, s_n);
-        _: atom <- copy_prk48(rk, prk, rs, s_n, s, 0);
-        _: atom <- copy_info(rm, info_n, info, rs, s_n, s, 96, 0);
-        _: atom <- all_blocks(rs, s_n, s, :pqc_sha384, 1, ro, out_n, out);
+        _: atom <- copy_prk48(prk_p, s_n, (rs, s), 0);
+        _: atom <- copy_info(info_n, info_p, s_n, (rs, s), 96, 0);
+        _: atom <- all_blocks(s_n, (rs, s), :pqc_sha384, 1, out_n, out_p);
         _: atom <- zeroize(rs, s)
     produces
         pure :pqc_done
@@ -343,22 +352,22 @@ fn expand384(rk: region(LK, normal), prk: buf(LK, normal, uint8, 48), rm: region
 
 // HKDF-Expand with SHA-512: fills all out_n bytes of out from PRK and info. RFC 5869 allows at most
 // 255 blocks; for a longer out the answer is :pqc_hkdf_output_too_long and out is left untouched.
-fn expand_sha512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> :pqc_done | :pqc_hkdf_output_too_long {
+fn expand_sha512(prk_p: (region(LK, normal), buf(LK, normal, uint8, 64)), info_n: int64, info_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> :pqc_done | :pqc_hkdf_output_too_long {
     case out_n > 255 * 64 of {
         true -> :pqc_hkdf_output_too_long;
-        false -> expand512(rk, prk, rm, info_n, info, ro, out_n, out)
+        false -> expand512(prk_p, info_n, info_p, out_n, out_p)
     }
 }
 
-fn expand512(rk: region(LK, normal), prk: buf(LK, normal, uint8, 64), rm: region(LM, normal), info_n: int64, info: buf(LM, normal, uint8, info_n), ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n)) -> :pqc_done | :pqc_hkdf_output_too_long {
+fn expand512(prk_p: (region(LK, normal), buf(LK, normal, uint8, 64)), info_n: int64, info_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> :pqc_done | :pqc_hkdf_output_too_long {
     sequence proc[mem(normal)]
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         s_n: int64 <- 128 + info_n;
         s: buf(LS, normal, uint8, s_n) <- alloc_buf(rs, s_n);
-        _: atom <- copy_prk64(rk, prk, rs, s_n, s, 0);
-        _: atom <- copy_info(rm, info_n, info, rs, s_n, s, 128, 0);
-        _: atom <- all_blocks(rs, s_n, s, :pqc_sha512, 1, ro, out_n, out);
+        _: atom <- copy_prk64(prk_p, s_n, (rs, s), 0);
+        _: atom <- copy_info(info_n, info_p, s_n, (rs, s), 128, 0);
+        _: atom <- all_blocks(s_n, (rs, s), :pqc_sha512, 1, out_n, out_p);
         _: atom <- zeroize(rs, s)
     produces
         pure :pqc_done

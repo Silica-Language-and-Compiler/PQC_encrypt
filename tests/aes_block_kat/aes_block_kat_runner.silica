@@ -56,42 +56,46 @@ fn print_byte(v: int64) -> int64 {
 
 // --- the key, the block, and the copy of the previous block ---------------------------------------------------------
 
-fn get_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64) -> int64 {
+fn get_key(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), key: buf(LK, normal, uint8, 32)) <- key_p;
         v: uint8 <- read_buf(key, i)
     produces
         pure pqc_numbers@int_of_u8(v)
     end
 }
 
-fn put_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64, v: int64) -> int64 {
+fn put_key(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), key: buf(LK, normal, uint8, 32)) <- key_p;
         _: atom <- write_buf(key, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
 }
 
-fn get_block(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> int64 {
+fn get_block(block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LB, normal), block: buf(LB, normal, uint8, 16)) <- block_p;
         v: uint8 <- read_buf(block, i)
     produces
         pure pqc_numbers@int_of_u8(v)
     end
 }
 
-fn put_block(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64, v: int64) -> int64 {
+fn put_block(block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LB, normal), block: buf(LB, normal, uint8, 16)) <- block_p;
         _: atom <- write_buf(block, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
 }
 
-fn hex_block(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> atom {
+fn hex_block(block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> atom {
     case i >= 16 of {
         true -> :pqc_done;
-        false -> hex_block(rb, block, i + print_byte(get_block(rb, block, i)))
+        false -> hex_block(block_p, i + print_byte(get_block(block_p, i)))
     }
 }
 
@@ -118,46 +122,46 @@ fn partial(r: int64) -> int64 {
 }
 
 // key = i leading one bits.
-fn key_lead(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64, j: int64) -> atom {
+fn key_lead(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), i: int64, j: int64) -> atom {
     case j >= 32 of {
         true -> :pqc_done;
-        false -> key_lead(rk, key, i, j + put_key(rk, key, j, lead(i, j)))
+        false -> key_lead(key_p, i, j + put_key(key_p, j, lead(i, j)))
     }
 }
 
 // block = i leading one bits.
-fn block_lead(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64, j: int64) -> atom {
+fn block_lead(block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64, j: int64) -> atom {
     case j >= 16 of {
         true -> :pqc_done;
-        false -> block_lead(rb, block, i, j + put_block(rb, block, j, lead(i, j)))
+        false -> block_lead(block_p, i, j + put_block(block_p, j, lead(i, j)))
     }
 }
 
 // key byte j = (m * j + a) mod 256.
-fn key_pattern(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), m: int64, a: int64, j: int64) -> atom {
+fn key_pattern(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), m: int64, a: int64, j: int64) -> atom {
     case j >= 32 of {
         true -> :pqc_done;
-        false -> key_pattern(rk, key, m, a, j + put_key(rk, key, j, m * j + a))
+        false -> key_pattern(key_p, m, a, j + put_key(key_p, j, m * j + a))
     }
 }
 
 // block byte j = (m * j + a) mod 256.
-fn block_pattern(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), m: int64, a: int64, j: int64) -> atom {
+fn block_pattern(block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), m: int64, a: int64, j: int64) -> atom {
     case j >= 16 of {
         true -> :pqc_done;
-        false -> block_pattern(rb, block, m, a, j + put_block(rb, block, j, m * j + a))
+        false -> block_pattern(block_p, m, a, j + put_block(block_p, j, m * j + a))
     }
 }
 
 // --- printing --------------------------------------------------------------------------------------------------------
 
 // "<label> <n> <block>", or "<label> <block>" when n is negative.
-fn report(label: string, n: int64, rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {
+fn report(label: string, n: int64, block_p: (region(LB, normal), buf(LB, normal, uint8, 16))) -> atom {
     sequence proc[device_io]
         print(label);
         print(" ");
         _: atom <- number(n);
-        _: atom <- hex_block(rb, block, 0);
+        _: atom <- hex_block(block_p, 0);
         println("")
     produces
         pure :pqc_done
@@ -181,11 +185,11 @@ fn number_then_space(n: int64) -> atom {
 }
 
 // A fresh key schedule from key, block encrypted under it in place, and the result printed.
-fn one_block(label: string, n: int64, rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {
+fn one_block(label: string, n: int64, cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16))) -> atom {
     sequence
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
-        _: atom <- pqc_aes256_gcm@block_encrypt(rc, cx, rb, block);
-        _: atom <- report(label, n, rb, block)
+        _: atom <- pqc_aes256_gcm@block_key(cx_p, key_p);
+        _: atom <- pqc_aes256_gcm@block_encrypt(cx_p, block_p);
+        _: atom <- report(label, n, block_p)
     produces
         pure :pqc_done
     end
@@ -194,72 +198,72 @@ fn one_block(label: string, n: int64, rc: region(LC, normal), cx: buf(LC, normal
 // --- the cases -------------------------------------------------------------------------------------------------------
 
 // The key all zeros, the block i leading one bits: AESAVS VarTxt.
-fn vartxt(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> atom {
+fn vartxt(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> atom {
     case i > 128 of {
         true -> :pqc_done;
-        false -> vartxt(rc, cx, rk, key, rb, block, i + vartxt_one(rc, cx, rk, key, rb, block, i))
+        false -> vartxt(cx_p, key_p, block_p, i + vartxt_one(cx_p, key_p, block_p, i))
     }
 }
 
-fn vartxt_one(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> int64 {
+fn vartxt_one(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> int64 {
     sequence
-        _: atom <- key_lead(rk, key, 0, 0);
-        _: atom <- block_lead(rb, block, i, 0);
-        _: atom <- one_block("vartxt", i, rc, cx, rk, key, rb, block)
+        _: atom <- key_lead(key_p, 0, 0);
+        _: atom <- block_lead(block_p, i, 0);
+        _: atom <- one_block("vartxt", i, cx_p, key_p, block_p)
     produces
         pure 1
     end
 }
 
 // The block all zeros, the key i leading one bits: AESAVS VarKey.
-fn varkey(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> atom {
+fn varkey(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> atom {
     case i > 256 of {
         true -> :pqc_done;
-        false -> varkey(rc, cx, rk, key, rb, block, i + varkey_one(rc, cx, rk, key, rb, block, i))
+        false -> varkey(cx_p, key_p, block_p, i + varkey_one(cx_p, key_p, block_p, i))
     }
 }
 
-fn varkey_one(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> int64 {
+fn varkey_one(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> int64 {
     sequence
-        _: atom <- key_lead(rk, key, i, 0);
-        _: atom <- block_lead(rb, block, 0, 0);
-        _: atom <- one_block("varkey", i, rc, cx, rk, key, rb, block)
+        _: atom <- key_lead(key_p, i, 0);
+        _: atom <- block_lead(block_p, 0, 0);
+        _: atom <- one_block("varkey", i, cx_p, key_p, block_p)
     produces
         pure 1
     end
 }
 
 // 32 patterned keys and blocks, each with its own key schedule.
-fn patterns(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> atom {
+fn patterns(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> patterns(rc, cx, rk, key, rb, block, i + pattern_one(rc, cx, rk, key, rb, block, i))
+        false -> patterns(cx_p, key_p, block_p, i + pattern_one(cx_p, key_p, block_p, i))
     }
 }
 
-fn pattern_one(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> int64 {
+fn pattern_one(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> int64 {
     sequence
-        _: atom <- key_pattern(rk, key, 2 * i + 1, 7 * i, 0);
-        _: atom <- block_pattern(rb, block, 3, 13 * i, 0);
-        _: atom <- one_block("pattern", i, rc, cx, rk, key, rb, block)
+        _: atom <- key_pattern(key_p, 2 * i + 1, 7 * i, 0);
+        _: atom <- block_pattern(block_p, 3, 13 * i, 0);
+        _: atom <- one_block("pattern", i, cx_p, key_p, block_p)
     produces
         pure 1
     end
 }
 
 // 16 blocks under the one key schedule block_key made: no new schedule between them.
-fn multi(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> atom {
+fn multi(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> atom {
     case i >= 16 of {
         true -> :pqc_done;
-        false -> multi(rc, cx, rb, block, i + multi_one(rc, cx, rb, block, i))
+        false -> multi(cx_p, block_p, i + multi_one(cx_p, block_p, i))
     }
 }
 
-fn multi_one(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), i: int64) -> int64 {
+fn multi_one(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> int64 {
     sequence
-        _: atom <- block_pattern(rb, block, 1, 16 * i, 0);
-        _: atom <- pqc_aes256_gcm@block_encrypt(rc, cx, rb, block);
-        _: atom <- report("multi", i, rb, block)
+        _: atom <- block_pattern(block_p, 1, 16 * i, 0);
+        _: atom <- pqc_aes256_gcm@block_encrypt(cx_p, block_p);
+        _: atom <- report("multi", i, block_p)
     produces
         pure 1
     end
@@ -268,53 +272,55 @@ fn multi_one(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region
 // The AESAVS Monte Carlo test for ECB: round i chains 1000 encryptions under one key; the next key is this key XOR
 // (the 999th ciphertext || the 1000th), and the next plaintext the 1000th ciphertext. prev, in block's region,
 // keeps the ciphertext before the last.
-fn mct(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf(LB, normal, uint8, 16), i: int64) -> atom {
+fn mct(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), prev_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> atom {
     case i >= 10 of {
         true -> :pqc_done;
-        false -> mct(rc, cx, rk, key, rb, block, prev, i + mct_round(rc, cx, rk, key, rb, block, prev, i))
+        false -> mct(cx_p, key_p, block_p, prev_p, i + mct_round(cx_p, key_p, block_p, prev_p, i))
     }
 }
 
-fn mct_round(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf(LB, normal, uint8, 16), i: int64) -> int64 {
+fn mct_round(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), prev_p: (region(LB, normal), buf(LB, normal, uint8, 16)), i: int64) -> int64 {
     sequence
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
-        _: atom <- chained(rc, cx, rb, block, prev, 0);
-        _: atom <- report("mct", i, rb, block);
-        _: atom <- next_key(rk, key, rb, block, prev, 0)
+        _: atom <- pqc_aes256_gcm@block_key(cx_p, key_p);
+        _: atom <- chained(cx_p, block_p, prev_p, 0);
+        _: atom <- report("mct", i, block_p);
+        _: atom <- next_key(key_p, block_p, prev_p, 0)
     produces
         pure 1
     end
 }
 
-fn chained(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf(LB, normal, uint8, 16), j: int64) -> atom {
+fn chained(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), prev_p: (region(LB, normal), buf(LB, normal, uint8, 16)), j: int64) -> atom {
     case j >= 1000 of {
         true -> :pqc_done;
-        false -> chained(rc, cx, rb, block, prev, j + chain_one(rc, cx, rb, block, prev))
+        false -> chained(cx_p, block_p, prev_p, j + chain_one(cx_p, block_p, prev_p))
     }
 }
 
-fn chain_one(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf(LB, normal, uint8, 16)) -> int64 {
+fn chain_one(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), prev_p: (region(LB, normal), buf(LB, normal, uint8, 16))) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LB, normal), block: buf(LB, normal, uint8, 16)) <- block_p;
+        (_: region(LB, normal), prev: buf(LB, normal, uint8, 16)) <- prev_p;
         _: atom <- write_buf_be64(prev, 0, read_buf_be64(block, 0));
         _: atom <- write_buf_be64(prev, 8, read_buf_be64(block, 8));
-        _: atom <- pqc_aes256_gcm@block_encrypt(rc, cx, rb, block)
+        _: atom <- pqc_aes256_gcm@block_encrypt(cx_p, block_p)
     produces
         pure 1
     end
 }
 
 // key[j] ^= prev[j] for j < 16, and block[j - 16] for j >= 16.
-fn next_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf(LB, normal, uint8, 16), j: int64) -> atom {
+fn next_key(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), prev_p: (region(LB, normal), buf(LB, normal, uint8, 16)), j: int64) -> atom {
     case j >= 32 of {
         true -> :pqc_done;
-        false -> next_key(rk, key, rb, block, prev, j + put_key(rk, key, j, xored(get_key(rk, key, j), key_mask(rb, block, prev, j))))
+        false -> next_key(key_p, block_p, prev_p, j + put_key(key_p, j, xored(get_key(key_p, j), key_mask(block_p, prev_p, j))))
     }
 }
 
-fn key_mask(rb: region(LB, normal), block: buf(LB, normal, uint8, 16), prev: buf(LB, normal, uint8, 16), j: int64) -> int64 {
+fn key_mask(block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), prev_p: (region(LB, normal), buf(LB, normal, uint8, 16)), j: int64) -> int64 {
     case j < 16 of {
-        true -> get_block(rb, prev, j);
-        false -> get_block(rb, block, j - 16)
+        true -> get_block(prev_p, j);
+        false -> get_block(block_p, j - 16)
     }
 }
 
@@ -323,24 +329,25 @@ fn xored(a: int64, b: int64) -> int64 {
 }
 
 // Key A, then key B, then key A again, all on one working buffer.
-fn switch_keys(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {
+fn switch_keys(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16))) -> atom {
     sequence
-        _: atom <- key_pattern(rk, key, 3, 9, 0);
-        _: atom <- block_pattern(rb, block, 17, 4, 0);
-        _: atom <- one_block("switch a", -1, rc, cx, rk, key, rb, block);
-        _: atom <- key_pattern(rk, key, 13, 2, 0);
-        _: atom <- block_pattern(rb, block, 17, 4, 0);
-        _: atom <- one_block("switch b", -1, rc, cx, rk, key, rb, block);
-        _: atom <- key_pattern(rk, key, 3, 9, 0);
-        _: atom <- block_pattern(rb, block, 17, 4, 0);
-        _: atom <- one_block("switch a again", -1, rc, cx, rk, key, rb, block)
+        _: atom <- key_pattern(key_p, 3, 9, 0);
+        _: atom <- block_pattern(block_p, 17, 4, 0);
+        _: atom <- one_block("switch a", -1, cx_p, key_p, block_p);
+        _: atom <- key_pattern(key_p, 13, 2, 0);
+        _: atom <- block_pattern(block_p, 17, 4, 0);
+        _: atom <- one_block("switch b", -1, cx_p, key_p, block_p);
+        _: atom <- key_pattern(key_p, 3, 9, 0);
+        _: atom <- block_pattern(block_p, 17, 4, 0);
+        _: atom <- one_block("switch a again", -1, cx_p, key_p, block_p)
     produces
         pure :pqc_done
     end
 }
 
-fn get_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), i: int64) -> int64 {
+fn get_cx(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         v: uint8 <- read_buf(cx, i)
     produces
         pure pqc_numbers@int_of_u8(v)
@@ -348,10 +355,10 @@ fn get_cx(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), i: int64) -> 
 }
 
 // The number of non-zero bytes of cx from i on.
-fn nonzero(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), i: int64, count: int64) -> int64 {
+fn nonzero(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), i: int64, count: int64) -> int64 {
     case i >= 288 of {
         true -> count;
-        false -> nonzero(rc, cx, i + 1, count + one_if_set(get_cx(rc, cx, i)))
+        false -> nonzero(cx_p, i + 1, count + one_if_set(get_cx(cx_p, i)))
     }
 }
 
@@ -363,105 +370,109 @@ fn one_if_set(v: int64) -> int64 {
 }
 
 // After block_key, block_encrypt and block_wipe, every byte of cx must be zero.
-fn wipe_check(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {
+fn wipe_check(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), block_p: (region(LB, normal), buf(LB, normal, uint8, 16))) -> atom {
     sequence proc[device_io]
-        _: atom <- key_pattern(rk, key, 31, 17, 0);
-        _: atom <- block_pattern(rb, block, 7, 1, 0);
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
-        _: atom <- pqc_aes256_gcm@block_encrypt(rc, cx, rb, block);
-        _: atom <- pqc_aes256_gcm@block_wipe(rc, cx);
+        _: atom <- key_pattern(key_p, 31, 17, 0);
+        _: atom <- block_pattern(block_p, 7, 1, 0);
+        _: atom <- pqc_aes256_gcm@block_key(cx_p, key_p);
+        _: atom <- pqc_aes256_gcm@block_encrypt(cx_p, block_p);
+        _: atom <- pqc_aes256_gcm@block_wipe(cx_p);
         print("wipe zero ");
-        _: atom <- print_boolean(nonzero(rc, cx, 0, 0) == 0);
+        _: atom <- print_boolean(nonzero(cx_p, 0, 0) == 0);
         println("")
     produces
         pure :pqc_done
     end
 }
 
-fn put_nonce(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), i: int64, v: int64) -> int64 {
+fn put_nonce(nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) <- nonce_p;
         _: atom <- write_buf(nonce, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
 }
 
-fn nonce_pattern(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), m: int64, a: int64, j: int64) -> atom {
+fn nonce_pattern(nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12)), m: int64, a: int64, j: int64) -> atom {
     case j >= 12 of {
         true -> :pqc_done;
-        false -> nonce_pattern(rn, nonce, m, a, j + put_nonce(rn, nonce, j, m * j + a))
+        false -> nonce_pattern(nonce_p, m, a, j + put_nonce(nonce_p, j, m * j + a))
     }
 }
 
-fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
+fn put_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
 }
 
-fn get_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> int64 {
+fn get_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         v: uint8 <- read_buf(msg, i)
     produces
         pure pqc_numbers@int_of_u8(v)
     end
 }
 
-fn msg_pattern(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), m: int64, a: int64, j: int64) -> atom {
+fn msg_pattern(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), m: int64, a: int64, j: int64) -> atom {
     case j >= msg_n of {
         true -> :pqc_done;
-        false -> msg_pattern(rm, msg_n, msg, m, a, j + put_msg(rm, msg_n, msg, j, m * j + a))
+        false -> msg_pattern(msg_n, msg_p, m, a, j + put_msg(msg_n, msg_p, j, m * j + a))
     }
 }
 
-fn hex_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
+fn hex_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> hex_msg(rm, msg_n, msg, i + print_byte(get_msg(rm, msg_n, msg, i)))
+        false -> hex_msg(msg_n, msg_p, i + print_byte(get_msg(msg_n, msg_p, i)))
     }
 }
 
-fn get_tag(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), i: int64) -> int64 {
+fn get_tag(tag_p: (region(LT, normal), buf(LT, normal, uint8, 16)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LT, normal), tag: buf(LT, normal, uint8, 16)) <- tag_p;
         v: uint8 <- read_buf(tag, i)
     produces
         pure pqc_numbers@int_of_u8(v)
     end
 }
 
-fn hex_tag(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), i: int64) -> atom {
+fn hex_tag(tag_p: (region(LT, normal), buf(LT, normal, uint8, 16)), i: int64) -> atom {
     case i >= 16 of {
         true -> :pqc_done;
-        false -> hex_tag(rt, tag, i + print_byte(get_tag(rt, tag, i)))
+        false -> hex_tag(tag_p, i + print_byte(get_tag(tag_p, i)))
     }
 }
 
 // GCM on the same working buffers after they held a block key schedule: start must set everything up afresh.
-fn gcm_after(rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10), rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {
+fn gcm_after(cx_p: (region(LC, normal), buf(LC, normal, uint8, 288)), gx_p: (region(LC, normal), buf(LC, normal, uint64, 10)), key_p: (region(LK, normal), buf(LK, normal, uint8, 32))) -> atom {
     sequence proc[device_io, mem(normal)]
-        _: atom <- key_pattern(rk, key, 19, 6, 0);
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
+        _: atom <- key_pattern(key_p, 19, 6, 0);
+        _: atom <- pqc_aes256_gcm@block_key(cx_p, key_p);
         LN: lifetime <- fresh_lifetime();
         rn: region(LN, normal) <- alloc_region(normal);
         nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
-        _: atom <- nonce_pattern(rn, nonce, 23, 8, 0);
+        _: atom <- nonce_pattern((rn, nonce), 23, 8, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 32;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- msg_pattern(rm, msg_n, msg, 29, 10, 0);
+        _: atom <- msg_pattern(msg_n, (rm, msg), 29, 10, 0);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
-        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- pqc_aes256_gcm@start(cx_p, gx_p, key_p, (rn, nonce));
+        _: atom <- pqc_aes256_gcm@seal(cx_p, gx_p, msg_n, (rm, msg), (rt, tag));
+        _: atom <- pqc_aes256_gcm@wipe(cx_p, gx_p);
         print("gcm ");
-        _: atom <- hex_msg(rm, msg_n, msg, 0);
+        _: atom <- hex_msg(msg_n, (rm, msg), 0);
         print(" ");
-        _: atom <- hex_tag(rt, tag, 0);
+        _: atom <- hex_tag((rt, tag), 0);
         println("")
     produces
         pure :pqc_done
@@ -482,21 +493,21 @@ fn run(start: int64, state: int64) -> (:no_reply, int64) {
         rb: region(LB, normal) <- alloc_region(normal);
         block: buf(LB, normal, uint8, 16) <- alloc_buf(rb, 16);
         prev: buf(LB, normal, uint8, 16) <- alloc_buf(rb, 16);
-        _: atom <- key_pattern(rk, key, 1, 0, 0);
-        _: atom <- block_pattern(rb, block, 17, 0, 0);
-        _: atom <- one_block("c3", -1, rc, cx, rk, key, rb, block);
-        _: atom <- vartxt(rc, cx, rk, key, rb, block, 1);
-        _: atom <- varkey(rc, cx, rk, key, rb, block, 1);
-        _: atom <- patterns(rc, cx, rk, key, rb, block, 0);
-        _: atom <- key_pattern(rk, key, 5, 1, 0);
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
-        _: atom <- multi(rc, cx, rb, block, 0);
-        _: atom <- key_pattern(rk, key, 7, 3, 0);
-        _: atom <- block_pattern(rb, block, 11, 5, 0);
-        _: atom <- mct(rc, cx, rk, key, rb, block, prev, 0);
-        _: atom <- switch_keys(rc, cx, rk, key, rb, block);
-        _: atom <- wipe_check(rc, cx, rk, key, rb, block);
-        _: atom <- gcm_after(rc, cx, gx, rk, key);
+        _: atom <- key_pattern((rk, key), 1, 0, 0);
+        _: atom <- block_pattern((rb, block), 17, 0, 0);
+        _: atom <- one_block("c3", -1, (rc, cx), (rk, key), (rb, block));
+        _: atom <- vartxt((rc, cx), (rk, key), (rb, block), 1);
+        _: atom <- varkey((rc, cx), (rk, key), (rb, block), 1);
+        _: atom <- patterns((rc, cx), (rk, key), (rb, block), 0);
+        _: atom <- key_pattern((rk, key), 5, 1, 0);
+        _: atom <- pqc_aes256_gcm@block_key((rc, cx), (rk, key));
+        _: atom <- multi((rc, cx), (rb, block), 0);
+        _: atom <- key_pattern((rk, key), 7, 3, 0);
+        _: atom <- block_pattern((rb, block), 11, 5, 0);
+        _: atom <- mct((rc, cx), (rk, key), (rb, block), (rb, prev), 0);
+        _: atom <- switch_keys((rc, cx), (rk, key), (rb, block));
+        _: atom <- wipe_check((rc, cx), (rk, key), (rb, block));
+        _: atom <- gcm_after((rc, cx), (rc, gx), (rk, key));
         _: boolean <- cast_exit(start)
     produces
         pure (:no_reply, state)

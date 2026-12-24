@@ -81,6 +81,7 @@ fn end_line() -> atom {
 BUFFER = """// Buffers of @SIZE@ bytes: write a byte, read a byte, load `count` bytes from a hex string, print bytes i .. count - 1.
 fn put_@T@(@B@, i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, @SIZE@)) <- b_p;
         _: atom <- write_buf(b, i, pqc_numbers@u8_of(v))
     produces
         pure 1
@@ -89,6 +90,7 @@ fn put_@T@(@B@, i: int64, v: int64) -> int64 {
 
 fn get_@T@(@B@, i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, @SIZE@)) <- b_p;
         v: uint8 <- read_buf(b, i)
     produces
         pure pqc_numbers@int_of_u8(v)
@@ -114,9 +116,9 @@ fn show_@T@(@B@, count: int64, i: int64) -> atom {
 def buffer(size):
     """The helpers for buffers of one size: a number, or the name the size is bound to (msg_n, key_n, ...)."""
     if isinstance(size, int):
-        tag, params, args = str(size), f"r: region(L, normal), b: buf(L, normal, uint8, {size})", "r, b"
+        tag, params, args = str(size), f"b_p: (region(L, normal), buf(L, normal, uint8, {size}))", "b_p"
     else:
-        tag, params, args = size[:-2], f"r: region(L, normal), {size}: int64, b: buf(L, normal, uint8, {size})", f"r, {size}, b"
+        tag, params, args = size[:-2], f"{size}: int64, b_p: (region(L, normal), buf(L, normal, uint8, {size}))", f"{size}, b_p"
     return BUFFER.replace("@SIZE@", str(size)).replace("@T@", tag).replace("@B@", params).replace("@A@", args)
 
 

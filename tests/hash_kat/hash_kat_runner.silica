@@ -59,68 +59,73 @@ fn print_byte(b: uint8) -> int64 {
     end
 }
 
-fn byte64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> uint8 {
+fn byte64(out_p: (region(LO, normal), buf(LO, normal, uint8, 64)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), out: buf(LO, normal, uint8, 64)) <- out_p;
         b: uint8 <- read_buf(out, i)
     produces
         pure b
     end
 }
 
-fn byte48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> uint8 {
+fn byte48(out_p: (region(LO, normal), buf(LO, normal, uint8, 48)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), out: buf(LO, normal, uint8, 48)) <- out_p;
         b: uint8 <- read_buf(out, i)
     produces
         pure b
     end
 }
 
-fn byte32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> uint8 {
+fn byte32(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), out: buf(LO, normal, uint8, 32)) <- out_p;
         b: uint8 <- read_buf(out, i)
     produces
         pure b
     end
 }
 
-fn byten(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> uint8 {
+fn byten(out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), out: buf(LO, normal, uint8, out_n)) <- out_p;
         b: uint8 <- read_buf(out, i)
     produces
         pure b
     end
 }
 
-fn hex32(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> atom {
+fn hex32(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> hex32(ro, out, i + print_byte(byte32(ro, out, i)))
+        false -> hex32(out_p, i + print_byte(byte32(out_p, i)))
     }
 }
 
-fn hexn(ro: region(LO, normal), out_n: int64, out: buf(LO, normal, uint8, out_n), i: int64) -> atom {
+fn hexn(out_n: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, out_n)), i: int64) -> atom {
     case i >= out_n of {
         true -> :pqc_done;
-        false -> hexn(ro, out_n, out, i + print_byte(byten(ro, out_n, out, i)))
+        false -> hexn(out_n, out_p, i + print_byte(byten(out_n, out_p, i)))
     }
 }
 
-fn hex64(ro: region(LO, normal), out: buf(LO, normal, uint8, 64), i: int64) -> atom {
+fn hex64(out_p: (region(LO, normal), buf(LO, normal, uint8, 64)), i: int64) -> atom {
     case i >= 64 of {
         true -> :pqc_done;
-        false -> hex64(ro, out, i + print_byte(byte64(ro, out, i)))
+        false -> hex64(out_p, i + print_byte(byte64(out_p, i)))
     }
 }
 
-fn hex48(ro: region(LO, normal), out: buf(LO, normal, uint8, 48), i: int64) -> atom {
+fn hex48(out_p: (region(LO, normal), buf(LO, normal, uint8, 48)), i: int64) -> atom {
     case i >= 48 of {
         true -> :pqc_done;
-        false -> hex48(ro, out, i + print_byte(byte48(ro, out, i)))
+        false -> hex48(out_p, i + print_byte(byte48(out_p, i)))
     }
 }
 
-fn put(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
+fn put(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, i, pqc_numbers@u8_of(v))
     produces
         pure 1
@@ -128,14 +133,14 @@ fn put(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n),
 }
 
 // Fills msg with the pattern (mode 0) or with 'a' (mode 1).
-fn fill(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, mode: int64) -> atom {
+fn fill(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, mode: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> fill(rm, msg_n, msg, i + put(rm, msg_n, msg, i, (1 - mode) * ((7 * i + 3) % 256) + mode * 97), mode)
+        false -> fill(msg_n, msg_p, i + put(msg_n, msg_p, i, (1 - mode) * ((7 * i + 3) % 256) + mode * 97), mode)
     }
 }
 
-fn one_length(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), len: int64) -> int64 {
+fn one_length(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), len: int64) -> int64 {
     sequence proc[device_io, mem(normal)]
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
@@ -144,47 +149,47 @@ fn one_length(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, 
         d32: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
         out_n: int64 <- 200;
         dn: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
-        _: atom <- pqc_sha256@sha256(rm, msg_n, msg, 0, len, ro, d32);
+        _: atom <- pqc_sha256@sha256(msg_n, msg_p, 0, len, (ro, d32));
         print("sha256 p");
         print_int64(len);
         print(" ");
-        _: atom <- hex32(ro, d32, 0);
+        _: atom <- hex32((ro, d32), 0);
         println("");
-        _: atom <- pqc_sha512@sha512(rm, msg_n, msg, 0, len, ro, d64);
+        _: atom <- pqc_sha512@sha512(msg_n, msg_p, 0, len, (ro, d64));
         print("sha512 p");
         print_int64(len);
         print(" ");
-        _: atom <- hex64(ro, d64, 0);
+        _: atom <- hex64((ro, d64), 0);
         println("");
-        _: atom <- pqc_sha512@sha384(rm, msg_n, msg, 0, len, ro, d48);
+        _: atom <- pqc_sha512@sha384(msg_n, msg_p, 0, len, (ro, d48));
         print("sha384 p");
         print_int64(len);
         print(" ");
-        _: atom <- hex48(ro, d48, 0);
+        _: atom <- hex48((ro, d48), 0);
         println("");
-        _: atom <- pqc_keccak@sha3_256(rm, msg_n, msg, 0, len, ro, d32);
+        _: atom <- pqc_keccak@sha3_256(msg_n, msg_p, 0, len, (ro, d32));
         print("sha3_256 p");
         print_int64(len);
         print(" ");
-        _: atom <- hex32(ro, d32, 0);
+        _: atom <- hex32((ro, d32), 0);
         println("");
-        _: atom <- pqc_keccak@sha3_512(rm, msg_n, msg, 0, len, ro, d64);
+        _: atom <- pqc_keccak@sha3_512(msg_n, msg_p, 0, len, (ro, d64));
         print("sha3_512 p");
         print_int64(len);
         print(" ");
-        _: atom <- hex64(ro, d64, 0);
+        _: atom <- hex64((ro, d64), 0);
         println("");
-        _: atom <- pqc_keccak@shake128(rm, msg_n, msg, 0, len, ro, out_n, dn);
+        _: atom <- pqc_keccak@shake128(msg_n, msg_p, 0, len, out_n, (ro, dn));
         print("shake128 p");
         print_int64(len);
         print(" ");
-        _: atom <- hexn(ro, out_n, dn, 0);
+        _: atom <- hexn(out_n, (ro, dn), 0);
         println("");
-        _: atom <- pqc_keccak@shake256(rm, msg_n, msg, 0, len, ro, out_n, dn);
+        _: atom <- pqc_keccak@shake256(msg_n, msg_p, 0, len, out_n, (ro, dn));
         print("shake256 p");
         print_int64(len);
         print(" ");
-        _: atom <- hexn(ro, out_n, dn, 0);
+        _: atom <- hexn(out_n, (ro, dn), 0);
         println("")
     produces
         pure 1
@@ -192,14 +197,14 @@ fn one_length(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, 
 }
 
 // Runs every algorithm on each length in the list, in order.
-fn each_length(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), lengths: List[int64, mem(normal)]) -> atom {
+fn each_length(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), lengths: List[int64, mem(normal)]) -> atom {
     case lengths of {
         []: List[int64, mem(normal)] -> :pqc_done;
         [len: int64, rest: List[int64, mem(normal)]] -> {
             sequence
-                _: int64 <- one_length(rm, msg_n, msg, len)
+                _: int64 <- one_length(msg_n, msg_p, len)
             produces
-                pure each_length(rm, msg_n, msg, rest)
+                pure each_length(msg_n, msg_p, rest)
             end
         };
         _: List[int64, mem(normal)] -> :pqc_done
@@ -207,31 +212,31 @@ fn each_length(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8,
 }
 
 // Passes the 1,000-byte buffer to update `count` times.
-fn update_times(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), count: int64) -> atom {
+fn update_times(cx_p: (region(LC, normal), buf(LC, normal, uint64, 40)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), count: int64) -> atom {
     case count of {
         0 -> :pqc_done;
-        n: int64 -> update_times(rc, cx, rm, msg_n, msg, update_once(rc, cx, rm, msg_n, msg, n))
+        n: int64 -> update_times(cx_p, msg_n, msg_p, update_once(cx_p, msg_n, msg_p, n))
     }
 }
 
-fn update_once(rc: region(LC, normal), cx: buf(LC, normal, uint64, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), n: int64) -> int64 {
+fn update_once(cx_p: (region(LC, normal), buf(LC, normal, uint64, 40)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), n: int64) -> int64 {
     sequence
-        _: atom <- pqc_sha512@update(rc, cx, rm, msg_n, msg, 0, msg_n)
+        _: atom <- pqc_sha512@update(cx_p, msg_n, msg_p, 0, msg_n)
     produces
         pure n - 1
     end
 }
 
-fn update_times_k(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), count: int64) -> atom {
+fn update_times_k(cx_p: (region(LC, normal), buf(LC, normal, uint64, 32)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), count: int64) -> atom {
     case count of {
         0 -> :pqc_done;
-        n: int64 -> update_times_k(rc, cx, rm, msg_n, msg, update_once_k(rc, cx, rm, msg_n, msg, n))
+        n: int64 -> update_times_k(cx_p, msg_n, msg_p, update_once_k(cx_p, msg_n, msg_p, n))
     }
 }
 
-fn update_once_k(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), n: int64) -> int64 {
+fn update_once_k(cx_p: (region(LC, normal), buf(LC, normal, uint64, 32)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), n: int64) -> int64 {
     sequence
-        _: atom <- pqc_keccak@update(rc, cx, rm, msg_n, msg, 0, msg_n)
+        _: atom <- pqc_keccak@update(cx_p, msg_n, msg_p, 0, msg_n)
     produces
         pure n - 1
     end
@@ -239,22 +244,22 @@ fn update_once_k(rc: region(LC, normal), cx: buf(LC, normal, uint64, 32), rm: re
 
 // SHA3-256 and SHAKE256 of one million 'a' through the streaming interface. The SHAKE256 output is
 // squeezed in two calls (150 bytes, then 50) to check that squeezing continues the stream.
-fn update_times_s(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), count: int64) -> atom {
+fn update_times_s(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), count: int64) -> atom {
     case count of {
         0 -> :pqc_done;
-        n: int64 -> update_times_s(rc, cx, rm, msg_n, msg, update_once_s(rc, cx, rm, msg_n, msg, n))
+        n: int64 -> update_times_s(cx_p, msg_n, msg_p, update_once_s(cx_p, msg_n, msg_p, n))
     }
 }
 
-fn update_once_s(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), n: int64) -> int64 {
+fn update_once_s(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), n: int64) -> int64 {
     sequence
-        _: atom <- pqc_sha256@update(rc, cx, rm, msg_n, msg, 0, msg_n)
+        _: atom <- pqc_sha256@update(cx_p, msg_n, msg_p, 0, msg_n)
     produces
         pure n - 1
     end
 }
 
-fn million_a_sha256(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+fn million_a_sha256(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {
     sequence proc[device_io, mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -262,18 +267,18 @@ fn million_a_sha256(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, u
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         d32: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
-        _: atom <- pqc_sha256@init(rc, cx);
-        _: atom <- update_times_s(rc, cx, rm, msg_n, msg, 1000);
-        _: atom <- pqc_sha256@final(rc, cx, ro, d32);
+        _: atom <- pqc_sha256@init((rc, cx));
+        _: atom <- update_times_s((rc, cx), msg_n, msg_p, 1000);
+        _: atom <- pqc_sha256@final((rc, cx), (ro, d32));
         print("sha256 a1000000 ");
-        _: atom <- hex32(ro, d32, 0);
+        _: atom <- hex32((ro, d32), 0);
         println("")
     produces
         pure :pqc_done
     end
 }
 
-fn million_a_keccak(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+fn million_a_keccak(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {
     sequence proc[device_io, mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -283,27 +288,27 @@ fn million_a_keccak(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, u
         d32: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
         out_n: int64 <- 200;
         dn: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
-        _: atom <- pqc_keccak@init_sha3_256(rc, cx);
-        _: atom <- update_times_k(rc, cx, rm, msg_n, msg, 1000);
-        _: atom <- pqc_keccak@final_sha3_256(rc, cx, ro, d32);
+        _: atom <- pqc_keccak@init_sha3_256((rc, cx));
+        _: atom <- update_times_k((rc, cx), msg_n, msg_p, 1000);
+        _: atom <- pqc_keccak@final_sha3_256((rc, cx), (ro, d32));
         print("sha3_256 a1000000 ");
-        _: atom <- hex32(ro, d32, 0);
+        _: atom <- hex32((ro, d32), 0);
         println("");
-        _: atom <- pqc_keccak@init_shake256(rc, cx);
-        _: atom <- update_times_k(rc, cx, rm, msg_n, msg, 1000);
-        _: atom <- pqc_keccak@finish_shake(rc, cx);
-        _: atom <- pqc_keccak@squeeze(rc, cx, ro, out_n, dn, 0, 150);
-        _: atom <- pqc_keccak@squeeze(rc, cx, ro, out_n, dn, 150, 50);
-        _: atom <- pqc_keccak@clear(rc, cx);
+        _: atom <- pqc_keccak@init_shake256((rc, cx));
+        _: atom <- update_times_k((rc, cx), msg_n, msg_p, 1000);
+        _: atom <- pqc_keccak@finish_shake((rc, cx));
+        _: atom <- pqc_keccak@squeeze((rc, cx), out_n, (ro, dn), 0, 150);
+        _: atom <- pqc_keccak@squeeze((rc, cx), out_n, (ro, dn), 150, 50);
+        _: atom <- pqc_keccak@clear((rc, cx));
         print("shake256 a1000000 ");
-        _: atom <- hexn(ro, out_n, dn, 0);
+        _: atom <- hexn(out_n, (ro, dn), 0);
         println("")
     produces
         pure :pqc_done
     end
 }
 
-fn million_a(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+fn million_a(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {
     sequence proc[device_io, mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -312,17 +317,17 @@ fn million_a(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, m
         ro: region(LO, normal) <- alloc_region(normal);
         d64: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
         d48: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
-        _: atom <- pqc_sha512@init512(rc, cx);
-        _: atom <- update_times(rc, cx, rm, msg_n, msg, 1000);
-        _: atom <- pqc_sha512@final512(rc, cx, ro, d64);
+        _: atom <- pqc_sha512@init512((rc, cx));
+        _: atom <- update_times((rc, cx), msg_n, msg_p, 1000);
+        _: atom <- pqc_sha512@final512((rc, cx), (ro, d64));
         print("sha512 a1000000 ");
-        _: atom <- hex64(ro, d64, 0);
+        _: atom <- hex64((ro, d64), 0);
         println("");
-        _: atom <- pqc_sha512@init384(rc, cx);
-        _: atom <- update_times(rc, cx, rm, msg_n, msg, 1000);
-        _: atom <- pqc_sha512@final384(rc, cx, ro, d48);
+        _: atom <- pqc_sha512@init384((rc, cx));
+        _: atom <- update_times((rc, cx), msg_n, msg_p, 1000);
+        _: atom <- pqc_sha512@final384((rc, cx), (ro, d48));
         print("sha384 a1000000 ");
-        _: atom <- hex48(ro, d48, 0);
+        _: atom <- hex48((ro, d48), 0);
         println("")
     produces
         pure :pqc_done
@@ -337,12 +342,12 @@ fn run(start: int64, state: int64) -> (:no_reply, int64) {
         msg_n: int64 <- 1000;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         lengths: List[int64, mem(normal)] <- [0, 1, 3, 55, 56, 63, 64, 71, 72, 73, 111, 112, 113, 127, 128, 129, 135, 136, 137, 167, 168, 169, 239, 240, 255, 256, 1000];
-        _: atom <- fill(rm, msg_n, msg, 0, 0);
-        _: atom <- each_length(rm, msg_n, msg, lengths);
-        _: atom <- fill(rm, msg_n, msg, 0, 1);
-        _: atom <- million_a_sha256(rm, msg_n, msg);
-        _: atom <- million_a(rm, msg_n, msg);
-        _: atom <- million_a_keccak(rm, msg_n, msg);
+        _: atom <- fill(msg_n, (rm, msg), 0, 0);
+        _: atom <- each_length(msg_n, (rm, msg), lengths);
+        _: atom <- fill(msg_n, (rm, msg), 0, 1);
+        _: atom <- million_a_sha256(msg_n, (rm, msg));
+        _: atom <- million_a(msg_n, (rm, msg));
+        _: atom <- million_a_keccak(msg_n, (rm, msg));
         _: boolean <- cast_exit(start)
     produces
         pure (:no_reply, state)

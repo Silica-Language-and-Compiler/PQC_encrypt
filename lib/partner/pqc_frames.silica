@@ -93,13 +93,13 @@ fn fingerprint(ek: string) -> string {
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(ek);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, ek, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), ek, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
-        _: atom <- pqc_sha512@sha384(rm, msg_n, msg, 0, msg_n, ro, out)
+        _: atom <- pqc_sha512@sha384(msg_n, (rm, msg), 0, msg_n, (ro, out))
     produces
-        pure pqc_strings@text_of_out48(ro, out)
+        pure pqc_strings@text_of_out48((ro, out))
     end
 }
 

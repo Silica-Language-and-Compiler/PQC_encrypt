@@ -75,85 +75,87 @@ fn check(name: string, change_name: string, pub_hex: string, msg_hex: string, si
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(msg_hex) / 2;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, msg_hex, msg_n, 0);
-        _: atom <- change_msg(rm, msg_n, msg, code == 1, msg_n - 1, 0);
+        _: atom <- fill_msg(msg_n, (rm, msg), msg_hex, msg_n, 0);
+        _: atom <- change_msg(msg_n, (rm, msg), code == 1, msg_n - 1, 0);
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         published: int64 <- length_bytes(sig_hex) / 2;
         sig_n: int64 <- published + length_change(code);
         sig: buf(LS, normal, uint8, sig_n) <- alloc_buf(rs, sig_n);
-        _: atom <- fill_sig(rs, sig_n, sig, sig_hex, published, 0);
-        _: atom <- change_sig(rs, sig_n, sig, code == 2, published / 2, 0);
-        _: atom <- change_sig(rs, sig_n, sig, code == 3, published - 1, 0);
-        _: atom <- change_sig(rs, sig_n, sig, code == 7, 3, 1);
-        ok: boolean <- with_key(pub_hex, code, rs, sig_n, sig, rm, msg_n, msg);
+        _: atom <- fill_sig(sig_n, (rs, sig), sig_hex, published, 0);
+        _: atom <- change_sig(sig_n, (rs, sig), code == 2, published / 2, 0);
+        _: atom <- change_sig(sig_n, (rs, sig), code == 3, published - 1, 0);
+        _: atom <- change_sig(sig_n, (rs, sig), code == 7, 3, 1);
+        ok: boolean <- with_key(pub_hex, code, sig_n, (rs, sig), msg_n, (rm, msg));
         _: atom <- report(name, change_name, ok)
     produces
         pure :pqc_done
     end
 }
 
-fn with_key(pub_hex: string, code: int64, rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> boolean {
+fn with_key(pub_hex: string, code: int64, sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> boolean {
     case length_bytes(pub_hex) == 120 of {
-        true -> with_key60(pub_hex, code, rs, sig_n, sig, rm, msg_n, msg);
-        false -> with_key52(pub_hex, code, rs, sig_n, sig, rm, msg_n, msg)
+        true -> with_key60(pub_hex, code, sig_n, sig_p, msg_n, msg_p);
+        false -> with_key52(pub_hex, code, sig_n, sig_p, msg_n, msg_p)
     }
 }
 
-fn with_key60(pub_hex: string, code: int64, rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> boolean {
+fn with_key60(pub_hex: string, code: int64, sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> boolean {
     sequence proc[mem(normal)]
         LP: lifetime <- fresh_lifetime();
         rp: region(LP, normal) <- alloc_region(normal);
         pub_n: int64 <- 60;
         pub: buf(LP, normal, uint8, pub_n) <- alloc_buf(rp, pub_n);
-        _: atom <- fill_pub(rp, pub_n, pub, pub_hex, 60, 0);
-        _: atom <- change_pub(rp, pub_n, pub, code == 4, 10, 0);
+        _: atom <- fill_pub(pub_n, (rp, pub), pub_hex, 60, 0);
+        _: atom <- change_pub(pub_n, (rp, pub), code == 4, 10, 0);
         fixed: buf(LP, normal, uint8, 60) <- alloc_buf(rp, 60);
-        _: atom <- copy60(rp, pub_n, pub, fixed, 0)
+        _: atom <- copy60(pub_n, (rp, pub), (rp, fixed), 0)
     produces
-        pure pqc_lms@verify_n32(rp, fixed, rs, sig_n, sig, rm, msg_n, msg)
+        pure pqc_lms@verify_n32((rp, fixed), sig_n, sig_p, msg_n, msg_p)
     end
 }
 
-fn with_key52(pub_hex: string, code: int64, rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> boolean {
+fn with_key52(pub_hex: string, code: int64, sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> boolean {
     sequence proc[mem(normal)]
         LP: lifetime <- fresh_lifetime();
         rp: region(LP, normal) <- alloc_region(normal);
         pub_n: int64 <- 52;
         pub: buf(LP, normal, uint8, pub_n) <- alloc_buf(rp, pub_n);
-        _: atom <- fill_pub(rp, pub_n, pub, pub_hex, 52, 0);
-        _: atom <- change_pub(rp, pub_n, pub, code == 4, 10, 0);
+        _: atom <- fill_pub(pub_n, (rp, pub), pub_hex, 52, 0);
+        _: atom <- change_pub(pub_n, (rp, pub), code == 4, 10, 0);
         fixed: buf(LP, normal, uint8, 52) <- alloc_buf(rp, 52);
-        _: atom <- copy52(rp, pub_n, pub, fixed, 0)
+        _: atom <- copy52(pub_n, (rp, pub), (rp, fixed), 0)
     produces
-        pure pqc_lms@verify_n24(rp, fixed, rs, sig_n, sig, rm, msg_n, msg)
+        pure pqc_lms@verify_n24((rp, fixed), sig_n, sig_p, msg_n, msg_p)
     end
 }
 
-fn copy60(r: region(L, normal), pub_n: int64, b: buf(L, normal, uint8, pub_n), f: buf(L, normal, uint8, 60), i: int64) -> atom {
+fn copy60(pub_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, pub_n)), f_p: (region(L, normal), buf(L, normal, uint8, 60)), i: int64) -> atom {
     case i >= 60 of {
         true -> :pqc_done;
-        false -> copy60(r, pub_n, b, f, i + put60(r, f, i, get_pub(r, pub_n, b, i)))
+        false -> copy60(pub_n, b_p, f_p, i + put60(f_p, i, get_pub(pub_n, b_p, i)))
     }
 }
 
-fn put60(r: region(L, normal), f: buf(L, normal, uint8, 60), i: int64, v: int64) -> int64 {
+fn put60(f_p: (region(L, normal), buf(L, normal, uint8, 60)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), f: buf(L, normal, uint8, 60)) <- f_p;
         _: atom <- write_buf(f, i, pqc_numbers@u8_of(v))
     produces
         pure 1
     end
 }
 
-fn copy52(r: region(L, normal), pub_n: int64, b: buf(L, normal, uint8, pub_n), f: buf(L, normal, uint8, 52), i: int64) -> atom {
+fn copy52(pub_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, pub_n)), f_p: (region(L, normal), buf(L, normal, uint8, 52)), i: int64) -> atom {
     case i >= 52 of {
         true -> :pqc_done;
-        false -> copy52(r, pub_n, b, f, i + put52(r, f, i, get_pub(r, pub_n, b, i)))
+        false -> copy52(pub_n, b_p, f_p, i + put52(f_p, i, get_pub(pub_n, b_p, i)))
     }
 }
 
-fn put52(r: region(L, normal), f: buf(L, normal, uint8, 52), i: int64, v: int64) -> int64 {
+fn put52(f_p: (region(L, normal), buf(L, normal, uint8, 52)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), f: buf(L, normal, uint8, 52)) <- f_p;
         _: atom <- write_buf(f, i, pqc_numbers@u8_of(v))
     produces
         pure 1
@@ -162,16 +164,18 @@ fn put52(r: region(L, normal), f: buf(L, normal, uint8, 52), i: int64, v: int64)
 """
 
 
-HELPERS = """fn put(r: region(L, normal), b_n: int64, b: buf(L, normal, uint8, b_n), i: int64, v: int64) -> int64 {
+HELPERS = """fn put(b_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, b_n)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, b_n)) <- b_p;
         _: atom <- write_buf(b, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
 }
 
-fn get(r: region(L, normal), b_n: int64, b: buf(L, normal, uint8, b_n), i: int64) -> int64 {
+fn get(b_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, b_n)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, b_n)) <- b_p;
         v: uint8 <- read_buf(b, i)
     produces
         pure pqc_numbers@int_of_u8(v)
@@ -179,10 +183,10 @@ fn get(r: region(L, normal), b_n: int64, b: buf(L, normal, uint8, b_n), i: int64
 }
 
 // b[i] = byte i of text for i < count, and 0 for the rest of b.
-fn fill(r: region(L, normal), b_n: int64, b: buf(L, normal, uint8, b_n), text: string, count: int64, i: int64) -> atom {
+fn fill(b_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, b_n)), text: string, count: int64, i: int64) -> atom {
     case i >= b_n of {
         true -> :pqc_done;
-        false -> fill(r, b_n, b, text, count, i + put(r, b_n, b, i, from_text(text, count, i)))
+        false -> fill(b_n, b_p, text, count, i + put(b_n, b_p, i, from_text(text, count, i)))
     }
 }
 
@@ -194,16 +198,16 @@ fn from_text(text: string, count: int64, i: int64) -> int64 {
 }
 
 // Adds k to b[i] when this change is the one being made.
-fn change(r: region(L, normal), b_n: int64, b: buf(L, normal, uint8, b_n), now: boolean, i: int64, k: int64) -> atom {
+fn change(b_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, b_n)), now: boolean, i: int64, k: int64) -> atom {
     case now of {
-        true -> changed(r, b_n, b, i, k);
+        true -> changed(b_n, b_p, i, k);
         false -> :pqc_done
     }
 }
 
-fn changed(r: region(L, normal), b_n: int64, b: buf(L, normal, uint8, b_n), i: int64, k: int64) -> atom {
+fn changed(b_n: int64, b_p: (region(L, normal), buf(L, normal, uint8, b_n)), i: int64, k: int64) -> atom {
     sequence
-        _: int64 <- put(r, b_n, b, i, toggled(get(r, b_n, b, i), k))
+        _: int64 <- put(b_n, b_p, i, toggled(get(b_n, b_p, i), k))
     produces
         pure :pqc_done
     end

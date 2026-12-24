@@ -20,8 +20,8 @@
 // firmware authority, never by a device.
 //
 // Use
-//   verify_n32(rp, pub60, rs, sig_n, sig, rm, msg_n, msg) -> boolean     a public key whose top tree uses SHA-256/256
-//   verify_n24(rp, pub52, rs, sig_n, sig, rm, msg_n, msg) -> boolean     a public key whose top tree uses SHA-256/192
+//   verify_n32((rp, pub60), sig_n, (rs, sig), msg_n, (rm, msg)) -> boolean     a public key whose top tree uses SHA-256/256
+//   verify_n24((rp, pub52), sig_n, (rs, sig), msg_n, (rm, msg)) -> boolean     a public key whose top tree uses SHA-256/192
 //
 // pub is the HSS public key: the number of levels L (4 bytes) and the top LMS public key, 60 bytes in all for
 // SHA-256/256 and 52 for SHA-256/192. sig is the whole HSS signature (sig_n bytes) and msg the whole message (msg_n
@@ -56,20 +56,22 @@
 
 use pqc_numbers, pqc_sha256;
 
-export verify_n32/8, verify_n24/8;
+export verify_n32/5, verify_n24/5;
 
 // --- the working buffer -------------------------------------------------------------------------------------------
 
-fn byte_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
+fn byte_w(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         v: uint8 <- read_buf(w, i)
     produces
         pure pqc_numbers@int_of_u8(v)
     end
 }
 
-fn get(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
+fn get(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         v: uint32 <- read_buf_be32(w, i)
     produces
         pure pqc_numbers@int_of_u32(v)
@@ -77,24 +79,27 @@ fn get(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i
 }
 
 // Writes the low byte of v to w[i]. Returns 1.
-fn put(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, v: int64) -> int64 {
+fn put(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64, v: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf(w, i, pqc_numbers@u8_of(v % 256))
     produces
         pure 1
     end
 }
 
-fn set(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, v: int64) -> atom {
+fn set(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf_be32(w, i, pqc_numbers@u32_of(v))
     produces
         pure :pqc_done
     end
 }
 
-fn set16(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, v: int64) -> atom {
+fn set16(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf_be16(w, i, pqc_numbers@u16_of(v % 65536))
     produces
         pure :pqc_done
@@ -102,40 +107,49 @@ fn set16(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n),
 }
 
 // One byte copied, as a uint8: no other type comes between. Each returns 1.
-fn moved_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), from: int64, to: int64) -> int64 {
+fn moved_w(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), from: int64, to: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf(w, to, read_buf(w, from))
     produces
         pure 1
     end
 }
 
-fn moved_in(rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> int64 {
+fn moved_in(sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), to: int64, i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LS, normal), sig: buf(LS, normal, uint8, sig_n)) <- sig_p;
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf(w, to, read_buf(sig, i))
     produces
         pure 1
     end
 }
 
-fn moved_p60(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
+fn moved_p60(pub_p: (region(LP, normal), buf(LP, normal, uint8, 60)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LP, normal), pub: buf(LP, normal, uint8, 60)) <- pub_p;
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf(w, 112 + i, read_buf(pub, i))
     produces
         pure 1
     end
 }
 
-fn moved_p52(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
+fn moved_p52(pub_p: (region(LP, normal), buf(LP, normal, uint8, 52)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LP, normal), pub: buf(LP, normal, uint8, 52)) <- pub_p;
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf(w, 112 + i, read_buf(pub, i))
     produces
         pure 1
     end
 }
 
-fn moved_o(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> int64 {
+fn moved_o(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), to: int64, i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), out: buf(LO, normal, uint8, 32)) <- out_p;
+        (_: region(LW, normal), w: buf(LW, normal, uint8, msg_n)) <- w_p;
         _: atom <- write_buf(w, to, read_buf(out, i))
     produces
         pure 1
@@ -143,74 +157,74 @@ fn moved_o(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(L
 }
 
 // Copies w[from .. from+n-1] to w[to ..]. The two ranges never overlap here.
-fn copy_w(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), from: int64, to: int64, n: int64) -> atom {
+fn copy_w(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), from: int64, to: int64, n: int64) -> atom {
     case n <= 0 of {
         true -> :pqc_done;
-        false -> copy_w(rw, msg_n, w, from + 1, to + 1, n - moved_w(rw, msg_n, w, from, to))
+        false -> copy_w(msg_n, w_p, from + 1, to + 1, n - moved_w(msg_n, w_p, from, to))
     }
 }
 
 // Copies all of s to w[to ..].
-fn copy_in(rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> atom {
+fn copy_in(sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), to: int64, i: int64) -> atom {
     case i >= sig_n of {
         true -> :pqc_done;
-        false -> copy_in(rs, sig_n, sig, rw, msg_n, w, to, i + moved_in(rs, sig_n, sig, rw, msg_n, w, to + i, i))
+        false -> copy_in(sig_n, sig_p, msg_n, w_p, to, i + moved_in(sig_n, sig_p, msg_n, w_p, to + i, i))
     }
 }
 
-fn copy_pub60(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> atom {
+fn copy_pub60(pub_p: (region(LP, normal), buf(LP, normal, uint8, 60)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> atom {
     case i >= 60 of {
         true -> :pqc_done;
-        false -> copy_pub60(rp, pub, rw, msg_n, w, i + moved_p60(rp, pub, rw, msg_n, w, i))
+        false -> copy_pub60(pub_p, msg_n, w_p, i + moved_p60(pub_p, msg_n, w_p, i))
     }
 }
 
-fn copy_pub52(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> atom {
+fn copy_pub52(pub_p: (region(LP, normal), buf(LP, normal, uint8, 52)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> atom {
     case i >= 52 of {
         true -> :pqc_done;
-        false -> copy_pub52(rp, pub, rw, msg_n, w, i + moved_p52(rp, pub, rw, msg_n, w, i))
+        false -> copy_pub52(pub_p, msg_n, w_p, i + moved_p52(pub_p, msg_n, w_p, i))
     }
 }
 
 // The parameters of the current level.
-fn n_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 0)
+fn n_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 0)
 }
 
-fn w_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 4)
+fn w_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 4)
 }
 
-fn p_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 8)
+fn p_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 8)
 }
 
-fn ls_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 12)
+fn ls_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 12)
 }
 
-fn h_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 16)
+fn h_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 16)
 }
 
-fn q_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 20)
+fn q_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 20)
 }
 
-fn key_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 24)
+fn key_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 24)
 }
 
-fn sig_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 28)
+fn sig_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 28)
 }
 
-fn nspk_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 32)
+fn nspk_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 32)
 }
 
-fn z_of(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> int64 {
-    get(rw, msg_n, w, 36)
+fn z_of(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> int64 {
+    get(msg_n, w_p, 36)
 }
 
 // --- parameter sets ------------------------------------------------------------------------------------------------
@@ -312,78 +326,78 @@ fn lms_h(t: int64) -> int64 {
 
 // Records, for every level, where its public key and its LMS signature are; true if the whole signature is
 // well formed. pub_len is the length of the HSS public key, 60 or 52. On false, the record points at the zeros.
-fn structure(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), pub_len: int64, sig_n: int64) -> boolean {
+fn structure(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), pub_len: int64, sig_n: int64) -> boolean {
     sequence
-        ok: boolean <- well_formed(rw, msg_n, w, pub_len, sig_n);
-        _: atom <- safe_if_bad(rw, msg_n, w, ok)
+        ok: boolean <- well_formed(msg_n, w_p, pub_len, sig_n);
+        _: atom <- safe_if_bad(msg_n, w_p, ok)
     produces
         pure ok
     end
 }
 
-fn well_formed(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), pub_len: int64, sig_n: int64) -> boolean {
+fn well_formed(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), pub_len: int64, sig_n: int64) -> boolean {
     case sig_n < 4 of {
         true -> false;
-        false -> levels_match(rw, msg_n, w, pub_len, sig_n, get(rw, msg_n, w, 112), get(rw, msg_n, w, 448))
+        false -> levels_match(msg_n, w_p, pub_len, sig_n, get(msg_n, w_p, 112), get(msg_n, w_p, 448))
     }
 }
 
-fn levels_match(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), pub_len: int64, sig_n: int64, levels: int64, nspk: int64) -> boolean {
-    case levels >= 1 and levels <= 8 and nspk + 1 == levels and 28 + lms_m(get(rw, msg_n, w, 116)) == pub_len of {
-        true -> start_walk(rw, msg_n, w, sig_n, nspk);
+fn levels_match(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), pub_len: int64, sig_n: int64, levels: int64, nspk: int64) -> boolean {
+    case levels >= 1 and levels <= 8 and nspk + 1 == levels and 28 + lms_m(get(msg_n, w_p, 116)) == pub_len of {
+        true -> start_walk(msg_n, w_p, sig_n, nspk);
         false -> false
     }
 }
 
-fn start_walk(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), sig_n: int64, nspk: int64) -> boolean {
+fn start_walk(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), sig_n: int64, nspk: int64) -> boolean {
     sequence
-        _: atom <- set(rw, msg_n, w, 32, nspk)
+        _: atom <- set(msg_n, w_p, 32, nspk)
     produces
-        pure walk(rw, msg_n, w, 0, 452, 116, 448 + sig_n)
+        pure walk(msg_n, w_p, 0, 452, 116, 448 + sig_n)
     end
 }
 
 // Level l: its LMS signature starts at off and its public key at key; the signature ends at stop.
-fn walk(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), l: int64, off: int64, key: int64, stop: int64) -> boolean {
-    after_level(rw, msg_n, w, l, off, key, stop, level_fits(rw, msg_n, w, off, key, stop))
+fn walk(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), l: int64, off: int64, key: int64, stop: int64) -> boolean {
+    after_level(msg_n, w_p, l, off, key, stop, level_fits(msg_n, w_p, off, key, stop))
 }
 
-fn after_level(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), l: int64, off: int64, key: int64, stop: int64, len: int64) -> boolean {
+fn after_level(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), l: int64, off: int64, key: int64, stop: int64, len: int64) -> boolean {
     case len < 0 of {
         true -> false;
-        false -> recorded(rw, msg_n, w, l, off, key, stop, len)
+        false -> recorded(msg_n, w_p, l, off, key, stop, len)
     }
 }
 
-fn recorded(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), l: int64, off: int64, key: int64, stop: int64, len: int64) -> boolean {
+fn recorded(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), l: int64, off: int64, key: int64, stop: int64, len: int64) -> boolean {
     sequence
-        _: atom <- set(rw, msg_n, w, 40 + 8 * l, key);
-        _: atom <- set(rw, msg_n, w, 44 + 8 * l, off)
+        _: atom <- set(msg_n, w_p, 40 + 8 * l, key);
+        _: atom <- set(msg_n, w_p, 44 + 8 * l, off)
     produces
-        pure next_level(rw, msg_n, w, l, off + len, stop)
+        pure next_level(msg_n, w_p, l, off + len, stop)
     end
 }
 
 // at is where level l's LMS signature ends: the end of the HSS signature for the last level, else the next public key.
-fn next_level(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), l: int64, at: int64, stop: int64) -> boolean {
-    case l >= nspk_of(rw, msg_n, w) of {
+fn next_level(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), l: int64, at: int64, stop: int64) -> boolean {
+    case l >= nspk_of(msg_n, w_p) of {
         true -> at == stop;
-        false -> after_key(rw, msg_n, w, l, at, stop, key_len_at(rw, msg_n, w, at, stop))
+        false -> after_key(msg_n, w_p, l, at, stop, key_len_at(msg_n, w_p, at, stop))
     }
 }
 
-fn after_key(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), l: int64, key: int64, stop: int64, klen: int64) -> boolean {
+fn after_key(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), l: int64, key: int64, stop: int64, klen: int64) -> boolean {
     case klen < 0 of {
         true -> false;
-        false -> walk(rw, msg_n, w, l + 1, key + klen, key, stop)
+        false -> walk(msg_n, w_p, l + 1, key + klen, key, stop)
     }
 }
 
 // The length of the LMS public key at k, or -1 if it does not fit or its typecode is not supported.
-fn key_len_at(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), k: int64, stop: int64) -> int64 {
+fn key_len_at(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), k: int64, stop: int64) -> int64 {
     case k + 8 > stop of {
         true -> -1;
-        false -> key_len_m(k, stop, lms_m(get(rw, msg_n, w, k)))
+        false -> key_len_m(k, stop, lms_m(get(msg_n, w_p, k)))
     }
 }
 
@@ -395,30 +409,30 @@ fn key_len_m(k: int64, stop: int64, m: int64) -> int64 {
 }
 
 // The length of the LMS signature at off, checked against the public key at key, or -1 if it is malformed.
-fn level_fits(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), off: int64, key: int64, stop: int64) -> int64 {
+fn level_fits(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), off: int64, key: int64, stop: int64) -> int64 {
     case off + 8 > stop of {
         true -> -1;
-        false -> fits_ots(rw, msg_n, w, off, key, stop, get(rw, msg_n, w, off + 4))
+        false -> fits_ots(msg_n, w_p, off, key, stop, get(msg_n, w_p, off + 4))
     }
 }
 
-fn fits_ots(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), off: int64, key: int64, stop: int64, ots: int64) -> int64 {
+fn fits_ots(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), off: int64, key: int64, stop: int64, ots: int64) -> int64 {
     case ots_n(ots) == 0 or off + 12 + ots_n(ots) * (ots_p(ots) + 1) > stop of {
         true -> -1;
-        false -> fits_lms(rw, msg_n, w, off, key, stop, ots, get(rw, msg_n, w, off + 8 + ots_n(ots) * (ots_p(ots) + 1)))
+        false -> fits_lms(msg_n, w_p, off, key, stop, ots, get(msg_n, w_p, off + 8 + ots_n(ots) * (ots_p(ots) + 1)))
     }
 }
 
-fn fits_lms(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), off: int64, key: int64, stop: int64, ots: int64, lt: int64) -> int64 {
-    case types_agree(rw, msg_n, w, key, ots, lt) and get(rw, msg_n, w, off) < pow2(lms_h(lt)) of {
+fn fits_lms(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), off: int64, key: int64, stop: int64, ots: int64, lt: int64) -> int64 {
+    case types_agree(msg_n, w_p, key, ots, lt) and get(msg_n, w_p, off) < pow2(lms_h(lt)) of {
         true -> fits_len(off, stop, 12 + ots_n(ots) * (ots_p(ots) + 1) + lms_m(lt) * lms_h(lt));
         false -> -1
     }
 }
 
 // The signature's typecodes are supported, match the public key's, and use one output length throughout.
-fn types_agree(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), key: int64, ots: int64, lt: int64) -> boolean {
-    lms_m(lt) != 0 and lms_m(lt) == ots_n(ots) and get(rw, msg_n, w, key) == lt and get(rw, msg_n, w, key + 4) == ots
+fn types_agree(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), key: int64, ots: int64, lt: int64) -> boolean {
+    lms_m(lt) != 0 and lms_m(lt) == ots_n(ots) and get(msg_n, w_p, key) == lt and get(msg_n, w_p, key + 4) == ots
 }
 
 fn fits_len(off: int64, stop: int64, len: int64) -> int64 {
@@ -429,37 +443,37 @@ fn fits_len(off: int64, stop: int64, len: int64) -> int64 {
 }
 
 // After a malformed signature, points level 0 at the zeros, so that the steps that run anyway read only zeros.
-fn safe_if_bad(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ok: boolean) -> atom {
+fn safe_if_bad(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), ok: boolean) -> atom {
     case ok of {
         true -> :pqc_done;
-        false -> point_at_zeros(rw, msg_n, w)
+        false -> point_at_zeros(msg_n, w_p)
     }
 }
 
-fn point_at_zeros(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> atom {
+fn point_at_zeros(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> atom {
     sequence
-        _: atom <- set(rw, msg_n, w, 32, 0);
-        _: atom <- set(rw, msg_n, w, 40, 376);
-        _: atom <- set(rw, msg_n, w, 44, 376)
+        _: atom <- set(msg_n, w_p, 32, 0);
+        _: atom <- set(msg_n, w_p, 40, 376);
+        _: atom <- set(msg_n, w_p, 44, 376)
     produces
         pure :pqc_done
     end
 }
 
 // Makes level l the current level: its offsets, its parameters and q.
-fn select_level(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), l: int64) -> atom {
+fn select_level(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), l: int64) -> atom {
     sequence
-        key: int64 <- get(rw, msg_n, w, 40 + 8 * l);
-        sig: int64 <- get(rw, msg_n, w, 44 + 8 * l);
-        ots: int64 <- get(rw, msg_n, w, sig + 4);
-        _: atom <- set(rw, msg_n, w, 0, ots_n(ots));
-        _: atom <- set(rw, msg_n, w, 4, ots_w(ots));
-        _: atom <- set(rw, msg_n, w, 8, ots_p(ots));
-        _: atom <- set(rw, msg_n, w, 12, ots_ls(ots));
-        _: atom <- set(rw, msg_n, w, 16, lms_h(get(rw, msg_n, w, key)));
-        _: atom <- set(rw, msg_n, w, 20, get(rw, msg_n, w, sig));
-        _: atom <- set(rw, msg_n, w, 24, key);
-        _: atom <- set(rw, msg_n, w, 28, sig)
+        key: int64 <- get(msg_n, w_p, 40 + 8 * l);
+        sig: int64 <- get(msg_n, w_p, 44 + 8 * l);
+        ots: int64 <- get(msg_n, w_p, sig + 4);
+        _: atom <- set(msg_n, w_p, 0, ots_n(ots));
+        _: atom <- set(msg_n, w_p, 4, ots_w(ots));
+        _: atom <- set(msg_n, w_p, 8, ots_p(ots));
+        _: atom <- set(msg_n, w_p, 12, ots_ls(ots));
+        _: atom <- set(msg_n, w_p, 16, lms_h(get(msg_n, w_p, key)));
+        _: atom <- set(msg_n, w_p, 20, get(msg_n, w_p, sig));
+        _: atom <- set(msg_n, w_p, 24, key);
+        _: atom <- set(msg_n, w_p, 28, sig)
     produces
         pure :pqc_done
     end
@@ -469,58 +483,58 @@ fn select_level(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, 
 // pqc_sha256 matches the lifetime and size names of its parameters by name (LC, LM, msg_n, LO), so its functions
 // are called through these wrappers, which other functions here call by position.
 
-fn h_init(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40)) -> atom {
-    pqc_sha256@init(rc, cx)
+fn h_init(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40))) -> atom {
+    pqc_sha256@init(cx_p)
 }
 
-fn h_update(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, len: int64) -> atom {
-    pqc_sha256@update(rc, cx, rm, msg_n, msg, off, len)
+fn h_update(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), off: int64, len: int64) -> atom {
+    pqc_sha256@update(cx_p, msg_n, msg_p, off, len)
 }
 
-fn h_final(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
-    pqc_sha256@final(rc, cx, ro, out)
+fn h_final(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> atom {
+    pqc_sha256@final(cx_p, out_p)
 }
 
 // Copies the first n bytes of the digest (n = 32 or 24: SHA-256 or SHA-256/192) to w[to ..].
-fn out_to_w(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64) -> atom {
-    out_to_w_upto(ro, out, rw, msg_n, w, to, i, n_of(rw, msg_n, w))
+fn out_to_w(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), to: int64, i: int64) -> atom {
+    out_to_w_upto(out_p, msg_n, w_p, to, i, n_of(msg_n, w_p))
 }
 
-fn out_to_w_upto(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), to: int64, i: int64, stop: int64) -> atom {
+fn out_to_w_upto(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), to: int64, i: int64, stop: int64) -> atom {
     case i >= stop of {
         true -> :pqc_done;
-        false -> out_to_w_upto(ro, out, rw, msg_n, w, to, i + moved_o(ro, out, rw, msg_n, w, to + i, i), stop)
+        false -> out_to_w_upto(out_p, msg_n, w_p, to, i + moved_o(out_p, msg_n, w_p, to + i, i), stop)
     }
 }
 
 // tmp = the first n bytes of H(the len bytes being hashed). Returns 1.
-fn hash_stage(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), len: int64) -> int64 {
+fn hash_stage(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), len: int64) -> int64 {
     sequence
-        _: atom <- h_init(rc, cx);
-        _: atom <- h_update(rc, cx, rw, msg_n, w, 276, len);
-        _: atom <- h_final(rc, cx, ro, out);
-        _: atom <- out_to_w(ro, out, rw, msg_n, w, 212, 0)
+        _: atom <- h_init(cx_p);
+        _: atom <- h_update(cx_p, msg_n, w_p, 276, len);
+        _: atom <- h_final(cx_p, out_p);
+        _: atom <- out_to_w(out_p, msg_n, w_p, 212, 0)
     produces
         pure 1
     end
 }
 
 // Starts the bytes to hash with I || u32str(x) || u16str(d), I being the current public key's identifier.
-fn stage_prefix(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), x: int64, d: int64) -> atom {
+fn stage_prefix(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), x: int64, d: int64) -> atom {
     sequence
-        _: atom <- copy_w(rw, msg_n, w, key_of(rw, msg_n, w) + 8, 276, 16);
-        _: atom <- set(rw, msg_n, w, 292, x);
-        _: atom <- set16(rw, msg_n, w, 296, d)
+        _: atom <- copy_w(msg_n, w_p, key_of(msg_n, w_p) + 8, 276, 16);
+        _: atom <- set(msg_n, w_p, 292, x);
+        _: atom <- set16(msg_n, w_p, 296, d)
     produces
         pure :pqc_done
     end
 }
 
 // The bytes that begin Q: I || u32str(q) || u16str(D_MESG) || C. They are 22 + n long.
-fn stage_q(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> atom {
+fn stage_q(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> atom {
     sequence
-        _: atom <- stage_prefix(rw, msg_n, w, q_of(rw, msg_n, w), 33153);
-        _: atom <- copy_w(rw, msg_n, w, sig_of(rw, msg_n, w) + 8, 298, n_of(rw, msg_n, w))
+        _: atom <- stage_prefix(msg_n, w_p, q_of(msg_n, w_p), 33153);
+        _: atom <- copy_w(msg_n, w_p, sig_of(msg_n, w_p) + 8, 298, n_of(msg_n, w_p))
     produces
         pure :pqc_done
     end
@@ -529,8 +543,8 @@ fn stage_q(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n
 // --- LM-OTS: the candidate public key Kc (RFC 8554 Algorithm 4b) ---------------------------------------------------
 
 // coef(Q || Cksm(Q), i, w): digit i of the w-bit digits of the 34 bytes at 176.
-fn coef(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64) -> int64 {
-    digit(byte_w(rw, msg_n, w, 176 + (i * w_of(rw, msg_n, w)) / 8), 8 - (w_of(rw, msg_n, w) * (i % (8 / w_of(rw, msg_n, w))) + w_of(rw, msg_n, w)), w_of(rw, msg_n, w))
+fn coef(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64) -> int64 {
+    digit(byte_w(msg_n, w_p, 176 + (i * w_of(msg_n, w_p)) / 8), 8 - (w_of(msg_n, w_p) * (i % (8 / w_of(msg_n, w_p))) + w_of(msg_n, w_p)), w_of(msg_n, w_p))
 }
 
 fn digit(b: int64, shift: int64, ww: int64) -> int64 {
@@ -538,65 +552,65 @@ fn digit(b: int64, shift: int64, ww: int64) -> int64 {
 }
 
 // Cksm(Q) (Algorithm 2), written after Q.
-fn checksum(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n)) -> atom {
-    set16(rw, msg_n, w, 176 + n_of(rw, msg_n, w), cksm_sum(rw, msg_n, w, 0, 0) * pow2(ls_of(rw, msg_n, w)))
+fn checksum(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n))) -> atom {
+    set16(msg_n, w_p, 176 + n_of(msg_n, w_p), cksm_sum(msg_n, w_p, 0, 0) * pow2(ls_of(msg_n, w_p)))
 }
 
-fn cksm_sum(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), i: int64, acc: int64) -> int64 {
-    case i >= (n_of(rw, msg_n, w) * 8) / w_of(rw, msg_n, w) of {
+fn cksm_sum(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), i: int64, acc: int64) -> int64 {
+    case i >= (n_of(msg_n, w_p) * 8) / w_of(msg_n, w_p) of {
         true -> acc;
-        false -> cksm_sum(rw, msg_n, w, i + 1, acc + (pow2(w_of(rw, msg_n, w)) - 1) - coef(rw, msg_n, w, i))
+        false -> cksm_sum(msg_n, w_p, i + 1, acc + (pow2(w_of(msg_n, w_p)) - 1) - coef(msg_n, w_p, i))
     }
 }
 
 // Runs the chain of digit i from j up to 2^w - 2, starting from the value in tmp.
-fn chain(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), j: int64) -> atom {
-    case j >= pow2(w_of(rw, msg_n, w)) - 1 of {
+fn chain(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), j: int64) -> atom {
+    case j >= pow2(w_of(msg_n, w_p)) - 1 of {
         true -> :pqc_done;
-        false -> chain(rc, cx, rw, msg_n, w, ro, out, j + chain_step(rc, cx, rw, msg_n, w, ro, out, j))
+        false -> chain(cx_p, msg_n, w_p, out_p, j + chain_step(cx_p, msg_n, w_p, out_p, j))
     }
 }
 
 // tmp = H(I || u32str(q) || u16str(i) || u8str(j) || tmp); the prefix up to i is already in place. Returns 1.
-fn chain_step(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), j: int64) -> int64 {
+fn chain_step(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), j: int64) -> int64 {
     sequence
-        _: int64 <- put(rw, msg_n, w, 298, j);
-        _: atom <- copy_w(rw, msg_n, w, 212, 299, n_of(rw, msg_n, w))
+        _: int64 <- put(msg_n, w_p, 298, j);
+        _: atom <- copy_w(msg_n, w_p, 212, 299, n_of(msg_n, w_p))
     produces
-        pure hash_stage(rc, cx, rw, msg_n, w, ro, out, 23 + n_of(rw, msg_n, w))
+        pure hash_stage(cx_p, msg_n, w_p, out_p, 23 + n_of(msg_n, w_p))
     end
 }
 
 // z[i] for i .. p-1: the end of each chain, written to the z area.
-fn chains(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> atom {
-    case i >= p_of(rw, msg_n, w) of {
+fn chains(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), i: int64) -> atom {
+    case i >= p_of(msg_n, w_p) of {
         true -> :pqc_done;
-        false -> chains(rc, cx, rw, msg_n, w, ro, out, i + one_chain(rc, cx, rw, msg_n, w, ro, out, i))
+        false -> chains(cx_p, msg_n, w_p, out_p, i + one_chain(cx_p, msg_n, w_p, out_p, i))
     }
 }
 
 // z[i]: y[i] carried from digit coef(i) to the end of its chain. Returns 1.
-fn one_chain(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> int64 {
+fn one_chain(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), i: int64) -> int64 {
     sequence
-        n: int64 <- n_of(rw, msg_n, w);
-        _: atom <- copy_w(rw, msg_n, w, sig_of(rw, msg_n, w) + 8 + n + i * n, 212, n);
-        _: atom <- stage_prefix(rw, msg_n, w, q_of(rw, msg_n, w), i);
-        _: atom <- chain(rc, cx, rw, msg_n, w, ro, out, coef(rw, msg_n, w, i));
-        _: atom <- copy_w(rw, msg_n, w, 212, z_of(rw, msg_n, w) + i * n, n)
+        n: int64 <- n_of(msg_n, w_p);
+        _: atom <- copy_w(msg_n, w_p, sig_of(msg_n, w_p) + 8 + n + i * n, 212, n);
+        _: atom <- stage_prefix(msg_n, w_p, q_of(msg_n, w_p), i);
+        _: atom <- chain(cx_p, msg_n, w_p, out_p, coef(msg_n, w_p, i));
+        _: atom <- copy_w(msg_n, w_p, 212, z_of(msg_n, w_p) + i * n, n)
     produces
         pure 1
     end
 }
 
 // tmp = Kc = H(I || u32str(q) || u16str(D_PBLC) || z[0] || ... || z[p-1]).
-fn kc(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
+fn kc(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> atom {
     sequence
-        _: atom <- stage_prefix(rw, msg_n, w, q_of(rw, msg_n, w), 32896);
-        _: atom <- h_init(rc, cx);
-        _: atom <- h_update(rc, cx, rw, msg_n, w, 276, 22);
-        _: atom <- h_update(rc, cx, rw, msg_n, w, z_of(rw, msg_n, w), p_of(rw, msg_n, w) * n_of(rw, msg_n, w));
-        _: atom <- h_final(rc, cx, ro, out);
-        _: atom <- out_to_w(ro, out, rw, msg_n, w, 212, 0)
+        _: atom <- stage_prefix(msg_n, w_p, q_of(msg_n, w_p), 32896);
+        _: atom <- h_init(cx_p);
+        _: atom <- h_update(cx_p, msg_n, w_p, 276, 22);
+        _: atom <- h_update(cx_p, msg_n, w_p, z_of(msg_n, w_p), p_of(msg_n, w_p) * n_of(msg_n, w_p));
+        _: atom <- h_final(cx_p, out_p);
+        _: atom <- out_to_w(out_p, msg_n, w_p, 212, 0)
     produces
         pure :pqc_done
     end
@@ -605,113 +619,113 @@ fn kc(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, no
 // --- LMS: from Kc to the root (RFC 8554 Algorithm 6a) --------------------------------------------------------------
 
 // tmp = H(I || u32str(2^h + q) || u16str(D_LEAF) || Kc).
-fn leaf(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> atom {
+fn leaf(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> atom {
     sequence
-        _: atom <- stage_prefix(rw, msg_n, w, pow2(h_of(rw, msg_n, w)) + q_of(rw, msg_n, w), 33410);
-        _: atom <- copy_w(rw, msg_n, w, 212, 298, n_of(rw, msg_n, w));
-        _: int64 <- hash_stage(rc, cx, rw, msg_n, w, ro, out, 22 + n_of(rw, msg_n, w))
+        _: atom <- stage_prefix(msg_n, w_p, pow2(h_of(msg_n, w_p)) + q_of(msg_n, w_p), 33410);
+        _: atom <- copy_w(msg_n, w_p, 212, 298, n_of(msg_n, w_p));
+        _: int64 <- hash_stage(cx_p, msg_n, w_p, out_p, 22 + n_of(msg_n, w_p))
     produces
         pure :pqc_done
     end
 }
 
 // Climbs from the leaf to the root: step i combines tmp with path[i].
-fn climb(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> atom {
-    case i >= h_of(rw, msg_n, w) of {
+fn climb(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), i: int64) -> atom {
+    case i >= h_of(msg_n, w_p) of {
         true -> :pqc_done;
-        false -> climb(rc, cx, rw, msg_n, w, ro, out, i + climb_step(rc, cx, rw, msg_n, w, ro, out, i))
+        false -> climb(cx_p, msg_n, w_p, out_p, i + climb_step(cx_p, msg_n, w_p, out_p, i))
     }
 }
 
 // tmp = H(I || u32str(node/2) || u16str(D_INTR) || left || right), where the node is (2^h + q) / 2^i: an odd node
 // is a right child, so path[i] goes on the left. Returns 1.
-fn climb_step(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), i: int64) -> int64 {
+fn climb_step(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), i: int64) -> int64 {
     sequence
-        n: int64 <- n_of(rw, msg_n, w);
-        node: int64 <- (pow2(h_of(rw, msg_n, w)) + q_of(rw, msg_n, w)) / pow2(i);
+        n: int64 <- n_of(msg_n, w_p);
+        node: int64 <- (pow2(h_of(msg_n, w_p)) + q_of(msg_n, w_p)) / pow2(i);
         odd: int64 <- node % 2;
-        _: atom <- stage_prefix(rw, msg_n, w, node / 2, 33667);
-        _: atom <- copy_w(rw, msg_n, w, sig_of(rw, msg_n, w) + 12 + n * (p_of(rw, msg_n, w) + 1) + i * n, 298 + (1 - odd) * n, n);
-        _: atom <- copy_w(rw, msg_n, w, 212, 298 + odd * n, n)
+        _: atom <- stage_prefix(msg_n, w_p, node / 2, 33667);
+        _: atom <- copy_w(msg_n, w_p, sig_of(msg_n, w_p) + 12 + n * (p_of(msg_n, w_p) + 1) + i * n, 298 + (1 - odd) * n, n);
+        _: atom <- copy_w(msg_n, w_p, 212, 298 + odd * n, n)
     produces
-        pure hash_stage(rc, cx, rw, msg_n, w, ro, out, 22 + 2 * n)
+        pure hash_stage(cx_p, msg_n, w_p, out_p, 22 + 2 * n)
     end
 }
 
-fn same(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), a: int64, b: int64, n: int64) -> boolean {
+fn same(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), a: int64, b: int64, n: int64) -> boolean {
     case n <= 0 of {
         true -> true;
-        false -> same_byte(rw, msg_n, w, a, b, n)
+        false -> same_byte(msg_n, w_p, a, b, n)
     }
 }
 
-fn same_byte(rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), a: int64, b: int64, n: int64) -> boolean {
-    case byte_w(rw, msg_n, w, a) == byte_w(rw, msg_n, w, b) of {
-        true -> same(rw, msg_n, w, a + 1, b + 1, n - 1);
+fn same_byte(msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), a: int64, b: int64, n: int64) -> boolean {
+    case byte_w(msg_n, w_p, a) == byte_w(msg_n, w_p, b) of {
+        true -> same(msg_n, w_p, a + 1, b + 1, n - 1);
         false -> false
     }
 }
 
 // With Q || Cksm(Q) in place for the current level: Kc, the root, and whether it is the public key's T[1].
-fn lms_rest(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> boolean {
+fn lms_rest(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> boolean {
     sequence
-        _: atom <- checksum(rw, msg_n, w);
-        _: atom <- chains(rc, cx, rw, msg_n, w, ro, out, 0);
-        _: atom <- kc(rc, cx, rw, msg_n, w, ro, out);
-        _: atom <- leaf(rc, cx, rw, msg_n, w, ro, out);
-        _: atom <- climb(rc, cx, rw, msg_n, w, ro, out, 0)
+        _: atom <- checksum(msg_n, w_p);
+        _: atom <- chains(cx_p, msg_n, w_p, out_p, 0);
+        _: atom <- kc(cx_p, msg_n, w_p, out_p);
+        _: atom <- leaf(cx_p, msg_n, w_p, out_p);
+        _: atom <- climb(cx_p, msg_n, w_p, out_p, 0)
     produces
-        pure same(rw, msg_n, w, 212, key_of(rw, msg_n, w) + 24, n_of(rw, msg_n, w))
+        pure same(msg_n, w_p, 212, key_of(msg_n, w_p) + 24, n_of(msg_n, w_p))
     end
 }
 
 // --- HSS (RFC 8554 section 6.3) ------------------------------------------------------------------------------------
 
-fn verify_rest(ok: boolean, rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> boolean {
+fn verify_rest(ok: boolean, cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> boolean {
     case ok of {
-        true -> levels(rc, cx, rw, msg_n, w, ro, out, 0);
+        true -> levels(cx_p, msg_n, w_p, out_p, 0);
         false -> false
     }
 }
 
 // Level l signs the public key of level l + 1; the last level signs the message.
-fn levels(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), l: int64) -> boolean {
-    case l >= nspk_of(rw, msg_n, w) of {
-        true -> last_level(rc, cx, rw, msg_n, w, ro, out);
-        false -> next_if(rc, cx, rw, msg_n, w, ro, out, l)
+fn levels(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), l: int64) -> boolean {
+    case l >= nspk_of(msg_n, w_p) of {
+        true -> last_level(cx_p, msg_n, w_p, out_p);
+        false -> next_if(cx_p, msg_n, w_p, out_p, l)
     }
 }
 
-fn next_if(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), l: int64) -> boolean {
-    case inner_level(rc, cx, rw, msg_n, w, ro, out, l) of {
-        true -> levels(rc, cx, rw, msg_n, w, ro, out, l + 1);
+fn next_if(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), l: int64) -> boolean {
+    case inner_level(cx_p, msg_n, w_p, out_p, l) of {
+        true -> levels(cx_p, msg_n, w_p, out_p, l + 1);
         false -> false
     }
 }
 
 // Level l < Nspk: its message is the LMS public key of level l + 1.
-fn inner_level(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32), l: int64) -> boolean {
+fn inner_level(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), l: int64) -> boolean {
     sequence
-        _: atom <- select_level(rw, msg_n, w, l);
-        _: atom <- stage_q(rw, msg_n, w);
-        next: int64 <- get(rw, msg_n, w, 40 + 8 * (l + 1));
-        _: atom <- h_init(rc, cx);
-        _: atom <- h_update(rc, cx, rw, msg_n, w, 276, 22 + n_of(rw, msg_n, w));
-        _: atom <- h_update(rc, cx, rw, msg_n, w, next, 24 + lms_m(get(rw, msg_n, w, next)));
-        _: atom <- h_final(rc, cx, ro, out);
-        _: atom <- out_to_w(ro, out, rw, msg_n, w, 176, 0)
+        _: atom <- select_level(msg_n, w_p, l);
+        _: atom <- stage_q(msg_n, w_p);
+        next: int64 <- get(msg_n, w_p, 40 + 8 * (l + 1));
+        _: atom <- h_init(cx_p);
+        _: atom <- h_update(cx_p, msg_n, w_p, 276, 22 + n_of(msg_n, w_p));
+        _: atom <- h_update(cx_p, msg_n, w_p, next, 24 + lms_m(get(msg_n, w_p, next)));
+        _: atom <- h_final(cx_p, out_p);
+        _: atom <- out_to_w(out_p, msg_n, w_p, 176, 0)
     produces
-        pure lms_rest(rc, cx, rw, msg_n, w, ro, out)
+        pure lms_rest(cx_p, msg_n, w_p, out_p)
     end
 }
 
 // The last level: its Q, over the message, was computed first.
-fn last_level(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: region(LW, normal), msg_n: int64, w: buf(LW, normal, uint8, msg_n), ro: region(LO, normal), out: buf(LO, normal, uint8, 32)) -> boolean {
+fn last_level(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), msg_n: int64, w_p: (region(LW, normal), buf(LW, normal, uint8, msg_n)), out_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> boolean {
     sequence
-        _: atom <- select_level(rw, msg_n, w, nspk_of(rw, msg_n, w));
-        _: atom <- copy_w(rw, msg_n, w, 244, 176, n_of(rw, msg_n, w))
+        _: atom <- select_level(msg_n, w_p, nspk_of(msg_n, w_p));
+        _: atom <- copy_w(msg_n, w_p, 244, 176, n_of(msg_n, w_p))
     produces
-        pure lms_rest(rc, cx, rw, msg_n, w, ro, out)
+        pure lms_rest(cx_p, msg_n, w_p, out_p)
     end
 }
 
@@ -722,7 +736,7 @@ fn last_level(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rw: regio
 // the working buffer again and verifies every level.
 
 // True if sig is a valid HSS signature of msg under pub, an HSS public key whose top LMS tree uses SHA-256/256.
-fn verify_n32(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> boolean {
+fn verify_n32(pub_p: (region(LP, normal), buf(LP, normal, uint8, 60)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> boolean {
     sequence proc[mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -730,16 +744,16 @@ fn verify_n32(rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rs: regio
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
-        ok: boolean <- front60(rc, cx, rp, pub, rs, sig_n, sig);
-        _: atom <- h_update(rc, cx, rm, msg_n, msg, 0, msg_n);
-        _: atom <- h_final(rc, cx, ro, out)
+        ok: boolean <- front60((rc, cx), pub_p, sig_n, sig_p);
+        _: atom <- h_update((rc, cx), msg_n, msg_p, 0, msg_n);
+        _: atom <- h_final((rc, cx), (ro, out))
     produces
-        pure back60(ok, ro, out, rp, pub, rs, sig_n, sig)
+        pure back60(ok, (ro, out), pub_p, sig_n, sig_p)
     end
 }
 
 // True if sig is a valid HSS signature of msg under pub, an HSS public key whose top LMS tree uses SHA-256/192.
-fn verify_n24(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> boolean {
+fn verify_n24(pub_p: (region(LP, normal), buf(LP, normal, uint8, 52)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> boolean {
     sequence proc[mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -747,45 +761,45 @@ fn verify_n24(rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rs: regio
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 32) <- alloc_buf(ro, 32);
-        ok: boolean <- front52(rc, cx, rp, pub, rs, sig_n, sig);
-        _: atom <- h_update(rc, cx, rm, msg_n, msg, 0, msg_n);
-        _: atom <- h_final(rc, cx, ro, out)
+        ok: boolean <- front52((rc, cx), pub_p, sig_n, sig_p);
+        _: atom <- h_update((rc, cx), msg_n, msg_p, 0, msg_n);
+        _: atom <- h_final((rc, cx), (ro, out))
     produces
-        pure back52(ok, ro, out, rp, pub, rs, sig_n, sig)
+        pure back52(ok, (ro, out), pub_p, sig_n, sig_p)
     end
 }
 
 // The first part for a 60-byte public key: the structure, and the hash of Q started with the bytes before the
 // message. For a malformed signature it hashes zeros, and the answer is false.
-fn front60(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n)) -> boolean {
+fn front60(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), pub_p: (region(LP, normal), buf(LP, normal, uint8, 60)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n))) -> boolean {
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         msg_n: int64 <- 448 + sig_n + 8480;
         w: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
         _: atom <- zeroize(rw, w);
-        _: atom <- copy_pub60(rp, pub, rw, msg_n, w, 0);
-        _: atom <- copy_in(rs, sig_n, sig, rw, msg_n, w, 448, 0);
-        _: atom <- set(rw, msg_n, w, 36, 448 + sig_n);
-        ok: boolean <- structure(rw, msg_n, w, 60, sig_n);
-        _: atom <- select_level(rw, msg_n, w, nspk_of(rw, msg_n, w));
-        _: atom <- stage_q(rw, msg_n, w);
-        _: atom <- h_init(rc, cx);
-        _: atom <- h_update(rc, cx, rw, msg_n, w, 276, 22 + n_of(rw, msg_n, w))
+        _: atom <- copy_pub60(pub_p, msg_n, (rw, w), 0);
+        _: atom <- copy_in(sig_n, sig_p, msg_n, (rw, w), 448, 0);
+        _: atom <- set(msg_n, (rw, w), 36, 448 + sig_n);
+        ok: boolean <- structure(msg_n, (rw, w), 60, sig_n);
+        _: atom <- select_level(msg_n, (rw, w), nspk_of(msg_n, (rw, w)));
+        _: atom <- stage_q(msg_n, (rw, w));
+        _: atom <- h_init(cx_p);
+        _: atom <- h_update(cx_p, msg_n, (rw, w), 276, 22 + n_of(msg_n, (rw, w)))
     produces
         pure ok
     end
 }
 
-fn back60(ok: boolean, ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n)) -> boolean {
+fn back60(ok: boolean, out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), pub_p: (region(LP, normal), buf(LP, normal, uint8, 60)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n))) -> boolean {
     case ok of {
-        true -> rest60(ro, out, rp, pub, rs, sig_n, sig);
+        true -> rest60(out_p, pub_p, sig_n, sig_p);
         false -> false
     }
 }
 
 // The last part: the working buffer again, Q of the last level from out, and every level verified.
-fn rest60(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rp: region(LP, normal), pub: buf(LP, normal, uint8, 60), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n)) -> boolean {
+fn rest60(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), pub_p: (region(LP, normal), buf(LP, normal, uint8, 60)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n))) -> boolean {
     sequence proc[mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -795,48 +809,48 @@ fn rest60(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rp: region(LP
         msg_n: int64 <- 448 + sig_n + 8480;
         w: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
         _: atom <- zeroize(rw, w);
-        _: atom <- copy_pub60(rp, pub, rw, msg_n, w, 0);
-        _: atom <- copy_in(rs, sig_n, sig, rw, msg_n, w, 448, 0);
-        _: atom <- set(rw, msg_n, w, 36, 448 + sig_n);
-        ok: boolean <- structure(rw, msg_n, w, 60, sig_n);
-        _: atom <- select_level(rw, msg_n, w, nspk_of(rw, msg_n, w));
-        _: atom <- out_to_w(ro, out, rw, msg_n, w, 244, 0)
+        _: atom <- copy_pub60(pub_p, msg_n, (rw, w), 0);
+        _: atom <- copy_in(sig_n, sig_p, msg_n, (rw, w), 448, 0);
+        _: atom <- set(msg_n, (rw, w), 36, 448 + sig_n);
+        ok: boolean <- structure(msg_n, (rw, w), 60, sig_n);
+        _: atom <- select_level(msg_n, (rw, w), nspk_of(msg_n, (rw, w)));
+        _: atom <- out_to_w(out_p, msg_n, (rw, w), 244, 0)
     produces
-        pure verify_rest(ok, rc, cx, rw, msg_n, w, ro, out)
+        pure verify_rest(ok, (rc, cx), msg_n, (rw, w), out_p)
     end
 }
 
 // The first part for a 52-byte public key: the structure, and the hash of Q started with the bytes before the
 // message. For a malformed signature it hashes zeros, and the answer is false.
-fn front52(rc: region(LC, normal), cx: buf(LC, normal, uint32, 40), rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n)) -> boolean {
+fn front52(cx_p: (region(LC, normal), buf(LC, normal, uint32, 40)), pub_p: (region(LP, normal), buf(LP, normal, uint8, 52)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n))) -> boolean {
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         msg_n: int64 <- 448 + sig_n + 8480;
         w: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
         _: atom <- zeroize(rw, w);
-        _: atom <- copy_pub52(rp, pub, rw, msg_n, w, 0);
-        _: atom <- copy_in(rs, sig_n, sig, rw, msg_n, w, 448, 0);
-        _: atom <- set(rw, msg_n, w, 36, 448 + sig_n);
-        ok: boolean <- structure(rw, msg_n, w, 52, sig_n);
-        _: atom <- select_level(rw, msg_n, w, nspk_of(rw, msg_n, w));
-        _: atom <- stage_q(rw, msg_n, w);
-        _: atom <- h_init(rc, cx);
-        _: atom <- h_update(rc, cx, rw, msg_n, w, 276, 22 + n_of(rw, msg_n, w))
+        _: atom <- copy_pub52(pub_p, msg_n, (rw, w), 0);
+        _: atom <- copy_in(sig_n, sig_p, msg_n, (rw, w), 448, 0);
+        _: atom <- set(msg_n, (rw, w), 36, 448 + sig_n);
+        ok: boolean <- structure(msg_n, (rw, w), 52, sig_n);
+        _: atom <- select_level(msg_n, (rw, w), nspk_of(msg_n, (rw, w)));
+        _: atom <- stage_q(msg_n, (rw, w));
+        _: atom <- h_init(cx_p);
+        _: atom <- h_update(cx_p, msg_n, (rw, w), 276, 22 + n_of(msg_n, (rw, w)))
     produces
         pure ok
     end
 }
 
-fn back52(ok: boolean, ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n)) -> boolean {
+fn back52(ok: boolean, out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), pub_p: (region(LP, normal), buf(LP, normal, uint8, 52)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n))) -> boolean {
     case ok of {
-        true -> rest52(ro, out, rp, pub, rs, sig_n, sig);
+        true -> rest52(out_p, pub_p, sig_n, sig_p);
         false -> false
     }
 }
 
 // The last part: the working buffer again, Q of the last level from out, and every level verified.
-fn rest52(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rp: region(LP, normal), pub: buf(LP, normal, uint8, 52), rs: region(LS, normal), sig_n: int64, sig: buf(LS, normal, uint8, sig_n)) -> boolean {
+fn rest52(out_p: (region(LO, normal), buf(LO, normal, uint8, 32)), pub_p: (region(LP, normal), buf(LP, normal, uint8, 52)), sig_n: int64, sig_p: (region(LS, normal), buf(LS, normal, uint8, sig_n))) -> boolean {
     sequence proc[mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -846,13 +860,13 @@ fn rest52(ro: region(LO, normal), out: buf(LO, normal, uint8, 32), rp: region(LP
         msg_n: int64 <- 448 + sig_n + 8480;
         w: buf(LW, normal, uint8, msg_n) <- alloc_buf(rw, msg_n);
         _: atom <- zeroize(rw, w);
-        _: atom <- copy_pub52(rp, pub, rw, msg_n, w, 0);
-        _: atom <- copy_in(rs, sig_n, sig, rw, msg_n, w, 448, 0);
-        _: atom <- set(rw, msg_n, w, 36, 448 + sig_n);
-        ok: boolean <- structure(rw, msg_n, w, 52, sig_n);
-        _: atom <- select_level(rw, msg_n, w, nspk_of(rw, msg_n, w));
-        _: atom <- out_to_w(ro, out, rw, msg_n, w, 244, 0)
+        _: atom <- copy_pub52(pub_p, msg_n, (rw, w), 0);
+        _: atom <- copy_in(sig_n, sig_p, msg_n, (rw, w), 448, 0);
+        _: atom <- set(msg_n, (rw, w), 36, 448 + sig_n);
+        ok: boolean <- structure(msg_n, (rw, w), 52, sig_n);
+        _: atom <- select_level(msg_n, (rw, w), nspk_of(msg_n, (rw, w)));
+        _: atom <- out_to_w(out_p, msg_n, (rw, w), 244, 0)
     produces
-        pure verify_rest(ok, rc, cx, rw, msg_n, w, ro, out)
+        pure verify_rest(ok, (rc, cx), msg_n, (rw, w), out_p)
     end
 }

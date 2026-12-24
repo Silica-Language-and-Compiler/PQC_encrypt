@@ -231,9 +231,9 @@ fn new_pair() -> { ek: string, dk: string } {
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
-        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
-        ek_text: string <- pqc_strings@text_of_ek1568(re, ek);
-        dk_text: string <- pqc_strings@text_of_dk3168(rk, dk);
+        _: atom <- pqc_mlkem1024@keygen((re, ek), (rk, dk));
+        ek_text: string <- pqc_strings@text_of_ek1568((re, ek));
+        dk_text: string <- pqc_strings@text_of_dk3168((rk, dk));
         _: atom <- zeroize(rk, dk)
     produces
         pure { ek: ek_text, dk: dk_text }
@@ -245,16 +245,16 @@ fn encapsulated(ek_text: string) -> { answer: atom, data: string, secret: string
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_strings@load_ek1568(re, ek, ek_text, 0);
+        _: atom <- pqc_strings@load_ek1568((re, ek), ek_text, 0);
         LX: lifetime <- fresh_lifetime();
         rx: region(LX, normal) <- alloc_region(normal);
         ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
-        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps(re, ek, rx, ct, rs, ss);
-        ct_text: string <- pqc_strings@text_of_ct1568(rx, ct);
-        secret: string <- pqc_strings@text_of_ss32(rs, ss);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps((re, ek), (rx, ct), (rs, ss));
+        ct_text: string <- pqc_strings@text_of_ct1568((rx, ct));
+        secret: string <- pqc_strings@text_of_ss32((rs, ss));
         _: atom <- zeroize(rs, ss)
     produces
         pure { answer: answer, data: ct_text, secret: secret }
@@ -266,16 +266,16 @@ fn decapsulated(dk_text: string, ct_text: string) -> { answer: atom, data: strin
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
-        _: atom <- pqc_strings@load_dk3168(rk, dk, dk_text, 0);
+        _: atom <- pqc_strings@load_dk3168((rk, dk), dk_text, 0);
         LX: lifetime <- fresh_lifetime();
         rx: region(LX, normal) <- alloc_region(normal);
         ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
-        _: atom <- pqc_strings@load_ct1568(rx, ct, ct_text, 0);
+        _: atom <- pqc_strings@load_ct1568((rx, ct), ct_text, 0);
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
-        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
-        secret: string <- pqc_strings@text_of_ss32(rs, ss);
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
+        secret: string <- pqc_strings@text_of_ss32((rs, ss));
         _: atom <- zeroize(rk, dk);
         _: atom <- zeroize(rs, ss)
     produces

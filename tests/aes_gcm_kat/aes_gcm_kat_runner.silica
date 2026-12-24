@@ -62,90 +62,96 @@ fn print_byte(b: uint8) -> int64 {
     end
 }
 
-fn hex_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
+fn hex_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> hex_msg(rm, msg_n, msg, i + print_byte(byte_msg(rm, msg_n, msg, i)))
+        false -> hex_msg(msg_n, msg_p, i + print_byte(byte_msg(msg_n, msg_p, i)))
     }
 }
 
-fn byte_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> uint8 {
+fn byte_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         b: uint8 <- read_buf(msg, i)
     produces
         pure b
     end
 }
 
-fn hex_tag(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), i: int64) -> atom {
+fn hex_tag(tag_p: (region(LT, normal), buf(LT, normal, uint8, 16)), i: int64) -> atom {
     case i >= 16 of {
         true -> :pqc_done;
-        false -> hex_tag(rt, tag, i + print_byte(byte_tag(rt, tag, i)))
+        false -> hex_tag(tag_p, i + print_byte(byte_tag(tag_p, i)))
     }
 }
 
-fn byte_tag(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16), i: int64) -> uint8 {
+fn byte_tag(tag_p: (region(LT, normal), buf(LT, normal, uint8, 16)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(LT, normal), tag: buf(LT, normal, uint8, 16)) <- tag_p;
         b: uint8 <- read_buf(tag, i)
     produces
         pure b
     end
 }
 
-fn fill_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), m: int64, a: int64, i: int64) -> atom {
+fn fill_key(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), m: int64, a: int64, i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> fill_key(rk, key, m, a, i + put_key(rk, key, i, pqc_numbers@u8_of((m * i + a) % 256)))
+        false -> fill_key(key_p, m, a, i + put_key(key_p, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
-fn put_key(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+fn put_key(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), key: buf(LK, normal, uint8, 32)) <- key_p;
         _: atom <- write_buf(key, i, v)
     produces
         pure 1
     end
 }
 
-fn fill_nonce(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), m: int64, a: int64, i: int64) -> atom {
+fn fill_nonce(nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12)), m: int64, a: int64, i: int64) -> atom {
     case i >= 12 of {
         true -> :pqc_done;
-        false -> fill_nonce(rn, nonce, m, a, i + put_nonce(rn, nonce, i, pqc_numbers@u8_of((m * i + a) % 256)))
+        false -> fill_nonce(nonce_p, m, a, i + put_nonce(nonce_p, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
-fn put_nonce(rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), i: int64, v: uint8) -> int64 {
+fn put_nonce(nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) <- nonce_p;
         _: atom <- write_buf(nonce, i, v)
     produces
         pure 1
     end
 }
 
-fn fill_aad(ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), m: int64, a: int64, i: int64) -> atom {
+fn fill_aad(aad_n: int64, aad_p: (region(LA, normal), buf(LA, normal, uint8, aad_n)), m: int64, a: int64, i: int64) -> atom {
     case i >= aad_n of {
         true -> :pqc_done;
-        false -> fill_aad(ra, aad_n, aad, m, a, i + put_aad(ra, aad_n, aad, i, pqc_numbers@u8_of((m * i + a) % 256)))
+        false -> fill_aad(aad_n, aad_p, m, a, i + put_aad(aad_n, aad_p, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
-fn put_aad(ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n), i: int64, v: uint8) -> int64 {
+fn put_aad(aad_n: int64, aad_p: (region(LA, normal), buf(LA, normal, uint8, aad_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LA, normal), aad: buf(LA, normal, uint8, aad_n)) <- aad_p;
         _: atom <- write_buf(aad, i, v)
     produces
         pure 1
     end
 }
 
-fn fill_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), m: int64, a: int64, i: int64) -> atom {
+fn fill_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), m: int64, a: int64, i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> fill_msg(rm, msg_n, msg, m, a, i + put_msg(rm, msg_n, msg, i, pqc_numbers@u8_of((m * i + a) % 256)))
+        false -> fill_msg(msg_n, msg_p, m, a, i + put_msg(msg_n, msg_p, i, pqc_numbers@u8_of((m * i + a) % 256)))
     }
 }
 
-fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: uint8) -> int64 {
+fn put_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, i, v)
     produces
         pure 1
@@ -165,8 +171,9 @@ fn label(what: string, al: int64, ml: int64) -> atom {
     end
 }
 
-fn flip_tag_bit(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {
+fn flip_tag_bit(tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LT, normal), tag: buf(LT, normal, uint8, 16)) <- tag_p;
         _: atom <- write_buf(tag, 0, read_buf(tag, 0) bxor 1)
     produces
         pure :pqc_done
@@ -175,7 +182,7 @@ fn flip_tag_bit(rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom
 
 // One case. The working buffers, the additional data, the message and the tag each get a region; the key and
 // the nonce are the same for every case.
-fn one_case(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), al: int64, ml: int64) -> atom {
+fn one_case(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12)), al: int64, ml: int64) -> atom {
     sequence proc[device_io, mem(normal)]
         LC: lifetime <- fresh_lifetime();
         rc: region(LC, normal) <- alloc_region(normal);
@@ -185,60 +192,60 @@ fn one_case(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(
         ra: region(LA, normal) <- alloc_region(normal);
         aad_n: int64 <- al;
         aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
-        _: atom <- fill_aad(ra, aad_n, aad, 11, 2, 0);
+        _: atom <- fill_aad(aad_n, (ra, aad), 11, 2, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- ml;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, 7, 3, 0);
+        _: atom <- fill_msg(msg_n, (rm, msg), 7, 3, 0);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
 
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), key_p, nonce_p);
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        _: atom <- pqc_aes256_gcm@seal((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
         _: atom <- label("seal", al, ml);
-        _: atom <- hex_msg(rm, msg_n, msg, 0);
+        _: atom <- hex_msg(msg_n, (rm, msg), 0);
         print(" ");
-        _: atom <- hex_tag(rt, tag, 0);
+        _: atom <- hex_tag((rt, tag), 0);
         println("");
 
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        opened: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), key_p, nonce_p);
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        opened: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
         _: atom <- label("open", al, ml);
         print(atom_name(opened));
         print(" ");
-        _: atom <- hex_msg(rm, msg_n, msg, 0);
+        _: atom <- hex_msg(msg_n, (rm, msg), 0);
         println("");
 
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
-        _: atom <- flip_tag_bit(rt, tag);
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        refused: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), key_p, nonce_p);
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        _: atom <- pqc_aes256_gcm@seal((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
+        _: atom <- flip_tag_bit((rt, tag));
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), key_p, nonce_p);
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        refused: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
         _: atom <- label("open", al, ml);
         print(atom_name(refused));
         print(" ");
-        _: atom <- hex_msg(rm, msg_n, msg, 0);
+        _: atom <- hex_msg(msg_n, (rm, msg), 0);
         println("");
-        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx)
+        _: atom <- pqc_aes256_gcm@wipe((rc, cx), (rc, gx))
     produces
         pure :pqc_done
     end
 }
 
-fn each_case(rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12), cases: List[{ aad: int64, message: int64 }, mem(normal)]) -> atom {
+fn each_case(key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12)), cases: List[{ aad: int64, message: int64 }, mem(normal)]) -> atom {
     case cases of {
         []: List[{ aad: int64, message: int64 }, mem(normal)] -> :pqc_done;
         [c: { aad: int64, message: int64 }, rest: List[{ aad: int64, message: int64 }, mem(normal)]] -> {
             sequence
-                _: atom <- one_case(rk, key, rn, nonce, c.aad, c.message)
+                _: atom <- one_case(key_p, nonce_p, c.aad, c.message)
             produces
-                pure each_case(rk, key, rn, nonce, rest)
+                pure each_case(key_p, nonce_p, rest)
             end
         };
         _: List[{ aad: int64, message: int64 }, mem(normal)] -> :pqc_done
@@ -251,13 +258,13 @@ fn run(start: int64, state: int64) -> (:no_reply, int64) {
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- fill_key(rk, key, 5, 1, 0);
+        _: atom <- fill_key((rk, key), 5, 1, 0);
         LN: lifetime <- fresh_lifetime();
         rn: region(LN, normal) <- alloc_region(normal);
         nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
-        _: atom <- fill_nonce(rn, nonce, 9, 7, 0);
+        _: atom <- fill_nonce((rn, nonce), 9, 7, 0);
         cases: List[{ aad: int64, message: int64 }, mem(normal)] <- [{ aad: 0, message: 0 }, { aad: 0, message: 16 }, { aad: 13, message: 1 }, { aad: 20, message: 15 }, { aad: 16, message: 32 }, { aad: 7, message: 33 }, { aad: 64, message: 100 }, { aad: 0, message: 1000 }];
-        _: atom <- each_case(rk, key, rn, nonce, cases);
+        _: atom <- each_case((rk, key), (rn, nonce), cases);
         _: boolean <- cast_exit(start)
     produces
         pure (:no_reply, state)

@@ -417,7 +417,7 @@ fn begun_new(st: @STATE@, nx: int64) -> @STATE@ {{
         ri: region(LI, normal) <- alloc_region(normal);
         drawn: buf(LI, normal, uint8, 16) <- alloc_buf(ri, 16);
         _: atom <- random_bytes(ri, drawn, 16);
-        id: string <- text_of_16(ri, drawn);
+        id: string <- text_of_16((ri, drawn));
         _: boolean <- step_self()
     produces
         pure {{ token: st.token, id: id, phase: :init, gen: 0, next_seq: nx, mark: nx, live: st.live, found: st.found, queue: st.queue, car: st.car, keks: st.keks, idle: st.idle }}
@@ -1133,8 +1133,8 @@ fn sealed_a(k: {KEKS}, header: string, secret: string) -> string {{
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         kek: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- kek_words(rk, kek, k.a0, k.a1, k.a2, k.a3);
-        record: string <- pqc_key_wrap@seal_record(rk, kek, header, secret);
+        _: atom <- kek_words((rk, kek), k.a0, k.a1, k.a2, k.a3);
+        record: string <- pqc_key_wrap@seal_record((rk, kek), header, secret);
         _: atom <- zeroize(rk, kek)
     produces
         pure record
@@ -1146,8 +1146,8 @@ fn sealed_b(k: {KEKS}, header: string, secret: string) -> string {{
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         kek: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- kek_words(rk, kek, k.b0, k.b1, k.b2, k.b3);
-        record: string <- pqc_key_wrap@seal_record(rk, kek, header, secret);
+        _: atom <- kek_words((rk, kek), k.b0, k.b1, k.b2, k.b3);
+        record: string <- pqc_key_wrap@seal_record((rk, kek), header, secret);
         _: atom <- zeroize(rk, kek)
     produces
         pure record
@@ -1159,16 +1159,17 @@ fn opened_a(k: {KEKS}, record: string) -> {{ answer: atom, data: string }} {{
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         kek: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- kek_words(rk, kek, k.a0, k.a1, k.a2, k.a3);
-        r: {{ answer: atom, data: string }} <- pqc_key_wrap@open_record(rk, kek, record);
+        _: atom <- kek_words((rk, kek), k.a0, k.a1, k.a2, k.a3);
+        r: {{ answer: atom, data: string }} <- pqc_key_wrap@open_record((rk, kek), record);
         _: atom <- zeroize(rk, kek)
     produces
         pure r
     end
 }}
 
-fn kek_words(rk: region(LK, normal), kek: buf(LK, normal, uint8, 32), w0: int64, w1: int64, w2: int64, w3: int64) -> atom {{
+fn kek_words(kek_p: (region(LK, normal), buf(LK, normal, uint8, 32)), w0: int64, w1: int64, w2: int64, w3: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LK, normal), kek: buf(LK, normal, uint8, 32)) <- kek_p;
         _: atom <- write_buf_be64(kek, 0, word_of_int(w0));
         _: atom <- write_buf_be64(kek, 8, word_of_int(w1));
         _: atom <- write_buf_be64(kek, 16, word_of_int(w2));
@@ -1203,8 +1204,9 @@ fn no_word(v: int64) -> uint64 {{
     0
 }}
 
-fn text_of_16(ri: region(LI, normal), drawn: buf(LI, normal, uint8, 16)) -> string {{
+fn text_of_16(drawn_p: (region(LI, normal), buf(LI, normal, uint8, 16))) -> string {{
     sequence proc[mem(normal)]
+        (_: region(LI, normal), drawn: buf(LI, normal, uint8, 16)) <- drawn_p;
         a: uint64 <- read_buf_be64(drawn, 0);
         b: uint64 <- read_buf_be64(drawn, 8);
         parts: List[string, mem(normal)] <- [word_text(a), word_text(b)];

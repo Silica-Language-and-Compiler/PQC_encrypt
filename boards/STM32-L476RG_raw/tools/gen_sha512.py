@@ -21,7 +21,7 @@ ROOT = PACK.parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import gen_sha512 as shared  # noqa: E402
 
-CX = "rc: region(LC, normal), cx: buf(LC, normal, uint64, 40)"
+CX = "cx_p: (region(LC, normal), buf(LC, normal, uint64, 40))"
 
 
 def compress_fn():
@@ -30,10 +30,11 @@ def compress_fn():
 // then clears the block and the block byte count.
 fn compress({CX}) -> atom {{
     sequence proc[mem(normal)]
-        _: atom <- load_vars(rc, cx);
-        _: atom <- rounds(rc, cx, 0);
-        _: atom <- add_vars(rc, cx);
-        _: atom <- zero_words(rc, cx, 16, 32);
+        (_: region(LC, normal), cx: buf(LC, normal, uint64, 40)) <- cx_p;
+        _: atom <- load_vars(cx_p);
+        _: atom <- rounds(cx_p, 0);
+        _: atom <- add_vars(cx_p);
+        _: atom <- zero_words(cx_p, 16, 32);
         _: atom <- write_buf(cx, 32, 0)
     produces
         pure :pqc_done
@@ -44,15 +45,15 @@ fn compress({CX}) -> atom {{
 fn rounds({CX}, t: int64) -> atom {{
     case t >= 80 of {{
         true -> :pqc_done;
-        false -> rounds(rc, cx, t + round_step(rc, cx, t))
+        false -> rounds(cx_p, t + round_step(cx_p, t))
     }}
 }}
 
 // Round t, after the message schedule's word t when t is 16 or more. Returns 1.
 fn round_step({CX}, t: int64) -> int64 {{
     sequence
-        _: atom <- scheduled(rc, cx, t);
-        _: atom <- round(rc, cx, t, round_k(t))
+        _: atom <- scheduled(cx_p, t);
+        _: atom <- round(cx_p, t, round_k(t))
     produces
         pure 1
     end
@@ -60,7 +61,7 @@ fn round_step({CX}, t: int64) -> int64 {{
 
 fn scheduled({CX}, t: int64) -> atom {{
     case t >= 16 of {{
-        true -> schedule(rc, cx, t);
+        true -> schedule(cx_p, t);
         false -> :pqc_done
     }}
 }}

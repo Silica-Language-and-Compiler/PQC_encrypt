@@ -42,8 +42,8 @@ ENTRY_READERS = [("hs", "LH", HS_N)]
 
 def params(lifetime, size):
     if isinstance(size, int):
-        return f"r: region({lifetime}, normal), b: buf({lifetime}, normal, uint8, {size})", "r, b", str(size)
-    return f"r: region({lifetime}, normal), {size}: int64, b: buf({lifetime}, normal, uint8, {size})", f"r, {size}, b", size
+        return f"b_p: (region({lifetime}, normal), buf({lifetime}, normal, uint8, {size}))", "b_p", str(size)
+    return f"{size}: int64, b_p: (region({lifetime}, normal), buf({lifetime}, normal, uint8, {size}))", f"{size}, b_p", size
 
 
 def loader(name, lifetime, size):
@@ -62,6 +62,7 @@ fn fill_{name}({p}, text: string, from: int64, i: int64) -> atom {{
 
 fn set_{name}({p}, i: int64, text: string, at: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region({lifetime}, normal), b: buf({lifetime}, normal, uint8, {size})) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -93,12 +94,13 @@ def copying_reader(name, lifetime, size):
     return f"""// The {n} bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
 fn text_of_{name}({p}) -> string {{
     sequence proc[mem(normal)]
+        (_: region({lifetime}, normal), b: buf({lifetime}, normal, uint8, {size})) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- {n};
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -152,6 +154,7 @@ fn gather_{name}({p}, i: int64, start: int64, after: {LIST}) -> {LIST} {{
 
 fn before_{name}({p}, i: int64, after: {LIST}) -> {LIST} {{
     sequence proc[mem(normal)]
+        (_: region({lifetime}, normal), b: buf({lifetime}, normal, uint8, {size})) <- b_p;
         v: uint8 <- read_buf(b, i);
         longer: {LIST} <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
@@ -227,6 +230,7 @@ fn entry_item_{name}({p}, kind: int64, i: int64) -> int64 {{
 
 fn entry_byte_{name}({p}, i: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region({lifetime}, normal), b: buf({lifetime}, normal, uint8, {size})) <- b_p;
         v: uint8 <- read_buf(b, i)
     produces
         pure int_of_byte(v)
@@ -238,22 +242,22 @@ fn entry_byte_{name}({p}, i: int64) -> int64 {{
 # Two more for a handshake message of pqc_pqnoise, which holds a payload at an offset: the payload is put there
 # before the message is written, and taken from there after it is read. They use set_wire and text_part_wire, which
 # the loader and the reader of `wire` above define.
-WIRE = "r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n)"
+WIRE = "wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n))"
 WIRE_PARTS = f"""// Puts all the bytes of text into b from byte `at` on. b must have room for them.
 fn place_wire({WIRE}, text: string, at: int64) -> atom {{
-    place_wire_from(r, wire_n, b, text, at, 0)
+    place_wire_from(wire_n, b_p, text, at, 0)
 }}
 
 fn place_wire_from({WIRE}, text: string, at: int64, i: int64) -> atom {{
     case i >= length_bytes(text) of {{
         true -> :pqc_done;
-        false -> place_wire_from(r, wire_n, b, text, at, i + set_wire(r, wire_n, b, at + i, text, i))
+        false -> place_wire_from(wire_n, b_p, text, at, i + set_wire(wire_n, b_p, at + i, text, i))
     }}
 }}
 
 // The n bytes of b from byte `from` on as a string, made the same way as text_of_wire.
 fn text_of_wire_part({WIRE}, from: int64, n: int64) -> string {{
-    text_part_wire(r, wire_n, b, from, from + n)
+    text_part_wire(wire_n, b_p, from, from + n)
 }}
 """
 
@@ -319,19 +323,20 @@ fn drawn_number(count: int64) -> int64 {{
         drawn: buf(LQ, normal, uint8, 8) <- alloc_buf(rq, 8);
         _: atom <- random_bytes(rq, drawn, 8)
     produces
-        pure number_of_drawn(rq, drawn, count - 1, 0)
+        pure number_of_drawn((rq, drawn), count - 1, 0)
     end
 }}
 
-fn number_of_drawn(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64, acc: int64) -> int64 {{
+fn number_of_drawn(drawn_p: (region(LQ, normal), buf(LQ, normal, uint8, 8)), i: int64, acc: int64) -> int64 {{
     case i < 0 of {{
         true -> acc;
-        false -> number_of_drawn(rq, drawn, i - 1, acc * 256 + drawn_byte(rq, drawn, i))
+        false -> number_of_drawn(drawn_p, i - 1, acc * 256 + drawn_byte(drawn_p, i))
     }}
 }}
 
-fn drawn_byte(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64) -> int64 {{
+fn drawn_byte(drawn_p: (region(LQ, normal), buf(LQ, normal, uint8, 8)), i: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8)) <- drawn_p;
         v: uint8 <- read_buf(drawn, i)
     produces
         pure int_of_byte(v)
@@ -341,10 +346,10 @@ fn drawn_byte(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64
 
 
 def main():
-    exports = ", ".join([f"load_{n}/{5 if isinstance(s, str) else 4}" for n, _, s in LOADERS]
-                        + [f"text_of_{n}/{3 if isinstance(s, str) else 2}" for n, _, s in READERS]
-                        + [f"entry_of_{n}/{4 if isinstance(s, str) else 3}" for n, _, s in ENTRY_READERS]
-                        + ["place_wire/5", "text_of_wire_part/5", "first_handle/0"])
+    exports = ", ".join([f"load_{n}/{4 if isinstance(s, str) else 3}" for n, _, s in LOADERS]
+                        + [f"text_of_{n}/{2 if isinstance(s, str) else 1}" for n, _, s in READERS]
+                        + [f"entry_of_{n}/{3 if isinstance(s, str) else 2}" for n, _, s in ENTRY_READERS]
+                        + ["place_wire/4", "text_of_wire_part/4", "first_handle/0"])
     header = LICENSE + f"""// pqc_strings: the copies between message strings and buffers that the extension's actors need.
 //
 // GENERATED by tools/gen_strings.py. Do not edit by hand: change the generator and run it again.

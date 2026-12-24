@@ -14,7 +14,7 @@
 
 [package]
 name = "PQC_encrypt"               # the repository and release zip name: letters, digits, - _ .
-version = "0.3.0"                  # the lowest version the next release may take
+version = "0.4.0"                  # the lowest version the next release may take
 description = "The CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, LMS verification, AES-256, SHA-384/512, HMAC, HKDF), PQNoise sessions and a partner protocol with a controller, as a supervised tree of Silica actors."
 license = "Apache-2.0"
 repository = "Silica-Language-and-Compiler/PQC_encrypt"   # GitHub owner/name
@@ -22,8 +22,9 @@ authors = ["Lee Scott Barney"]
 spec = "docs/specification.md"     # the API and behavior, for people and AI agents; kept current with every change
 
 [silica]
-compiler = "999912"                # the compiler release number this was tested with: Silica v0.1.7 (999912 on Linux AArch64 and x86-64,
-                                   # 999879 on macOS); it needs Silica v0.1.7 or later (its Linux runtime fixes a list-prepend fault)
+compiler = "999907"                # the compiler release number this was tested with: Silica v0.1.10 (999907 on Linux AArch64 and
+                                   # x86-64, 999874 on macOS). It needs Silica v0.1.10 or later (a buffer and its region are one
+                                   # parameter, rule E2319)
 targets = ["macos-applesilicon", "linux-aarch64", "linux-x86_64", "STM32-L476RG_raw", "ESP32-S3_raw"]   # boards: see docs/boards.md
 effects = ["concurrency", "entropy", "mem(normal)", "transport"]   # the effects the extension's functions declare
 
