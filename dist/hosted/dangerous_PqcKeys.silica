@@ -167,22 +167,23 @@ fn handover_token() -> string {
         drawn: buf(LT, normal, uint8, 32) <- alloc_buf(rt, 32);
         _: atom <- random_bytes(rt, drawn, 32);
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        token: string <- bytes_of(token_bytes(rt, drawn, 31, none));
+        token: string <- bytes_of(token_bytes((rt, drawn), 31, none));
         _: atom <- zeroize(rt, drawn)
     produces
         pure token
     end
 }
 
-fn token_bytes(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn token_bytes(drawn_p: (region(LT, normal), buf(LT, normal, uint8, 32)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < 0 of {
         true -> after;
-        false -> token_bytes(rt, drawn, i - 1, with_token_byte(rt, drawn, i, after))
+        false -> token_bytes(drawn_p, i - 1, with_token_byte(drawn_p, i, after))
     }
 }
 
-fn with_token_byte(rt: region(LT, normal), drawn: buf(LT, normal, uint8, 32), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn with_token_byte(drawn_p: (region(LT, normal), buf(LT, normal, uint8, 32)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
+        (_: region(LT, normal), drawn: buf(LT, normal, uint8, 32)) <- drawn_p;
         v: uint8 <- read_buf(drawn, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces

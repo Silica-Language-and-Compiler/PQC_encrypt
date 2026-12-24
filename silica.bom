@@ -23,7 +23,8 @@ spec = "docs/specification.md"     # the API and behavior, for people and AI age
 
 [silica]
 compiler = "999912"                # the compiler release number this was tested with: Silica v0.1.7 (999912 on Linux AArch64 and x86-64,
-                                   # 999879 on macOS); it needs Silica v0.1.7 or later (its Linux runtime fixes a list-prepend fault)
+                                   # 999879 on macOS). Since 2026-12-23 it needs Silica v0.1.10 or later (a buffer and its region are
+                                   # one parameter, rule E2319); with v0.1.10 it is tested on macOS only so far (999874)
 targets = ["macos-applesilicon", "linux-aarch64", "linux-x86_64", "STM32-L476RG_raw", "ESP32-S3_raw"]   # boards: see docs/boards.md
 effects = ["concurrency", "entropy", "mem(normal)", "transport"]   # the effects the extension's functions declare
 

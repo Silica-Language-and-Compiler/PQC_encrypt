@@ -23,28 +23,28 @@ ROOT = PACK.parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import gen_keccak as shared  # noqa: E402
 
-CX = "rc: region(LC, normal), cx: buf(LC, normal, uint64, 32)"
+CX = "cx_p: (region(LC, normal), buf(LC, normal, uint64, 32))"
 
 
 def permute_fn():
     arms = "\n".join(f"        {i} -> 0x{c:016x};" for i, c in enumerate(shared.RC[:-1]))
     return f"""// Keccak-f[1600]: the 24 rounds.
 fn permute({CX}) -> atom {{
-    permute_from(rc, cx, 0)
+    permute_from(cx_p, 0)
 }}
 
 // Rounds i .. 23.
 fn permute_from({CX}, i: int64) -> atom {{
     case i >= 24 of {{
         true -> :pqc_done;
-        false -> permute_from(rc, cx, i + round_done(rc, cx, i))
+        false -> permute_from(cx_p, i + round_done(cx_p, i))
     }}
 }}
 
 // Round i. Returns 1.
 fn round_done({CX}, i: int64) -> int64 {{
     sequence
-        _: atom <- round(rc, cx, round_constant(i))
+        _: atom <- round(cx_p, round_constant(i))
     produces
         pure 1
     end

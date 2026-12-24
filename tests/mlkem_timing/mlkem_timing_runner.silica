@@ -24,33 +24,35 @@ use pqc_mlkem1024;
 
 export run/2;
 
-fn byte_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64) -> uint8 {
+fn byte_32(o_p: (region(L, normal), buf(L, normal, uint8, 32)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 32)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
     end
 }
 
-fn put_32(r: region(L, normal), o: buf(L, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+fn put_32(o_p: (region(L, normal), buf(L, normal, uint8, 32)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 32)) <- o_p;
         _: atom <- write_buf(o, i, v)
     produces
         pure 1
     end
 }
 
-fn copy_32(rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), ra: region(LA, normal), a: buf(LA, normal, uint8, 32), i: int64) -> atom {
+fn copy_32(ss_p: (region(LS, normal), buf(LS, normal, uint8, 32)), a_p: (region(LA, normal), buf(LA, normal, uint8, 32)), i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> copy_32(rs, ss, ra, a, i + put_32(ra, a, i, byte_32(rs, ss, i)))
+        false -> copy_32(ss_p, a_p, i + put_32(a_p, i, byte_32(ss_p, i)))
     }
 }
 
-fn same_32(ra: region(LA, normal), a: buf(LA, normal, uint8, 32), rs: region(LS, normal), ss: buf(LS, normal, uint8, 32), i: int64, differing: int64) -> boolean {
+fn same_32(a_p: (region(LA, normal), buf(LA, normal, uint8, 32)), ss_p: (region(LS, normal), buf(LS, normal, uint8, 32)), i: int64, differing: int64) -> boolean {
     case i >= 32 of {
         true -> differing == 0;
-        false -> same_32(ra, a, rs, ss, i + 1, differing + differs(byte_32(ra, a, i), byte_32(rs, ss, i)))
+        false -> same_32(a_p, ss_p, i + 1, differing + differs(byte_32(a_p, i), byte_32(ss_p, i)))
     }
 }
 
@@ -92,13 +94,13 @@ fn round_trip(n: int64) -> atom {
         ra: region(LA, normal) <- alloc_region(normal);
         theirs: buf(LA, normal, uint8, 32) <- alloc_buf(ra, 32);
         t0: int64 <- monotonic_time();
-        _: atom <- pqc_mlkem1024@keygen(re, ek, rk, dk);
+        _: atom <- pqc_mlkem1024@keygen((re, ek), (rk, dk));
         t1: int64 <- monotonic_time();
-        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps(re, ek, rx, ct, rs, ss);
+        sealed: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps((re, ek), (rx, ct), (rs, ss));
         t2: int64 <- monotonic_time();
-        _: atom <- copy_32(rs, ss, ra, theirs, 0);
+        _: atom <- copy_32((rs, ss), (ra, theirs), 0);
         t3: int64 <- monotonic_time();
-        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+        opened: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
         t4: int64 <- monotonic_time();
         _: atom <- print_time("keygen", t0, t1);
         _: atom <- print_time("encaps", t1, t2);
@@ -110,7 +112,7 @@ fn round_trip(n: int64) -> atom {
         print(", decaps ");
         print(atom_name(opened));
         print(", same secret: ");
-        _: atom <- print_boolean(same_32(ra, theirs, rs, ss, 0, 0));
+        _: atom <- print_boolean(same_32((ra, theirs), (rs, ss), 0, 0));
         println("")
     produces
         pure :pqc_done

@@ -378,9 +378,9 @@ fn new_pair() -> { pk: string, sk: string } {
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
-        _: atom <- pqc_mldsa87@keygen(rp, pk, rk, sk);
-        pk_text: string <- pqc_strings@text_of_pk2592(rp, pk);
-        sk_text: string <- pqc_strings@text_of_sk4896(rk, sk);
+        _: atom <- pqc_mldsa87@keygen((rp, pk), (rk, sk));
+        pk_text: string <- pqc_strings@text_of_pk2592((rp, pk));
+        sk_text: string <- pqc_strings@text_of_sk4896((rk, sk));
         _: atom <- zeroize(rk, sk)
     produces
         pure { pk: pk_text, sk: sk_text }
@@ -400,14 +400,14 @@ fn new_seeded_pair() -> { seed: string, pk: string } {
         rk: region(LK, normal) <- alloc_region(normal);
         seed_copy: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
         _: atom <- copy_buf(seed_copy, seed);
-        seed_text: string <- pqc_strings@text_of_key32(rk, seed_copy);
+        seed_text: string <- pqc_strings@text_of_key32((rk, seed_copy));
         _: atom <- zeroize(rk, seed_copy);
         LP: lifetime <- fresh_lifetime();
         rp: region(LP, normal) <- alloc_region(normal);
         pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
         sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
-        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
-        pk_text: string <- pqc_strings@text_of_pk2592(rp, pk);
+        _: atom <- pqc_mldsa87@keygen_from_seed((rd, seed), (rp, pk), (rk, sk));
+        pk_text: string <- pqc_strings@text_of_pk2592((rp, pk));
         _: atom <- zeroize(rk, sk);
         _: atom <- zeroize(rd, seed)
     produces
@@ -421,7 +421,7 @@ fn private_key_of(seed_text: string) -> string {
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         given: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- pqc_strings@load_key32(rk, given, seed_text, 0);
+        _: atom <- pqc_strings@load_key32((rk, given), seed_text, 0);
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         seed: buf(LD, normal, uint8, 32) <- alloc_buf(rd, 32);
@@ -431,8 +431,8 @@ fn private_key_of(seed_text: string) -> string {
         rp: region(LP, normal) <- alloc_region(normal);
         pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
         sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
-        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
-        sk_text: string <- pqc_strings@text_of_sk4896(rk, sk);
+        _: atom <- pqc_mldsa87@keygen_from_seed((rd, seed), (rp, pk), (rk, sk));
+        sk_text: string <- pqc_strings@text_of_sk4896((rk, sk));
         _: atom <- zeroize(rk, sk);
         _: atom <- zeroize(rd, seed)
     produces
@@ -446,26 +446,26 @@ fn signed(sk_text: string, message: string, context: string) -> { answer: atom, 
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         sk: buf(LK, normal, uint8, 4896) <- alloc_buf(rk, 4896);
-        _: atom <- pqc_strings@load_sk4896(rk, sk, sk_text, 0);
+        _: atom <- pqc_strings@load_sk4896((rk, sk), sk_text, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(message);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), message, 0);
         LG: lifetime <- fresh_lifetime();
         rg: region(LG, normal) <- alloc_region(normal);
         sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
-        answer: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign(rk, sk, rm, msg_n, msg, context, rg, sig);
-        signature: string <- signature_if(answer, rg, sig);
+        answer: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign((rk, sk), msg_n, (rm, msg), context, (rg, sig));
+        signature: string <- signature_if(answer, (rg, sig));
         _: atom <- zeroize(rk, sk)
     produces
         pure { answer: answer, data: signature }
     end
 }
 
-fn signature_if(answer: :pqc_done | :pqc_mldsa_context_too_long, rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) -> string {
+fn signature_if(answer: :pqc_done | :pqc_mldsa_context_too_long, sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627))) -> string {
     case answer of {
-        :pqc_done -> pqc_strings@text_of_sig4627(rg, sig);
+        :pqc_done -> pqc_strings@text_of_sig4627(sig_p);
         :pqc_mldsa_context_too_long -> ""
     }
 }
@@ -476,17 +476,17 @@ fn verdict(pk_text: string, data: string, context: string) -> atom {
         LP: lifetime <- fresh_lifetime();
         rp: region(LP, normal) <- alloc_region(normal);
         pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
-        _: atom <- pqc_strings@load_pk2592(rp, pk, pk_text, 0);
+        _: atom <- pqc_strings@load_pk2592((rp, pk), pk_text, 0);
         LG: lifetime <- fresh_lifetime();
         rg: region(LG, normal) <- alloc_region(normal);
         sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
-        _: atom <- pqc_strings@load_sig4627(rg, sig, data, 0);
+        _: atom <- pqc_strings@load_sig4627((rg, sig), data, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(data) - 4627;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, data, 4627);
-        answer: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, context, rg, sig)
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), data, 4627);
+        answer: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), context, (rg, sig))
     produces
         pure answer
     end

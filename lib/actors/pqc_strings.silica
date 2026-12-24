@@ -65,7 +65,7 @@
 
 use wire_etf;
 
-export load_msg/5, load_key/5, load_info/5, load_aad/5, load_key32/4, load_key48/4, load_key64/4, load_nonce12/4, load_tag16/4, load_ek1568/4, load_ct1568/4, load_dk3168/4, load_pk2592/4, load_sk4896/4, load_sig4627/4, load_hs/4, load_cs/4, load_wire/5, text_of_out/3, text_of_msg/3, text_of_out32/2, text_of_out48/2, text_of_out64/2, text_of_tag16/2, text_of_key32/2, text_of_nonce12/2, text_of_ek1568/2, text_of_ct1568/2, text_of_dk3168/2, text_of_ss32/2, text_of_pk2592/2, text_of_sk4896/2, text_of_sig4627/2, text_of_cs/2, text_of_wire/3, entry_of_hs/3, place_wire/5, text_of_wire_part/5, first_handle/0;
+export load_msg/4, load_key/4, load_info/4, load_aad/4, load_key32/3, load_key48/3, load_key64/3, load_nonce12/3, load_tag16/3, load_ek1568/3, load_ct1568/3, load_dk3168/3, load_pk2592/3, load_sk4896/3, load_sig4627/3, load_hs/3, load_cs/3, load_wire/4, text_of_out/2, text_of_msg/2, text_of_out32/1, text_of_out48/1, text_of_out64/1, text_of_tag16/1, text_of_key32/1, text_of_nonce12/1, text_of_ek1568/1, text_of_ct1568/1, text_of_dk3168/1, text_of_ss32/1, text_of_pk2592/1, text_of_sk4896/1, text_of_sig4627/1, text_of_cs/1, text_of_wire/2, entry_of_hs/2, place_wire/4, text_of_wire_part/4, first_handle/0;
 
 // Byte `at` of text as a uint8: the frame [97, byte], ETF's SMALL_INTEGER_EXT, read by the wire decoder in its
 // own type. The same steps whatever the byte is.
@@ -102,19 +102,20 @@ fn int_of_byte(v: uint8) -> int64 {
 }
 
 // Fills b with the msg_n bytes of text that start at byte `from`.
-fn load_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64) -> atom {
-    fill_msg(r, msg_n, b, text, from, 0)
+fn load_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), text: string, from: int64) -> atom {
+    fill_msg(msg_n, b_p, text, from, 0)
 }
 
-fn fill_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), text: string, from: int64, i: int64) -> atom {
+fn fill_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), text: string, from: int64, i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> fill_msg(r, msg_n, b, text, from, i + set_msg(r, msg_n, b, i, text, from + i))
+        false -> fill_msg(msg_n, b_p, text, from, i + set_msg(msg_n, b_p, i, text, from + i))
     }
 }
 
-fn set_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, text: string, at: int64) -> int64 {
+fn set_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), b: buf(LM, normal, uint8, msg_n)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -122,19 +123,20 @@ fn set_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n)
 }
 
 // Fills b with the key_n bytes of text that start at byte `from`.
-fn load_key(r: region(LK, normal), key_n: int64, b: buf(LK, normal, uint8, key_n), text: string, from: int64) -> atom {
-    fill_key(r, key_n, b, text, from, 0)
+fn load_key(key_n: int64, b_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), text: string, from: int64) -> atom {
+    fill_key(key_n, b_p, text, from, 0)
 }
 
-fn fill_key(r: region(LK, normal), key_n: int64, b: buf(LK, normal, uint8, key_n), text: string, from: int64, i: int64) -> atom {
+fn fill_key(key_n: int64, b_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), text: string, from: int64, i: int64) -> atom {
     case i >= key_n of {
         true -> :pqc_done;
-        false -> fill_key(r, key_n, b, text, from, i + set_key(r, key_n, b, i, text, from + i))
+        false -> fill_key(key_n, b_p, text, from, i + set_key(key_n, b_p, i, text, from + i))
     }
 }
 
-fn set_key(r: region(LK, normal), key_n: int64, b: buf(LK, normal, uint8, key_n), i: int64, text: string, at: int64) -> int64 {
+fn set_key(key_n: int64, b_p: (region(LK, normal), buf(LK, normal, uint8, key_n)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, key_n)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -142,19 +144,20 @@ fn set_key(r: region(LK, normal), key_n: int64, b: buf(LK, normal, uint8, key_n)
 }
 
 // Fills b with the info_n bytes of text that start at byte `from`.
-fn load_info(r: region(LM, normal), info_n: int64, b: buf(LM, normal, uint8, info_n), text: string, from: int64) -> atom {
-    fill_info(r, info_n, b, text, from, 0)
+fn load_info(info_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), text: string, from: int64) -> atom {
+    fill_info(info_n, b_p, text, from, 0)
 }
 
-fn fill_info(r: region(LM, normal), info_n: int64, b: buf(LM, normal, uint8, info_n), text: string, from: int64, i: int64) -> atom {
+fn fill_info(info_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), text: string, from: int64, i: int64) -> atom {
     case i >= info_n of {
         true -> :pqc_done;
-        false -> fill_info(r, info_n, b, text, from, i + set_info(r, info_n, b, i, text, from + i))
+        false -> fill_info(info_n, b_p, text, from, i + set_info(info_n, b_p, i, text, from + i))
     }
 }
 
-fn set_info(r: region(LM, normal), info_n: int64, b: buf(LM, normal, uint8, info_n), i: int64, text: string, at: int64) -> int64 {
+fn set_info(info_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, info_n)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), b: buf(LM, normal, uint8, info_n)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -162,19 +165,20 @@ fn set_info(r: region(LM, normal), info_n: int64, b: buf(LM, normal, uint8, info
 }
 
 // Fills b with the aad_n bytes of text that start at byte `from`.
-fn load_aad(r: region(LA, normal), aad_n: int64, b: buf(LA, normal, uint8, aad_n), text: string, from: int64) -> atom {
-    fill_aad(r, aad_n, b, text, from, 0)
+fn load_aad(aad_n: int64, b_p: (region(LA, normal), buf(LA, normal, uint8, aad_n)), text: string, from: int64) -> atom {
+    fill_aad(aad_n, b_p, text, from, 0)
 }
 
-fn fill_aad(r: region(LA, normal), aad_n: int64, b: buf(LA, normal, uint8, aad_n), text: string, from: int64, i: int64) -> atom {
+fn fill_aad(aad_n: int64, b_p: (region(LA, normal), buf(LA, normal, uint8, aad_n)), text: string, from: int64, i: int64) -> atom {
     case i >= aad_n of {
         true -> :pqc_done;
-        false -> fill_aad(r, aad_n, b, text, from, i + set_aad(r, aad_n, b, i, text, from + i))
+        false -> fill_aad(aad_n, b_p, text, from, i + set_aad(aad_n, b_p, i, text, from + i))
     }
 }
 
-fn set_aad(r: region(LA, normal), aad_n: int64, b: buf(LA, normal, uint8, aad_n), i: int64, text: string, at: int64) -> int64 {
+fn set_aad(aad_n: int64, b_p: (region(LA, normal), buf(LA, normal, uint8, aad_n)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LA, normal), b: buf(LA, normal, uint8, aad_n)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -182,19 +186,20 @@ fn set_aad(r: region(LA, normal), aad_n: int64, b: buf(LA, normal, uint8, aad_n)
 }
 
 // Fills b with the 32 bytes of text that start at byte `from`.
-fn load_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), text: string, from: int64) -> atom {
-    fill_key32(r, b, text, from, 0)
+fn load_key32(b_p: (region(LK, normal), buf(LK, normal, uint8, 32)), text: string, from: int64) -> atom {
+    fill_key32(b_p, text, from, 0)
 }
 
-fn fill_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), text: string, from: int64, i: int64) -> atom {
+fn fill_key32(b_p: (region(LK, normal), buf(LK, normal, uint8, 32)), text: string, from: int64, i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> fill_key32(r, b, text, from, i + set_key32(r, b, i, text, from + i))
+        false -> fill_key32(b_p, text, from, i + set_key32(b_p, i, text, from + i))
     }
 }
 
-fn set_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, text: string, at: int64) -> int64 {
+fn set_key32(b_p: (region(LK, normal), buf(LK, normal, uint8, 32)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 32)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -202,19 +207,20 @@ fn set_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32), i: int64, tex
 }
 
 // Fills b with the 48 bytes of text that start at byte `from`.
-fn load_key48(r: region(LK, normal), b: buf(LK, normal, uint8, 48), text: string, from: int64) -> atom {
-    fill_key48(r, b, text, from, 0)
+fn load_key48(b_p: (region(LK, normal), buf(LK, normal, uint8, 48)), text: string, from: int64) -> atom {
+    fill_key48(b_p, text, from, 0)
 }
 
-fn fill_key48(r: region(LK, normal), b: buf(LK, normal, uint8, 48), text: string, from: int64, i: int64) -> atom {
+fn fill_key48(b_p: (region(LK, normal), buf(LK, normal, uint8, 48)), text: string, from: int64, i: int64) -> atom {
     case i >= 48 of {
         true -> :pqc_done;
-        false -> fill_key48(r, b, text, from, i + set_key48(r, b, i, text, from + i))
+        false -> fill_key48(b_p, text, from, i + set_key48(b_p, i, text, from + i))
     }
 }
 
-fn set_key48(r: region(LK, normal), b: buf(LK, normal, uint8, 48), i: int64, text: string, at: int64) -> int64 {
+fn set_key48(b_p: (region(LK, normal), buf(LK, normal, uint8, 48)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 48)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -222,19 +228,20 @@ fn set_key48(r: region(LK, normal), b: buf(LK, normal, uint8, 48), i: int64, tex
 }
 
 // Fills b with the 64 bytes of text that start at byte `from`.
-fn load_key64(r: region(LK, normal), b: buf(LK, normal, uint8, 64), text: string, from: int64) -> atom {
-    fill_key64(r, b, text, from, 0)
+fn load_key64(b_p: (region(LK, normal), buf(LK, normal, uint8, 64)), text: string, from: int64) -> atom {
+    fill_key64(b_p, text, from, 0)
 }
 
-fn fill_key64(r: region(LK, normal), b: buf(LK, normal, uint8, 64), text: string, from: int64, i: int64) -> atom {
+fn fill_key64(b_p: (region(LK, normal), buf(LK, normal, uint8, 64)), text: string, from: int64, i: int64) -> atom {
     case i >= 64 of {
         true -> :pqc_done;
-        false -> fill_key64(r, b, text, from, i + set_key64(r, b, i, text, from + i))
+        false -> fill_key64(b_p, text, from, i + set_key64(b_p, i, text, from + i))
     }
 }
 
-fn set_key64(r: region(LK, normal), b: buf(LK, normal, uint8, 64), i: int64, text: string, at: int64) -> int64 {
+fn set_key64(b_p: (region(LK, normal), buf(LK, normal, uint8, 64)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 64)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -242,19 +249,20 @@ fn set_key64(r: region(LK, normal), b: buf(LK, normal, uint8, 64), i: int64, tex
 }
 
 // Fills b with the 12 bytes of text that start at byte `from`.
-fn load_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), text: string, from: int64) -> atom {
-    fill_nonce12(r, b, text, from, 0)
+fn load_nonce12(b_p: (region(LN, normal), buf(LN, normal, uint8, 12)), text: string, from: int64) -> atom {
+    fill_nonce12(b_p, text, from, 0)
 }
 
-fn fill_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), text: string, from: int64, i: int64) -> atom {
+fn fill_nonce12(b_p: (region(LN, normal), buf(LN, normal, uint8, 12)), text: string, from: int64, i: int64) -> atom {
     case i >= 12 of {
         true -> :pqc_done;
-        false -> fill_nonce12(r, b, text, from, i + set_nonce12(r, b, i, text, from + i))
+        false -> fill_nonce12(b_p, text, from, i + set_nonce12(b_p, i, text, from + i))
     }
 }
 
-fn set_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, text: string, at: int64) -> int64 {
+fn set_nonce12(b_p: (region(LN, normal), buf(LN, normal, uint8, 12)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LN, normal), b: buf(LN, normal, uint8, 12)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -262,19 +270,20 @@ fn set_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12), i: int64, t
 }
 
 // Fills b with the 16 bytes of text that start at byte `from`.
-fn load_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), text: string, from: int64) -> atom {
-    fill_tag16(r, b, text, from, 0)
+fn load_tag16(b_p: (region(LT, normal), buf(LT, normal, uint8, 16)), text: string, from: int64) -> atom {
+    fill_tag16(b_p, text, from, 0)
 }
 
-fn fill_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), text: string, from: int64, i: int64) -> atom {
+fn fill_tag16(b_p: (region(LT, normal), buf(LT, normal, uint8, 16)), text: string, from: int64, i: int64) -> atom {
     case i >= 16 of {
         true -> :pqc_done;
-        false -> fill_tag16(r, b, text, from, i + set_tag16(r, b, i, text, from + i))
+        false -> fill_tag16(b_p, text, from, i + set_tag16(b_p, i, text, from + i))
     }
 }
 
-fn set_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, text: string, at: int64) -> int64 {
+fn set_tag16(b_p: (region(LT, normal), buf(LT, normal, uint8, 16)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LT, normal), b: buf(LT, normal, uint8, 16)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -282,19 +291,20 @@ fn set_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16), i: int64, tex
 }
 
 // Fills b with the 1568 bytes of text that start at byte `from`.
-fn load_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), text: string, from: int64) -> atom {
-    fill_ek1568(r, b, text, from, 0)
+fn load_ek1568(b_p: (region(LE, normal), buf(LE, normal, uint8, 1568)), text: string, from: int64) -> atom {
+    fill_ek1568(b_p, text, from, 0)
 }
 
-fn fill_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), text: string, from: int64, i: int64) -> atom {
+fn fill_ek1568(b_p: (region(LE, normal), buf(LE, normal, uint8, 1568)), text: string, from: int64, i: int64) -> atom {
     case i >= 1568 of {
         true -> :pqc_done;
-        false -> fill_ek1568(r, b, text, from, i + set_ek1568(r, b, i, text, from + i))
+        false -> fill_ek1568(b_p, text, from, i + set_ek1568(b_p, i, text, from + i))
     }
 }
 
-fn set_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, text: string, at: int64) -> int64 {
+fn set_ek1568(b_p: (region(LE, normal), buf(LE, normal, uint8, 1568)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LE, normal), b: buf(LE, normal, uint8, 1568)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -302,19 +312,20 @@ fn set_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568), i: int64, 
 }
 
 // Fills b with the 1568 bytes of text that start at byte `from`.
-fn load_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), text: string, from: int64) -> atom {
-    fill_ct1568(r, b, text, from, 0)
+fn load_ct1568(b_p: (region(LX, normal), buf(LX, normal, uint8, 1568)), text: string, from: int64) -> atom {
+    fill_ct1568(b_p, text, from, 0)
 }
 
-fn fill_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), text: string, from: int64, i: int64) -> atom {
+fn fill_ct1568(b_p: (region(LX, normal), buf(LX, normal, uint8, 1568)), text: string, from: int64, i: int64) -> atom {
     case i >= 1568 of {
         true -> :pqc_done;
-        false -> fill_ct1568(r, b, text, from, i + set_ct1568(r, b, i, text, from + i))
+        false -> fill_ct1568(b_p, text, from, i + set_ct1568(b_p, i, text, from + i))
     }
 }
 
-fn set_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, text: string, at: int64) -> int64 {
+fn set_ct1568(b_p: (region(LX, normal), buf(LX, normal, uint8, 1568)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LX, normal), b: buf(LX, normal, uint8, 1568)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -322,19 +333,20 @@ fn set_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568), i: int64, 
 }
 
 // Fills b with the 3168 bytes of text that start at byte `from`.
-fn load_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: string, from: int64) -> atom {
-    fill_dk3168(r, b, text, from, 0)
+fn load_dk3168(b_p: (region(LK, normal), buf(LK, normal, uint8, 3168)), text: string, from: int64) -> atom {
+    fill_dk3168(b_p, text, from, 0)
 }
 
-fn fill_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), text: string, from: int64, i: int64) -> atom {
+fn fill_dk3168(b_p: (region(LK, normal), buf(LK, normal, uint8, 3168)), text: string, from: int64, i: int64) -> atom {
     case i >= 3168 of {
         true -> :pqc_done;
-        false -> fill_dk3168(r, b, text, from, i + set_dk3168(r, b, i, text, from + i))
+        false -> fill_dk3168(b_p, text, from, i + set_dk3168(b_p, i, text, from + i))
     }
 }
 
-fn set_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, text: string, at: int64) -> int64 {
+fn set_dk3168(b_p: (region(LK, normal), buf(LK, normal, uint8, 3168)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 3168)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -342,19 +354,20 @@ fn set_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168), i: int64, 
 }
 
 // Fills b with the 2592 bytes of text that start at byte `from`.
-fn load_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), text: string, from: int64) -> atom {
-    fill_pk2592(r, b, text, from, 0)
+fn load_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), text: string, from: int64) -> atom {
+    fill_pk2592(b_p, text, from, 0)
 }
 
-fn fill_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), text: string, from: int64, i: int64) -> atom {
+fn fill_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), text: string, from: int64, i: int64) -> atom {
     case i >= 2592 of {
         true -> :pqc_done;
-        false -> fill_pk2592(r, b, text, from, i + set_pk2592(r, b, i, text, from + i))
+        false -> fill_pk2592(b_p, text, from, i + set_pk2592(b_p, i, text, from + i))
     }
 }
 
-fn set_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, text: string, at: int64) -> int64 {
+fn set_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LP, normal), b: buf(LP, normal, uint8, 2592)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -362,19 +375,20 @@ fn set_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, 
 }
 
 // Fills b with the 4896 bytes of text that start at byte `from`.
-fn load_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), text: string, from: int64) -> atom {
-    fill_sk4896(r, b, text, from, 0)
+fn load_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), text: string, from: int64) -> atom {
+    fill_sk4896(b_p, text, from, 0)
 }
 
-fn fill_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), text: string, from: int64, i: int64) -> atom {
+fn fill_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), text: string, from: int64, i: int64) -> atom {
     case i >= 4896 of {
         true -> :pqc_done;
-        false -> fill_sk4896(r, b, text, from, i + set_sk4896(r, b, i, text, from + i))
+        false -> fill_sk4896(b_p, text, from, i + set_sk4896(b_p, i, text, from + i))
     }
 }
 
-fn set_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, text: string, at: int64) -> int64 {
+fn set_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 4896)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -382,19 +396,20 @@ fn set_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, 
 }
 
 // Fills b with the 4627 bytes of text that start at byte `from`.
-fn load_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), text: string, from: int64) -> atom {
-    fill_sig4627(r, b, text, from, 0)
+fn load_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), text: string, from: int64) -> atom {
+    fill_sig4627(b_p, text, from, 0)
 }
 
-fn fill_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), text: string, from: int64, i: int64) -> atom {
+fn fill_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), text: string, from: int64, i: int64) -> atom {
     case i >= 4627 of {
         true -> :pqc_done;
-        false -> fill_sig4627(r, b, text, from, i + set_sig4627(r, b, i, text, from + i))
+        false -> fill_sig4627(b_p, text, from, i + set_sig4627(b_p, i, text, from + i))
     }
 }
 
-fn set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, text: string, at: int64) -> int64 {
+fn set_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LG, normal), b: buf(LG, normal, uint8, 4627)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -402,19 +417,20 @@ fn set_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64,
 }
 
 // Fills b with the 8112 bytes of text that start at byte `from`.
-fn load_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), text: string, from: int64) -> atom {
-    fill_hs(r, b, text, from, 0)
+fn load_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), text: string, from: int64) -> atom {
+    fill_hs(b_p, text, from, 0)
 }
 
-fn fill_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), text: string, from: int64, i: int64) -> atom {
+fn fill_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), text: string, from: int64, i: int64) -> atom {
     case i >= 8112 of {
         true -> :pqc_done;
-        false -> fill_hs(r, b, text, from, i + set_hs(r, b, i, text, from + i))
+        false -> fill_hs(b_p, text, from, i + set_hs(b_p, i, text, from + i))
     }
 }
 
-fn set_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, text: string, at: int64) -> int64 {
+fn set_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LH, normal), b: buf(LH, normal, uint8, 8112)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -422,19 +438,20 @@ fn set_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64, text
 }
 
 // Fills b with the 152 bytes of text that start at byte `from`.
-fn load_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), text: string, from: int64) -> atom {
-    fill_cs(r, b, text, from, 0)
+fn load_cs(b_p: (region(LZ, normal), buf(LZ, normal, uint8, 152)), text: string, from: int64) -> atom {
+    fill_cs(b_p, text, from, 0)
 }
 
-fn fill_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), text: string, from: int64, i: int64) -> atom {
+fn fill_cs(b_p: (region(LZ, normal), buf(LZ, normal, uint8, 152)), text: string, from: int64, i: int64) -> atom {
     case i >= 152 of {
         true -> :pqc_done;
-        false -> fill_cs(r, b, text, from, i + set_cs(r, b, i, text, from + i))
+        false -> fill_cs(b_p, text, from, i + set_cs(b_p, i, text, from + i))
     }
 }
 
-fn set_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, text: string, at: int64) -> int64 {
+fn set_cs(b_p: (region(LZ, normal), buf(LZ, normal, uint8, 152)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -442,19 +459,20 @@ fn set_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152), i: int64, text:
 }
 
 // Fills b with the wire_n bytes of text that start at byte `from`.
-fn load_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, from: int64) -> atom {
-    fill_wire(r, wire_n, b, text, from, 0)
+fn load_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), text: string, from: int64) -> atom {
+    fill_wire(wire_n, b_p, text, from, 0)
 }
 
-fn fill_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, from: int64, i: int64) -> atom {
+fn fill_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), text: string, from: int64, i: int64) -> atom {
     case i >= wire_n of {
         true -> :pqc_done;
-        false -> fill_wire(r, wire_n, b, text, from, i + set_wire(r, wire_n, b, i, text, from + i))
+        false -> fill_wire(wire_n, b_p, text, from, i + set_wire(wire_n, b_p, i, text, from + i))
     }
 }
 
-fn set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, text: string, at: int64) -> int64 {
+fn set_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), i: int64, text: string, at: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), b: buf(LW, normal, uint8, wire_n)) <- b_p;
         _: atom <- write_buf(b, i, uint8_of_text(text, at))
     produces
         pure 1
@@ -462,14 +480,15 @@ fn set_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire
 }
 
 // The out_n bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, out_n)) -> string {
+fn text_of_out(out_n: int64, b_p: (region(LO, normal), buf(LO, normal, uint8, out_n))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), b: buf(LO, normal, uint8, out_n)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- out_n;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -477,23 +496,23 @@ fn text_of_out(r: region(LO, normal), out_n: int64, b: buf(LO, normal, uint8, ou
 }
 
 // The msg_n bytes of b as a string, made from pieces of at most 16 bytes.
-fn text_of_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n)) -> string {
-    text_part_msg(r, msg_n, b, 0, msg_n)
+fn text_of_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> string {
+    text_part_msg(msg_n, b_p, 0, msg_n)
 }
 
 // Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
 // each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, stop: int64) -> string {
+fn text_part_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), start: int64, stop: int64) -> string {
     case stop - start > 16 of {
-        true -> joined_msg(r, msg_n, b, start, start + (stop - start) / 2, stop);
-        false -> piece_msg(r, msg_n, b, start, stop)
+        true -> joined_msg(msg_n, b_p, start, start + (stop - start) / 2, stop);
+        false -> piece_msg(msg_n, b_p, start, stop)
     }
 }
 
-fn joined_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, middle: int64, stop: int64) -> string {
+fn joined_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        left: string <- text_part_msg(r, msg_n, b, start, middle);
-        right: string <- text_part_msg(r, msg_n, b, middle, stop);
+        left: string <- text_part_msg(msg_n, b_p, start, middle);
+        right: string <- text_part_msg(msg_n, b_p, middle, stop);
         halves: List[string, mem(normal)] <- [left, right];
         text: string <- join_bytes(halves)
     produces
@@ -501,24 +520,25 @@ fn joined_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg
     end
 }
 
-fn piece_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), start: int64, stop: int64) -> string {
+fn piece_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_msg(r, msg_n, b, stop - 1, start, none))
+        text: string <- bytes_of(gather_msg(msg_n, b_p, stop - 1, start, none))
     produces
         pure text
     end
 }
 
-fn gather_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn gather_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < start of {
         true -> after;
-        false -> gather_msg(r, msg_n, b, i - 1, start, before_msg(r, msg_n, b, i, after))
+        false -> gather_msg(msg_n, b_p, i - 1, start, before_msg(msg_n, b_p, i, after))
     }
 }
 
-fn before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn before_msg(msg_n: int64, b_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), b: buf(LM, normal, uint8, msg_n)) <- b_p;
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
@@ -527,14 +547,15 @@ fn before_msg(r: region(LM, normal), msg_n: int64, b: buf(LM, normal, uint8, msg
 }
 
 // The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string {
+fn text_of_out32(b_p: (region(LO, normal), buf(LO, normal, uint8, 32))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), b: buf(LO, normal, uint8, 32)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 32;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -542,14 +563,15 @@ fn text_of_out32(r: region(LO, normal), b: buf(LO, normal, uint8, 32)) -> string
 }
 
 // The 48 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string {
+fn text_of_out48(b_p: (region(LO, normal), buf(LO, normal, uint8, 48))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), b: buf(LO, normal, uint8, 48)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 48;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -557,14 +579,15 @@ fn text_of_out48(r: region(LO, normal), b: buf(LO, normal, uint8, 48)) -> string
 }
 
 // The 64 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string {
+fn text_of_out64(b_p: (region(LO, normal), buf(LO, normal, uint8, 64))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LO, normal), b: buf(LO, normal, uint8, 64)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 64;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -572,14 +595,15 @@ fn text_of_out64(r: region(LO, normal), b: buf(LO, normal, uint8, 64)) -> string
 }
 
 // The 16 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string {
+fn text_of_tag16(b_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LT, normal), b: buf(LT, normal, uint8, 16)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 16;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -587,14 +611,15 @@ fn text_of_tag16(r: region(LT, normal), b: buf(LT, normal, uint8, 16)) -> string
 }
 
 // The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string {
+fn text_of_key32(b_p: (region(LK, normal), buf(LK, normal, uint8, 32))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 32)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 32;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -602,14 +627,15 @@ fn text_of_key32(r: region(LK, normal), b: buf(LK, normal, uint8, 32)) -> string
 }
 
 // The 12 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> string {
+fn text_of_nonce12(b_p: (region(LN, normal), buf(LN, normal, uint8, 12))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LN, normal), b: buf(LN, normal, uint8, 12)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 12;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -617,14 +643,15 @@ fn text_of_nonce12(r: region(LN, normal), b: buf(LN, normal, uint8, 12)) -> stri
 }
 
 // The 1568 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> string {
+fn text_of_ek1568(b_p: (region(LE, normal), buf(LE, normal, uint8, 1568))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LE, normal), b: buf(LE, normal, uint8, 1568)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 1568;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -632,14 +659,15 @@ fn text_of_ek1568(r: region(LE, normal), b: buf(LE, normal, uint8, 1568)) -> str
 }
 
 // The 1568 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> string {
+fn text_of_ct1568(b_p: (region(LX, normal), buf(LX, normal, uint8, 1568))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LX, normal), b: buf(LX, normal, uint8, 1568)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 1568;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -647,14 +675,15 @@ fn text_of_ct1568(r: region(LX, normal), b: buf(LX, normal, uint8, 1568)) -> str
 }
 
 // The 3168 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> string {
+fn text_of_dk3168(b_p: (region(LK, normal), buf(LK, normal, uint8, 3168))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 3168)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 3168;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -662,14 +691,15 @@ fn text_of_dk3168(r: region(LK, normal), b: buf(LK, normal, uint8, 3168)) -> str
 }
 
 // The 32 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string {
+fn text_of_ss32(b_p: (region(LS, normal), buf(LS, normal, uint8, 32))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LS, normal), b: buf(LS, normal, uint8, 32)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 32;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -677,23 +707,23 @@ fn text_of_ss32(r: region(LS, normal), b: buf(LS, normal, uint8, 32)) -> string 
 }
 
 // The 2592 bytes of b as a string, made from pieces of at most 16 bytes.
-fn text_of_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592)) -> string {
-    text_part_pk2592(r, b, 0, 2592)
+fn text_of_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592))) -> string {
+    text_part_pk2592(b_p, 0, 2592)
 }
 
 // Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
 // each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, stop: int64) -> string {
+fn text_part_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), start: int64, stop: int64) -> string {
     case stop - start > 16 of {
-        true -> joined_pk2592(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_pk2592(r, b, start, stop)
+        true -> joined_pk2592(b_p, start, start + (stop - start) / 2, stop);
+        false -> piece_pk2592(b_p, start, stop)
     }
 }
 
-fn joined_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, middle: int64, stop: int64) -> string {
+fn joined_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        left: string <- text_part_pk2592(r, b, start, middle);
-        right: string <- text_part_pk2592(r, b, middle, stop);
+        left: string <- text_part_pk2592(b_p, start, middle);
+        right: string <- text_part_pk2592(b_p, middle, stop);
         halves: List[string, mem(normal)] <- [left, right];
         text: string <- join_bytes(halves)
     produces
@@ -701,24 +731,25 @@ fn joined_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: 
     end
 }
 
-fn piece_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), start: int64, stop: int64) -> string {
+fn piece_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_pk2592(r, b, stop - 1, start, none))
+        text: string <- bytes_of(gather_pk2592(b_p, stop - 1, start, none))
     produces
         pure text
     end
 }
 
-fn gather_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn gather_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < start of {
         true -> after;
-        false -> gather_pk2592(r, b, i - 1, start, before_pk2592(r, b, i, after))
+        false -> gather_pk2592(b_p, i - 1, start, before_pk2592(b_p, i, after))
     }
 }
 
-fn before_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn before_pk2592(b_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
+        (_: region(LP, normal), b: buf(LP, normal, uint8, 2592)) <- b_p;
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
@@ -727,23 +758,23 @@ fn before_pk2592(r: region(LP, normal), b: buf(LP, normal, uint8, 2592), i: int6
 }
 
 // The 4896 bytes of b as a string, made from pieces of at most 16 bytes.
-fn text_of_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896)) -> string {
-    text_part_sk4896(r, b, 0, 4896)
+fn text_of_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896))) -> string {
+    text_part_sk4896(b_p, 0, 4896)
 }
 
 // Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
 // each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, stop: int64) -> string {
+fn text_part_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), start: int64, stop: int64) -> string {
     case stop - start > 16 of {
-        true -> joined_sk4896(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_sk4896(r, b, start, stop)
+        true -> joined_sk4896(b_p, start, start + (stop - start) / 2, stop);
+        false -> piece_sk4896(b_p, start, stop)
     }
 }
 
-fn joined_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, middle: int64, stop: int64) -> string {
+fn joined_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        left: string <- text_part_sk4896(r, b, start, middle);
-        right: string <- text_part_sk4896(r, b, middle, stop);
+        left: string <- text_part_sk4896(b_p, start, middle);
+        right: string <- text_part_sk4896(b_p, middle, stop);
         halves: List[string, mem(normal)] <- [left, right];
         text: string <- join_bytes(halves)
     produces
@@ -751,24 +782,25 @@ fn joined_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: 
     end
 }
 
-fn piece_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), start: int64, stop: int64) -> string {
+fn piece_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_sk4896(r, b, stop - 1, start, none))
+        text: string <- bytes_of(gather_sk4896(b_p, stop - 1, start, none))
     produces
         pure text
     end
 }
 
-fn gather_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn gather_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < start of {
         true -> after;
-        false -> gather_sk4896(r, b, i - 1, start, before_sk4896(r, b, i, after))
+        false -> gather_sk4896(b_p, i - 1, start, before_sk4896(b_p, i, after))
     }
 }
 
-fn before_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn before_sk4896(b_p: (region(LK, normal), buf(LK, normal, uint8, 4896)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
+        (_: region(LK, normal), b: buf(LK, normal, uint8, 4896)) <- b_p;
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
@@ -777,23 +809,23 @@ fn before_sk4896(r: region(LK, normal), b: buf(LK, normal, uint8, 4896), i: int6
 }
 
 // The 4627 bytes of b as a string, made from pieces of at most 16 bytes.
-fn text_of_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627)) -> string {
-    text_part_sig4627(r, b, 0, 4627)
+fn text_of_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627))) -> string {
+    text_part_sig4627(b_p, 0, 4627)
 }
 
 // Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
 // each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, stop: int64) -> string {
+fn text_part_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), start: int64, stop: int64) -> string {
     case stop - start > 16 of {
-        true -> joined_sig4627(r, b, start, start + (stop - start) / 2, stop);
-        false -> piece_sig4627(r, b, start, stop)
+        true -> joined_sig4627(b_p, start, start + (stop - start) / 2, stop);
+        false -> piece_sig4627(b_p, start, stop)
     }
 }
 
-fn joined_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, middle: int64, stop: int64) -> string {
+fn joined_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        left: string <- text_part_sig4627(r, b, start, middle);
-        right: string <- text_part_sig4627(r, b, middle, stop);
+        left: string <- text_part_sig4627(b_p, start, middle);
+        right: string <- text_part_sig4627(b_p, middle, stop);
         halves: List[string, mem(normal)] <- [left, right];
         text: string <- join_bytes(halves)
     produces
@@ -801,24 +833,25 @@ fn joined_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start:
     end
 }
 
-fn piece_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), start: int64, stop: int64) -> string {
+fn piece_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_sig4627(r, b, stop - 1, start, none))
+        text: string <- bytes_of(gather_sig4627(b_p, stop - 1, start, none))
     produces
         pure text
     end
 }
 
-fn gather_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn gather_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < start of {
         true -> after;
-        false -> gather_sig4627(r, b, i - 1, start, before_sig4627(r, b, i, after))
+        false -> gather_sig4627(b_p, i - 1, start, before_sig4627(b_p, i, after))
     }
 }
 
-fn before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn before_sig4627(b_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
+        (_: region(LG, normal), b: buf(LG, normal, uint8, 4627)) <- b_p;
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
@@ -827,14 +860,15 @@ fn before_sig4627(r: region(LG, normal), b: buf(LG, normal, uint8, 4627), i: int
 }
 
 // The 152 bytes of b as a string: b is copied into a msg buffer of the same length, which text_of_msg reads.
-fn text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
+fn text_of_cs(b_p: (region(LZ, normal), buf(LZ, normal, uint8, 152))) -> string {
     sequence proc[mem(normal)]
+        (_: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) <- b_p;
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 152;
         copy: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         _: atom <- copy_buf(copy, b);
-        text: string <- text_of_msg(rm, msg_n, copy);
+        text: string <- text_of_msg(msg_n, (rm, copy));
         _: atom <- zeroize(rm, copy)
     produces
         pure text
@@ -842,23 +876,23 @@ fn text_of_cs(r: region(LZ, normal), b: buf(LZ, normal, uint8, 152)) -> string {
 }
 
 // The wire_n bytes of b as a string, made from pieces of at most 16 bytes.
-fn text_of_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n)) -> string {
-    text_part_wire(r, wire_n, b, 0, wire_n)
+fn text_of_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n))) -> string {
+    text_part_wire(wire_n, b_p, 0, wire_n)
 }
 
 // Bytes start up to (not including) stop, as a string. A part longer than 16 bytes is made as two halves,
 // each made the same way, and joined; a shorter one comes from a byte list. See "Building a string" above.
-fn text_part_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
+fn text_part_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), start: int64, stop: int64) -> string {
     case stop - start > 16 of {
-        true -> joined_wire(r, wire_n, b, start, start + (stop - start) / 2, stop);
-        false -> piece_wire(r, wire_n, b, start, stop)
+        true -> joined_wire(wire_n, b_p, start, start + (stop - start) / 2, stop);
+        false -> piece_wire(wire_n, b_p, start, stop)
     }
 }
 
-fn joined_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, middle: int64, stop: int64) -> string {
+fn joined_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        left: string <- text_part_wire(r, wire_n, b, start, middle);
-        right: string <- text_part_wire(r, wire_n, b, middle, stop);
+        left: string <- text_part_wire(wire_n, b_p, start, middle);
+        right: string <- text_part_wire(wire_n, b_p, middle, stop);
         halves: List[string, mem(normal)] <- [left, right];
         text: string <- join_bytes(halves)
     produces
@@ -866,24 +900,25 @@ fn joined_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, w
     end
 }
 
-fn piece_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), start: int64, stop: int64) -> string {
+fn piece_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(gather_wire(r, wire_n, b, stop - 1, start, none))
+        text: string <- bytes_of(gather_wire(wire_n, b_p, stop - 1, start, none))
     produces
         pure text
     end
 }
 
-fn gather_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn gather_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < start of {
         true -> after;
-        false -> gather_wire(r, wire_n, b, i - 1, start, before_wire(r, wire_n, b, i, after))
+        false -> gather_wire(wire_n, b_p, i - 1, start, before_wire(wire_n, b_p, i, after))
     }
 }
 
-fn before_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn before_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
+        (_: region(LW, normal), b: buf(LW, normal, uint8, wire_n)) <- b_p;
         v: uint8 <- read_buf(b, i);
         longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](int_of_byte(v), after)
     produces
@@ -894,21 +929,21 @@ fn before_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, w
 // A table entry from b: the byte `kind` and then the 8112 bytes of b, as one string. It is made as text_of_msg makes
 // its string, as a balanced tree of pieces of at most 16 bytes, over the positions -1 .. 8112 - 1: position -1 is
 // `kind`.
-fn entry_of_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64) -> string {
-    entry_part_hs(r, b, kind, 0 - 1, 8112)
+fn entry_of_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64) -> string {
+    entry_part_hs(b_p, kind, 0 - 1, 8112)
 }
 
-fn entry_part_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64, start: int64, stop: int64) -> string {
+fn entry_part_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64, start: int64, stop: int64) -> string {
     case stop - start > 16 of {
-        true -> entry_joined_hs(r, b, kind, start, start + (stop - start) / 2, stop);
-        false -> entry_piece_hs(r, b, kind, start, stop)
+        true -> entry_joined_hs(b_p, kind, start, start + (stop - start) / 2, stop);
+        false -> entry_piece_hs(b_p, kind, start, stop)
     }
 }
 
-fn entry_joined_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64, start: int64, middle: int64, stop: int64) -> string {
+fn entry_joined_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64, start: int64, middle: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
-        left: string <- entry_part_hs(r, b, kind, start, middle);
-        right: string <- entry_part_hs(r, b, kind, middle, stop);
+        left: string <- entry_part_hs(b_p, kind, start, middle);
+        right: string <- entry_part_hs(b_p, kind, middle, stop);
         halves: List[string, mem(normal)] <- [left, right];
         text: string <- join_bytes(halves)
     produces
@@ -916,40 +951,41 @@ fn entry_joined_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind:
     end
 }
 
-fn entry_piece_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64, start: int64, stop: int64) -> string {
+fn entry_piece_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64, start: int64, stop: int64) -> string {
     sequence proc[mem(normal), transport]
         none: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
-        text: string <- bytes_of(entry_gather_hs(r, b, kind, stop - 1, start, none))
+        text: string <- bytes_of(entry_gather_hs(b_p, kind, stop - 1, start, none))
     produces
         pure text
     end
 }
 
-fn entry_gather_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64, i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn entry_gather_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64, i: int64, start: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     case i < start of {
         true -> after;
-        false -> entry_gather_hs(r, b, kind, i - 1, start, entry_before_hs(r, b, kind, i, after))
+        false -> entry_gather_hs(b_p, kind, i - 1, start, entry_before_hs(b_p, kind, i, after))
     }
 }
 
-fn entry_before_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64, i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+fn entry_before_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64, i: int64, after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
     sequence proc[mem(normal)]
-        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](entry_item_hs(r, b, kind, i), after)
+        longer: List[int64, mem(normal)] <- prepend[int64, mem(normal)](entry_item_hs(b_p, kind, i), after)
     produces
         pure longer
     end
 }
 
 // What is at position i of the entry: `kind` at -1, and byte i of b from 0 on.
-fn entry_item_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), kind: int64, i: int64) -> int64 {
+fn entry_item_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), kind: int64, i: int64) -> int64 {
     case i < 0 of {
         true -> kind;
-        false -> entry_byte_hs(r, b, i)
+        false -> entry_byte_hs(b_p, i)
     }
 }
 
-fn entry_byte_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int64) -> int64 {
+fn entry_byte_hs(b_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LH, normal), b: buf(LH, normal, uint8, 8112)) <- b_p;
         v: uint8 <- read_buf(b, i)
     produces
         pure int_of_byte(v)
@@ -957,20 +993,20 @@ fn entry_byte_hs(r: region(LH, normal), b: buf(LH, normal, uint8, 8112), i: int6
 }
 
 // Puts all the bytes of text into b from byte `at` on. b must have room for them.
-fn place_wire(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, at: int64) -> atom {
-    place_wire_from(r, wire_n, b, text, at, 0)
+fn place_wire(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), text: string, at: int64) -> atom {
+    place_wire_from(wire_n, b_p, text, at, 0)
 }
 
-fn place_wire_from(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), text: string, at: int64, i: int64) -> atom {
+fn place_wire_from(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), text: string, at: int64, i: int64) -> atom {
     case i >= length_bytes(text) of {
         true -> :pqc_done;
-        false -> place_wire_from(r, wire_n, b, text, at, i + set_wire(r, wire_n, b, at + i, text, i))
+        false -> place_wire_from(wire_n, b_p, text, at, i + set_wire(wire_n, b_p, at + i, text, i))
     }
 }
 
 // The n bytes of b from byte `from` on as a string, made the same way as text_of_wire.
-fn text_of_wire_part(r: region(LW, normal), wire_n: int64, b: buf(LW, normal, uint8, wire_n), from: int64, n: int64) -> string {
-    text_part_wire(r, wire_n, b, from, from + n)
+fn text_of_wire_part(wire_n: int64, b_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), from: int64, n: int64) -> string {
+    text_part_wire(wire_n, b_p, from, from + n)
 }
 
 // --- handles -----------------------------------------------------------------------------------------------------
@@ -997,19 +1033,20 @@ fn drawn_number(count: int64) -> int64 {
         drawn: buf(LQ, normal, uint8, 8) <- alloc_buf(rq, 8);
         _: atom <- random_bytes(rq, drawn, 8)
     produces
-        pure number_of_drawn(rq, drawn, count - 1, 0)
+        pure number_of_drawn((rq, drawn), count - 1, 0)
     end
 }
 
-fn number_of_drawn(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64, acc: int64) -> int64 {
+fn number_of_drawn(drawn_p: (region(LQ, normal), buf(LQ, normal, uint8, 8)), i: int64, acc: int64) -> int64 {
     case i < 0 of {
         true -> acc;
-        false -> number_of_drawn(rq, drawn, i - 1, acc * 256 + drawn_byte(rq, drawn, i))
+        false -> number_of_drawn(drawn_p, i - 1, acc * 256 + drawn_byte(drawn_p, i))
     }
 }
 
-fn drawn_byte(rq: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8), i: int64) -> int64 {
+fn drawn_byte(drawn_p: (region(LQ, normal), buf(LQ, normal, uint8, 8)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LQ, normal), drawn: buf(LQ, normal, uint8, 8)) <- drawn_p;
         v: uint8 <- read_buf(drawn, i)
     produces
         pure int_of_byte(v)

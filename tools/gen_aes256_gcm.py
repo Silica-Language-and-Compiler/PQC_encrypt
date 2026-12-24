@@ -65,9 +65,9 @@ def sbox_by_definition(x):
 assert all(circuit(x) == sbox_by_definition(x) for x in range(256)), "the S-box circuit is wrong"
 assert sbox_by_definition(0x00) == 0x63 and sbox_by_definition(0x53) == 0xED
 
-CX = "rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)"
-GX = "rc: region(LC, normal), gx: buf(LC, normal, uint64, 10)"
-BOTH = "rc: region(LC, normal), cx: buf(LC, normal, uint8, 288), gx: buf(LC, normal, uint64, 10)"
+CX = "cx_p: (region(LC, normal), buf(LC, normal, uint8, 288))"
+GX = "gx_p: (region(LC, normal), buf(LC, normal, uint64, 10))"
+BOTH = CX + ", " + GX
 
 
 def sbox_fn():
@@ -112,6 +112,7 @@ def round_fn(name, mix):
     return f"""// One round on the 16-byte block at cx[at ..] with the round key at cx[rk ..]: {what}.
 fn {name}({CX}, at: int64, rk: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
 {body}
     produces
         pure :pqc_done
@@ -127,6 +128,7 @@ def add_round_key_fn():
     return f"""// AddRoundKey with round key 0, which starts the encryption of the block at cx[at ..].
 fn add_first_key({CX}, at: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
 {writes}
     produces
         pure :pqc_done
@@ -136,13 +138,13 @@ fn add_first_key({CX}, at: int64) -> atom {{
 
 
 def encrypt_fn():
-    rounds = "\n".join(f"        _: atom <- full_round(rc, cx, at, {16 * r});" for r in range(1, 14))
+    rounds = "\n".join(f"        _: atom <- full_round(cx_p, at, {16 * r});" for r in range(1, 14))
     return f"""// Encrypts the 16-byte block at cx[at ..] in place with the expanded key in cx[0 .. 239]: 14 rounds.
 fn encrypt_at({CX}, at: int64) -> atom {{
     sequence
-        _: atom <- add_first_key(rc, cx, at);
+        _: atom <- add_first_key(cx_p, at);
 {rounds}
-        _: atom <- last_round(rc, cx, at, 224)
+        _: atom <- last_round(cx_p, at, 224)
     produces
         pure :pqc_done
     end
@@ -151,21 +153,21 @@ fn encrypt_at({CX}, at: int64) -> atom {{
 
 
 def absorb_fns(tag, what):
-    R = f"r{tag[0]}: region(L{tag[0].upper()}, normal), {tag}_n: int64, {tag}: buf(L{tag[0].upper()}, normal, uint8, {tag}_n)"
-    A = f"r{tag[0]}, {tag}_n, {tag}"
+    R = f"{tag}_n: int64, {tag}_p: (region(L{tag[0].upper()}, normal), buf(L{tag[0].upper()}, normal, uint8, {tag}_n))"
+    A = f"{tag}_n, {tag}_p"
     return f"""// GHASH over {what}: every 16 bytes are XORed into Y and Y is multiplied by H. A last short block counts as
 // padded with zeros.
 fn absorb_{tag}({GX}, {R}, off: int64) -> atom {{
     case off >= {tag}_n of {{
         true -> :pqc_done;
-        false -> absorb_{tag}(rc, gx, {A}, off + block_{tag}(rc, gx, {A}, off))
+        false -> absorb_{tag}(gx_p, {A}, off + block_{tag}(gx_p, {A}, off))
     }}
 }}
 
 fn block_{tag}({GX}, {R}, off: int64) -> int64 {{
     sequence
-        _: atom <- fold_block_{tag}(rc, gx, {A}, off, off + 16 <= {tag}_n);
-        _: atom <- multiply(rc, gx)
+        _: atom <- fold_block_{tag}(gx_p, {A}, off, off + 16 <= {tag}_n);
+        _: atom <- multiply(gx_p)
     produces
         pure 16
     end
@@ -174,13 +176,15 @@ fn block_{tag}({GX}, {R}, off: int64) -> int64 {{
 // XORs the next block into Y: a whole block as two big-endian words, a last short block byte by byte.
 fn fold_block_{tag}({GX}, {R}, off: int64, whole: boolean) -> atom {{
     case whole of {{
-        true -> fold_words_{tag}(rc, gx, {A}, off);
-        false -> fold_{tag}(rc, gx, {A}, off, 0)
+        true -> fold_words_{tag}(gx_p, {A}, off);
+        false -> fold_{tag}(gx_p, {A}, off, 0)
     }}
 }}
 
 fn fold_words_{tag}({GX}, {R}, off: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
+        (_: region(L{tag[0].upper()}, normal), {tag}: buf(L{tag[0].upper()}, normal, uint8, {tag}_n)) <- {tag}_p;
         _: atom <- write_buf(gx, 0, read_buf(gx, 0) bxor read_buf_be64({tag}, off));
         _: atom <- write_buf(gx, 1, read_buf(gx, 1) bxor read_buf_be64({tag}, off + 8))
     produces
@@ -191,7 +195,7 @@ fn fold_words_{tag}({GX}, {R}, off: int64) -> atom {{
 fn fold_{tag}({GX}, {R}, off: int64, j: int64) -> atom {{
     case off + j >= {tag}_n of {{
         true -> :pqc_done;
-        false -> fold_{tag}(rc, gx, {A}, off, j + xor_into_y(rc, gx, j, byte_of_{tag}({A}, off + j)))
+        false -> fold_{tag}(gx_p, {A}, off, j + xor_into_y(gx_p, j, byte_of_{tag}({A}, off + j)))
     }}
 }}
 
@@ -207,6 +211,7 @@ fn byte_of_{tag}({R}, i: int64) -> uint64 {{
 
 fn byte_in_word_{tag}({R}, i: int64, j: int64) -> uint64 {{
     sequence proc[mem(normal)]
+        (_: region(L{tag[0].upper()}, normal), {tag}: buf(L{tag[0].upper()}, normal, uint8, {tag}_n)) <- {tag}_p;
         w: uint64 <- read_buf_be64({tag}, j);
         sh: int64 <- 8 * (7 - (i - j))
     produces
@@ -216,6 +221,7 @@ fn byte_in_word_{tag}({R}, i: int64, j: int64) -> uint64 {{
 
 fn byte_through_buffer_{tag}({R}, i: int64) -> uint64 {{
     sequence proc[mem(normal)]
+        (_: region(L{tag[0].upper()}, normal), {tag}: buf(L{tag[0].upper()}, normal, uint8, {tag}_n)) <- {tag}_p;
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         s: buf(LS, normal, uint8, 8) <- alloc_buf(rs, 8);
@@ -255,17 +261,17 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 // GENERATED by tools/gen_aes256_gcm.py. Do not edit by hand: change the generator and run it again.
 //
 // Use, in this order
-//   start(rc, cx, gx, rk, key32, rn, nonce12)       the key and the nonce of one message
-//   aad(rc, cx, gx, ra, aad_n, aad)                 the data that is authenticated but not encrypted; optional
-//   seal(rc, cx, gx, rm, msg_n, msg, rt, tag16)     encrypts msg in place and writes the tag, or
-//   open(rc, cx, gx, rm, msg_n, msg, rt, tag16)     checks the tag, and only if it is right decrypts msg in place
-//   wipe(rc, cx, gx)                                clears the working buffers, which hold the expanded key
+//   start((rc, cx), (rc, gx), (rk, key32), (rn, nonce12))       the key and the nonce of one message
+//   aad((rc, cx), (rc, gx), aad_n, (ra, aad))                 the data that is authenticated but not encrypted; optional
+//   seal((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag16))     encrypts msg in place and writes the tag, or
+//   open((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag16))     checks the tag, and only if it is right decrypts msg in place
+//   wipe((rc, cx), (rc, gx))                                clears the working buffers, which hold the expanded key
 //
 // AES-256 alone, one block at a time (FIPS 197), for uses that need the block cipher itself, such as PRP-SEEC in
 // the PQNoise handshake:
-//   block_key(rc, cx, rk, key32)                    expands the key into cx
-//   block_encrypt(rc, cx, rb, block16)              encrypts the 16 bytes of block in place; any number of times
-//   block_wipe(rc, cx)                              clears cx, which holds the expanded key
+//   block_key((rc, cx), (rk, key32))                    expands the key into cx
+//   block_encrypt((rc, cx), (rb, block16))              encrypts the 16 bytes of block in place; any number of times
+//   block_wipe((rc, cx))                              clears cx, which holds the expanded key
 // Between block_key and block_wipe, cx holds the key schedule: do not use it for GCM at the same time.
 //
 // open answers :pqc_done, or :pqc_gcm_tag_mismatch, in which case msg is left as it was: nothing of a message
@@ -302,7 +308,7 @@ HEADER = LICENSE + """// pqc_aes256_gcm: AES-256 (FIPS 197) in Galois/Counter Mo
 
 use pqc_numbers;
 
-export start/7, aad/6, seal/8, open/8, wipe/3, block_key/4, block_encrypt/4, block_wipe/2;
+export start/4, aad/4, seal/5, open/5, wipe/2, block_key/2, block_encrypt/2, block_wipe/1;
 
 """
 
@@ -322,6 +328,7 @@ con_time_fn mix(a0: uint8, a1: uint8, a2: uint8, a3: uint8) -> uint8 {{
 // Writes one byte of cx. Returns 1, the number of bytes written.
 fn put_cx({CX}, i: int64, b: uint8) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         _: atom <- write_buf(cx, i, b)
     produces
         pure 1
@@ -331,6 +338,7 @@ fn put_cx({CX}, i: int64, b: uint8) -> int64 {{
 // Copies a 16-byte block inside cx, as two words.
 fn copy_block({CX}, from: int64, to: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         _: atom <- write_buf_be64(cx, to, read_buf_be64(cx, from));
         _: atom <- write_buf_be64(cx, to + 8, read_buf_be64(cx, from + 8))
     produces
@@ -341,7 +349,7 @@ fn copy_block({CX}, from: int64, to: int64) -> atom {{
 fn zero_cx({CX}, at: int64, n: int64) -> atom {{
     case n of {{
         0 -> :pqc_done;
-        left: int64 -> zero_cx(rc, cx, at + put_cx(rc, cx, at, 0), left - 1)
+        left: int64 -> zero_cx(cx_p, at + put_cx(cx_p, at, 0), left - 1)
     }}
 }}
 
@@ -350,21 +358,22 @@ fn zero_cx({CX}, at: int64, n: int64) -> atom {{
 fn expand_key({CX}, i: int64) -> atom {{
     case i >= 60 of {{
         true -> :pqc_done;
-        false -> expand_key(rc, cx, i + expand_word(rc, cx, i, i % 8))
+        false -> expand_key(cx_p, i + expand_word(cx_p, i, i % 8))
     }}
 }}
 
 fn expand_word({CX}, i: int64, position: int64) -> int64 {{
     case position of {{
-        0 -> rotated_word(rc, cx, i);
-        4 -> substituted_word(rc, cx, i);
-        _: int64 -> plain_word(rc, cx, i)
+        0 -> rotated_word(cx_p, i);
+        4 -> substituted_word(cx_p, i);
+        _: int64 -> plain_word(cx_p, i)
     }}
 }}
 
 // i mod 8 = 0: SubWord(RotWord(word i-1)) XOR the round constant.
 fn rotated_word({CX}, i: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         p0: uint8 <- read_buf(cx, 4 * i - 4);
         p1: uint8 <- read_buf(cx, 4 * i - 3);
         p2: uint8 <- read_buf(cx, 4 * i - 2);
@@ -381,6 +390,7 @@ fn rotated_word({CX}, i: int64) -> int64 {{
 // i mod 8 = 4: SubWord(word i-1).
 fn substituted_word({CX}, i: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         p0: uint8 <- read_buf(cx, 4 * i - 4);
         p1: uint8 <- read_buf(cx, 4 * i - 3);
         p2: uint8 <- read_buf(cx, 4 * i - 2);
@@ -397,6 +407,7 @@ fn substituted_word({CX}, i: int64) -> int64 {{
 // Otherwise: word i-1 as it is.
 fn plain_word({CX}, i: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         _: atom <- write_buf(cx, 4 * i, read_buf(cx, 4 * i - 32) bxor read_buf(cx, 4 * i - 4));
         _: atom <- write_buf(cx, 4 * i + 1, read_buf(cx, 4 * i - 31) bxor read_buf(cx, 4 * i - 3));
         _: atom <- write_buf(cx, 4 * i + 2, read_buf(cx, 4 * i - 30) bxor read_buf(cx, 4 * i - 2));
@@ -451,6 +462,7 @@ fn bit_of(yh: uint64, yl: uint64, i: int64) -> uint64 {{
 // One of the 128 steps. Returns 1.
 fn multiply_step({GX}, i: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         bit: uint64 <- bit_of(read_buf(gx, 0), read_buf(gx, 1), i);
         vh: uint64 <- read_buf(gx, 4);
         vl: uint64 <- read_buf(gx, 5);
@@ -466,18 +478,19 @@ fn multiply_step({GX}, i: int64) -> int64 {{
 fn multiply_steps({GX}, i: int64) -> atom {{
     case i >= 128 of {{
         true -> :pqc_done;
-        false -> multiply_steps(rc, gx, i + multiply_step(rc, gx, i))
+        false -> multiply_steps(gx_p, i + multiply_step(gx_p, i))
     }}
 }}
 
 // Y = Y * H.
 fn multiply({GX}) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         _: atom <- write_buf(gx, 4, read_buf(gx, 2));
         _: atom <- write_buf(gx, 5, read_buf(gx, 3));
         _: atom <- write_buf(gx, 6, 0);
         _: atom <- write_buf(gx, 7, 0);
-        _: atom <- multiply_steps(rc, gx, 0);
+        _: atom <- multiply_steps(gx_p, 0);
         _: atom <- write_buf(gx, 0, read_buf(gx, 6));
         _: atom <- write_buf(gx, 1, read_buf(gx, 7))
     produces
@@ -488,6 +501,7 @@ fn multiply({GX}) -> atom {{
 // XORs byte b into Y at byte position j (0 is the most significant byte). Returns 1.
 fn xor_into_y({GX}, j: int64, b: uint64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         w: uint64 <- read_buf(gx, j / 8);
         _: atom <- write_buf(gx, j / 8, w bxor (b shl (56 - 8 * (j % 8))))
     produces
@@ -502,6 +516,7 @@ MODE = f"""// --- counter mode -------------------------------------------------
 // Adds 1 to the 32-bit big-endian counter in the last four bytes of the counter block. The counter is public.
 fn increment({CX}) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         count: uint32 <- read_buf_be32(cx, 252);
         _: atom <- write_buf_be32(cx, 252, count + 1)
     produces
@@ -510,35 +525,37 @@ fn increment({CX}) -> atom {{
 }}
 
 // XORs the message with the key stream, 16 bytes at a time: encryption and decryption are the same.
-fn crypt({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> atom {{
+fn crypt({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), off: int64) -> atom {{
     case off >= msg_n of {{
         true -> :pqc_done;
-        false -> crypt(rc, cx, rm, msg_n, msg, off + crypt_block(rc, cx, rm, msg_n, msg, off))
+        false -> crypt(cx_p, msg_n, msg_p, off + crypt_block(cx_p, msg_n, msg_p, off))
     }}
 }}
 
 // One block: the counter block is encrypted to make 16 bytes of key stream, then the counter moves on. A whole
 // block of message is XORed as two words; a last short block byte by byte.
-fn crypt_block({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> int64 {{
+fn crypt_block({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), off: int64) -> int64 {{
     sequence
-        _: atom <- copy_block(rc, cx, 240, 256);
-        _: atom <- encrypt_at(rc, cx, 256);
-        _: atom <- xor_stream(rc, cx, rm, msg_n, msg, off, off + 16 <= msg_n);
-        _: atom <- increment(rc, cx)
+        _: atom <- copy_block(cx_p, 240, 256);
+        _: atom <- encrypt_at(cx_p, 256);
+        _: atom <- xor_stream(cx_p, msg_n, msg_p, off, off + 16 <= msg_n);
+        _: atom <- increment(cx_p)
     produces
         pure 16
     end
 }}
 
-fn xor_stream({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, whole: boolean) -> atom {{
+fn xor_stream({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), off: int64, whole: boolean) -> atom {{
     case whole of {{
-        true -> xor_stream_words(rc, cx, rm, msg_n, msg, off);
-        false -> xor_stream_bytes(rc, cx, rm, msg_n, msg, off, 0)
+        true -> xor_stream_words(cx_p, msg_n, msg_p, off);
+        false -> xor_stream_bytes(cx_p, msg_n, msg_p, off, 0)
     }}
 }}
 
-fn xor_stream_words({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64) -> atom {{
+fn xor_stream_words({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), off: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf_be64(msg, off, read_buf_be64(msg, off) bxor read_buf_be64(cx, 256));
         _: atom <- write_buf_be64(msg, off + 8, read_buf_be64(msg, off + 8) bxor read_buf_be64(cx, 264))
     produces
@@ -546,15 +563,17 @@ fn xor_stream_words({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, nor
     end
 }}
 
-fn xor_stream_bytes({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), off: int64, j: int64) -> atom {{
+fn xor_stream_bytes({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), off: int64, j: int64) -> atom {{
     case off + j >= msg_n of {{
         true -> :pqc_done;
-        false -> xor_stream_bytes(rc, cx, rm, msg_n, msg, off, j + xor_stream_byte(rc, cx, rm, msg_n, msg, off + j, 256 + j))
+        false -> xor_stream_bytes(cx_p, msg_n, msg_p, off, j + xor_stream_byte(cx_p, msg_n, msg_p, off + j, 256 + j))
     }}
 }}
 
-fn xor_stream_byte({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, k: int64) -> int64 {{
+fn xor_stream_byte({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, k: int64) -> int64 {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, i, read_buf(msg, i) bxor read_buf(cx, k))
     produces
         pure 1
@@ -564,11 +583,14 @@ fn xor_stream_byte({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, norm
 // --- the tag ---------------------------------------------------------------------------------------------------
 
 // Finishes GHASH with the two lengths in bits, and writes the tag: the result XOR E(K, J0), as two words.
-fn make_tag({BOTH}, rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {{
+fn make_tag({BOTH}, tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
+        (_: region(LT, normal), tag: buf(LT, normal, uint8, 16)) <- tag_p;
         _: atom <- write_buf(gx, 0, read_buf(gx, 0) bxor (read_buf(gx, 8) shl 3));
         _: atom <- write_buf(gx, 1, read_buf(gx, 1) bxor (read_buf(gx, 9) shl 3));
-        _: atom <- multiply(rc, gx);
+        _: atom <- multiply(gx_p);
         _: atom <- write_buf_be64(tag, 0, read_buf(gx, 0) bxor read_buf_be64(cx, 272));
         _: atom <- write_buf_be64(tag, 8, read_buf(gx, 1) bxor read_buf_be64(cx, 280))
     produces
@@ -576,8 +598,10 @@ fn make_tag({BOTH}, rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> 
     end
 }}
 
-fn copy_tag(rf: region(LF, normal), from: buf(LF, normal, uint8, 16), rt: region(LT, normal), to: buf(LT, normal, uint8, 16)) -> atom {{
+fn copy_tag(from_p: (region(LF, normal), buf(LF, normal, uint8, 16)), to_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LF, normal), from: buf(LF, normal, uint8, 16)) <- from_p;
+        (_: region(LT, normal), to: buf(LT, normal, uint8, 16)) <- to_p;
         _: atom <- write_buf_be64(to, 0, read_buf_be64(from, 0));
         _: atom <- write_buf_be64(to, 8, read_buf_be64(from, 8))
     produces
@@ -587,14 +611,14 @@ fn copy_tag(rf: region(LF, normal), from: buf(LF, normal, uint8, 16), rt: region
 
 // All ones when the tag of what has been absorbed equals `tag`, otherwise 0. The two tags are compared in
 // constant time; con_time_buf_eq wants them in one region, so both are copied into a region of their own.
-fn tag_matches({BOTH}, rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> uint64 {{
+fn tag_matches({BOTH}, tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> uint64 {{
     sequence proc[mem(normal)]
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         mine: buf(LE, normal, uint8, 16) <- alloc_buf(re, 16);
         theirs: buf(LE, normal, uint8, 16) <- alloc_buf(re, 16);
-        _: atom <- make_tag(rc, cx, gx, re, mine);
-        _: atom <- copy_tag(rt, tag, re, theirs);
+        _: atom <- make_tag(cx_p, gx_p, (re, mine));
+        _: atom <- copy_tag(tag_p, (re, theirs));
         same: uint64 <- con_time_buf_eq(re, mine, theirs);
         _: atom <- zeroize(re, mine)
     produces
@@ -605,8 +629,10 @@ fn tag_matches({BOTH}, rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) 
 // --- public functions --------------------------------------------------------------------------------------------
 
 // Copies the 32-byte key into the first four words of the key schedule.
-fn load_key({CX}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {{
+fn load_key({CX}, key_p: (region(LK, normal), buf(LK, normal, uint8, 32))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LK, normal), key: buf(LK, normal, uint8, 32)) <- key_p;
         _: atom <- write_buf_be64(cx, 0, read_buf_be64(key, 0));
         _: atom <- write_buf_be64(cx, 8, read_buf_be64(key, 8));
         _: atom <- write_buf_be64(cx, 16, read_buf_be64(key, 16));
@@ -617,8 +643,10 @@ fn load_key({CX}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> at
 }}
 
 // Copies the 12-byte nonce into the front of the counter block.
-fn load_nonce({CX}, rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) -> atom {{
+fn load_nonce({CX}, nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) <- nonce_p;
         _: atom <- write_buf_be64(cx, 240, read_buf_be64(nonce, 0));
         _: atom <- write_buf_be32(cx, 248, read_buf_be32(nonce, 8))
     produces
@@ -628,20 +656,22 @@ fn load_nonce({CX}, rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) -
 
 // Sets up one message: expands the key, makes the hash key H = E(K, 0), the first counter block
 // J0 = nonce || 0x00000001 and the tag mask E(K, J0), and starts GHASH at zero.
-fn start({BOTH}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: region(LN, normal), nonce: buf(LN, normal, uint8, 12)) -> atom {{
+fn start({BOTH}, key_p: (region(LK, normal), buf(LK, normal, uint8, 32)), nonce_p: (region(LN, normal), buf(LN, normal, uint8, 12))) -> atom {{
     sequence proc[mem(normal)]
-        _: atom <- load_key(rc, cx, rk, key);
-        _: atom <- expand_key(rc, cx, 8);
-        _: atom <- zero_cx(rc, cx, 256, 16);
-        _: atom <- encrypt_at(rc, cx, 256);
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
+        _: atom <- load_key(cx_p, key_p);
+        _: atom <- expand_key(cx_p, 8);
+        _: atom <- zero_cx(cx_p, 256, 16);
+        _: atom <- encrypt_at(cx_p, 256);
         _: atom <- write_buf(gx, 2, read_buf_be64(cx, 256));
         _: atom <- write_buf(gx, 3, read_buf_be64(cx, 264));
-        _: atom <- load_nonce(rc, cx, rn, nonce);
-        _: atom <- zero_cx(rc, cx, 252, 3);
+        _: atom <- load_nonce(cx_p, nonce_p);
+        _: atom <- zero_cx(cx_p, 252, 3);
         _: atom <- write_buf(cx, 255, 1);
-        _: atom <- copy_block(rc, cx, 240, 272);
-        _: atom <- encrypt_at(rc, cx, 272);
-        _: atom <- increment(rc, cx);
+        _: atom <- copy_block(cx_p, 240, 272);
+        _: atom <- encrypt_at(cx_p, 272);
+        _: atom <- increment(cx_p);
         _: atom <- write_buf(gx, 0, 0);
         _: atom <- write_buf(gx, 1, 0);
         _: atom <- write_buf(gx, 8, 0);
@@ -653,29 +683,31 @@ fn start({BOTH}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32), rn: re
 
 // Authenticates all aad_n bytes of aad without encrypting them. Call it once, after start and before seal
 // or open, or not at all.
-fn aad({BOTH}, ra: region(LA, normal), aad_n: int64, aad: buf(LA, normal, uint8, aad_n)) -> atom {{
+fn aad({BOTH}, aad_n: int64, aad_p: (region(LA, normal), buf(LA, normal, uint8, aad_n))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         _: atom <- write_buf(gx, 8, pqc_numbers@u64_of(aad_n));
-        _: atom <- absorb_aad(rc, gx, ra, aad_n, aad, 0)
+        _: atom <- absorb_aad(gx_p, aad_n, aad_p, 0)
     produces
         pure :pqc_done
     end
 }}
 
 // Encrypts all msg_n bytes of msg in place and writes the 16-byte tag.
-fn seal({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_message_too_long {{
+fn seal({BOTH}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> :pqc_done | :pqc_gcm_message_too_long {{
     case msg_n > 68719476704 of {{
         true -> :pqc_gcm_message_too_long;
-        false -> seal_all(rc, cx, gx, rm, msg_n, msg, rt, tag)
+        false -> seal_all(cx_p, gx_p, msg_n, msg_p, tag_p)
     }}
 }}
 
-fn seal_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_message_too_long {{
+fn seal_all({BOTH}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> :pqc_done | :pqc_gcm_message_too_long {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         _: atom <- write_buf(gx, 9, pqc_numbers@u64_of(msg_n));
-        _: atom <- crypt(rc, cx, rm, msg_n, msg, 0);
-        _: atom <- absorb_msg(rc, gx, rm, msg_n, msg, 0);
-        _: atom <- make_tag(rc, cx, gx, rt, tag)
+        _: atom <- crypt(cx_p, msg_n, msg_p, 0);
+        _: atom <- absorb_msg(gx_p, msg_n, msg_p, 0);
+        _: atom <- make_tag(cx_p, gx_p, tag_p)
     produces
         pure :pqc_done
     end
@@ -683,33 +715,34 @@ fn seal_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, u
 
 // Checks the tag of the encrypted msg and, only if it is right, decrypts msg in place. A wrong tag is
 // answered :pqc_gcm_tag_mismatch and msg is left as it was.
-fn open({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
+fn open({BOTH}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     case msg_n > 68719476704 of {{
         true -> :pqc_gcm_message_too_long;
-        false -> open_all(rc, cx, gx, rm, msg_n, msg, rt, tag)
+        false -> open_all(cx_p, gx_p, msg_n, msg_p, tag_p)
     }}
 }}
 
-fn open_all({BOTH}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
+fn open_all({BOTH}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         _: atom <- write_buf(gx, 9, pqc_numbers@u64_of(msg_n));
-        _: atom <- absorb_msg(rc, gx, rm, msg_n, msg, 0);
-        same: uint64 <- tag_matches(rc, cx, gx, rt, tag)
+        _: atom <- absorb_msg(gx_p, msg_n, msg_p, 0);
+        same: uint64 <- tag_matches(cx_p, gx_p, tag_p)
     produces
-        pure decrypt_if(same == 18446744073709551615, rc, cx, rm, msg_n, msg)
+        pure decrypt_if(same == 18446744073709551615, cx_p, msg_n, msg_p)
     end
 }}
 
-fn decrypt_if(authentic: boolean, {CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
+fn decrypt_if(authentic: boolean, {CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     case authentic of {{
-        true -> decrypted(rc, cx, rm, msg_n, msg);
+        true -> decrypted(cx_p, msg_n, msg_p);
         false -> :pqc_gcm_tag_mismatch
     }}
 }}
 
-fn decrypted({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
+fn decrypted({CX}, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long {{
     sequence
-        _: atom <- crypt(rc, cx, rm, msg_n, msg, 0)
+        _: atom <- crypt(cx_p, msg_n, msg_p, 0)
     produces
         pure :pqc_done
     end
@@ -719,6 +752,8 @@ fn decrypted({CX}, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, ui
 // message is done.
 fn wipe({BOTH}) -> atom {{
     sequence proc[mem(normal)]
+        (rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LC, normal), gx: buf(LC, normal, uint64, 10)) <- gx_p;
         _: atom <- zeroize(rc, cx);
         _: atom <- zeroize(rc, gx)
     produces
@@ -731,24 +766,26 @@ fn wipe({BOTH}) -> atom {{
 BLOCK = f"""// --- AES-256 alone, one block at a time -----------------------------------------------------------------------
 
 // Expands the 32-byte key into cx[0 .. 239] for block_encrypt.
-fn block_key({CX}, rk: region(LK, normal), key: buf(LK, normal, uint8, 32)) -> atom {{
+fn block_key({CX}, key_p: (region(LK, normal), buf(LK, normal, uint8, 32))) -> atom {{
     sequence
-        _: atom <- load_key(rc, cx, rk, key);
-        _: atom <- expand_key(rc, cx, 8)
+        _: atom <- load_key(cx_p, key_p);
+        _: atom <- expand_key(cx_p, 8)
     produces
         pure :pqc_done
     end
 }}
 
 // Encrypts the 16 bytes of block in place under the key block_key expanded, then clears the copy of the block in cx.
-fn block_encrypt({CX}, rb: region(LB, normal), block: buf(LB, normal, uint8, 16)) -> atom {{
+fn block_encrypt({CX}, block_p: (region(LB, normal), buf(LB, normal, uint8, 16))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
+        (_: region(LB, normal), block: buf(LB, normal, uint8, 16)) <- block_p;
         _: atom <- write_buf_be64(cx, 256, read_buf_be64(block, 0));
         _: atom <- write_buf_be64(cx, 264, read_buf_be64(block, 8));
-        _: atom <- encrypt_at(rc, cx, 256);
+        _: atom <- encrypt_at(cx_p, 256);
         _: atom <- write_buf_be64(block, 0, read_buf_be64(cx, 256));
         _: atom <- write_buf_be64(block, 8, read_buf_be64(cx, 264));
-        _: atom <- zero_cx(rc, cx, 256, 16)
+        _: atom <- zero_cx(cx_p, 256, 16)
     produces
         pure :pqc_done
     end
@@ -757,6 +794,7 @@ fn block_encrypt({CX}, rb: region(LB, normal), block: buf(LB, normal, uint8, 16)
 // Clears cx, which holds the expanded key.
 fn block_wipe({CX}) -> atom {{
     sequence proc[mem(normal)]
+        (rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)) <- cx_p;
         _: atom <- zeroize(rc, cx)
     produces
         pure :pqc_done

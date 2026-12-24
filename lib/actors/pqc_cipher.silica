@@ -216,7 +216,7 @@ fn new_entry(key_text: string) -> string {
         rn: region(LN, normal) <- alloc_region(normal);
         nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
         _: atom <- random_bytes(rn, nonce, 8);
-        parts: List[string, mem(normal)] <- [key_text, pqc_strings@text_of_nonce12(rn, nonce)];
+        parts: List[string, mem(normal)] <- [key_text, pqc_strings@text_of_nonce12((rn, nonce))];
         entry: string <- join_bytes(parts)
     produces
         pure entry
@@ -303,35 +303,35 @@ fn seal(entry_text: string, aad_text: string, plaintext: string) -> { data: stri
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- pqc_strings@load_key32(rk, key, entry_text, 0);
+        _: atom <- pqc_strings@load_key32((rk, key), entry_text, 0);
         LN: lifetime <- fresh_lifetime();
         rn: region(LN, normal) <- alloc_region(normal);
         nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
-        _: atom <- pqc_strings@load_nonce12(rn, nonce, entry_text, 32);
+        _: atom <- pqc_strings@load_nonce12((rn, nonce), entry_text, 32);
         LA: lifetime <- fresh_lifetime();
         ra: region(LA, normal) <- alloc_region(normal);
         aad_n: int64 <- length_bytes(aad_text);
         aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
-        _: atom <- pqc_strings@load_aad(ra, aad_n, aad, aad_text, 0);
+        _: atom <- pqc_strings@load_aad(aad_n, (ra, aad), aad_text, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(plaintext);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, plaintext, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), plaintext, 0);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
-        parts: List[string, mem(normal)] <- [pqc_strings@text_of_msg(rm, msg_n, msg), pqc_strings@text_of_tag16(rt, tag)];
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), (rk, key), (rn, nonce));
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        _: atom <- pqc_aes256_gcm@seal((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_msg(msg_n, (rm, msg)), pqc_strings@text_of_tag16((rt, tag))];
         sealed_text: string <- join_bytes(parts);
-        nonce_text: string <- pqc_strings@text_of_nonce12(rn, nonce);
+        nonce_text: string <- pqc_strings@text_of_nonce12((rn, nonce));
         count: uint32 <- read_buf_be32(nonce, 8);
         _: atom <- write_buf_be32(nonce, 8, count + 1);
-        entry_parts: List[string, mem(normal)] <- [pqc_strings@text_of_key32(rk, key), pqc_strings@text_of_nonce12(rn, nonce)];
+        entry_parts: List[string, mem(normal)] <- [pqc_strings@text_of_key32((rk, key)), pqc_strings@text_of_nonce12((rn, nonce))];
         next_entry: string <- join_bytes(entry_parts);
-        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- pqc_aes256_gcm@wipe((rc, cx), (rc, gx));
         _: atom <- zeroize(rk, key)
     produces
         pure { data: sealed_text, nonce: nonce_text, entry: next_entry }
@@ -348,30 +348,30 @@ fn open(key_text: string, nonce_text: string, aad_text: string, sealed_text: str
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- pqc_strings@load_key32(rk, key, key_text, 0);
+        _: atom <- pqc_strings@load_key32((rk, key), key_text, 0);
         LN: lifetime <- fresh_lifetime();
         rn: region(LN, normal) <- alloc_region(normal);
         nonce: buf(LN, normal, uint8, 12) <- alloc_buf(rn, 12);
-        _: atom <- pqc_strings@load_nonce12(rn, nonce, nonce_text, 0);
+        _: atom <- pqc_strings@load_nonce12((rn, nonce), nonce_text, 0);
         LA: lifetime <- fresh_lifetime();
         ra: region(LA, normal) <- alloc_region(normal);
         aad_n: int64 <- length_bytes(aad_text);
         aad: buf(LA, normal, uint8, aad_n) <- alloc_buf(ra, aad_n);
-        _: atom <- pqc_strings@load_aad(ra, aad_n, aad, aad_text, 0);
+        _: atom <- pqc_strings@load_aad(aad_n, (ra, aad), aad_text, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(sealed_text) - 16;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, sealed_text, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), sealed_text, 0);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        _: atom <- pqc_strings@load_tag16(rt, tag, sealed_text, msg_n);
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
-        plaintext: string <- plaintext_if(answer, rm, msg_n, msg);
-        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+        _: atom <- pqc_strings@load_tag16((rt, tag), sealed_text, msg_n);
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), (rk, key), (rn, nonce));
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
+        plaintext: string <- plaintext_if(answer, msg_n, (rm, msg));
+        _: atom <- pqc_aes256_gcm@wipe((rc, cx), (rc, gx));
         _: atom <- zeroize(rk, key);
         _: atom <- zeroize(rm, msg)
     produces
@@ -379,9 +379,9 @@ fn open(key_text: string, nonce_text: string, aad_text: string, sealed_text: str
     end
 }
 
-fn plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+fn plaintext_if(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> string {
     case answer of {
-        :pqc_done -> pqc_strings@text_of_msg(rm, msg_n, msg);
+        :pqc_done -> pqc_strings@text_of_msg(msg_n, msg_p);
         :pqc_gcm_tag_mismatch -> "";
         :pqc_gcm_message_too_long -> ""
     }

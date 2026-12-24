@@ -14,9 +14,9 @@ sys.dont_write_bytecode = True
 from silica_kit import alloc, buffer, vectors, write_test  # noqa: E402
 
 
-CX = "rc: region(LC, normal), cx: buf(LC, normal, uint8, 288)"
-KEY = "rk: region(LK, normal), key: buf(LK, normal, uint8, 32)"
-BLOCKS = "rb: region(LB, normal), block: buf(LB, normal, uint8, 16), before: buf(LB, normal, uint8, 16)"
+CX = "cx_p: (region(LC, normal), buf(LC, normal, uint8, 288))"
+KEY = "key_p: (region(LK, normal), buf(LK, normal, uint8, 32))"
+BLOCKS = "block_p: (region(LB, normal), buf(LB, normal, uint8, 16)), before_p: (region(LB, normal), buf(LB, normal, uint8, 16))"
 
 
 def acvp_aes():
@@ -25,13 +25,13 @@ def acvp_aes():
 // One block: AES-256 of pt under key.
 fn ecb(id: string, key_hex: string, pt_hex: string) -> atom {{
     sequence proc[mem(normal)]
-{alloc("LC", "rc", "cx", 288)}{alloc("LK", "rk", "key", 32)}{alloc("LB", "rb", "block", 16)}        _: atom <- load_32(rk, key, key_hex, 32, 0);
-        _: atom <- load_16(rb, block, pt_hex, 16, 0);
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
-        _: atom <- pqc_aes256_gcm@block_encrypt(rc, cx, rb, block);
-        _: atom <- pqc_aes256_gcm@block_wipe(rc, cx);
+{alloc("LC", "rc", "cx", 288)}{alloc("LK", "rk", "key", 32)}{alloc("LB", "rb", "block", 16)}        _: atom <- load_32((rk, key), key_hex, 32, 0);
+        _: atom <- load_16((rb, block), pt_hex, 16, 0);
+        _: atom <- pqc_aes256_gcm@block_key((rc, cx), (rk, key));
+        _: atom <- pqc_aes256_gcm@block_encrypt((rc, cx), (rb, block));
+        _: atom <- pqc_aes256_gcm@block_wipe((rc, cx));
         _: atom <- line("ecb", id);
-        _: atom <- show_16(rb, block, 16, 0);
+        _: atom <- show_16((rb, block), 16, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -43,30 +43,30 @@ fn ecb(id: string, key_hex: string, pt_hex: string) -> atom {{
 fn ecb_mct(key_hex: string, pt_hex: string) -> atom {{
     sequence proc[mem(normal)]
 {alloc("LC", "rc", "cx", 288)}{alloc("LK", "rk", "key", 32)}{alloc("LB", "rb", "block", 16)}        before: buf(LB, normal, uint8, 16) <- alloc_buf(rb, 16);
-        _: atom <- load_32(rk, key, key_hex, 32, 0);
-        _: atom <- load_16(rb, block, pt_hex, 16, 0)
+        _: atom <- load_32((rk, key), key_hex, 32, 0);
+        _: atom <- load_16((rb, block), pt_hex, 16, 0)
     produces
-        pure mct_rounds(rc, cx, rk, key, rb, block, before, 0)
+        pure mct_rounds((rc, cx), (rk, key), (rb, block), (rb, before), 0)
     end
 }}
 
 fn mct_rounds({CX}, {KEY}, {BLOCKS}, round: int64) -> atom {{
     case round >= 100 of {{
         true -> :pqc_done;
-        false -> mct_rounds(rc, cx, rk, key, rb, block, before, round + mct_round(rc, cx, rk, key, rb, block, before, round))
+        false -> mct_rounds(cx_p, key_p, block_p, before_p, round + mct_round(cx_p, key_p, block_p, before_p, round))
     }}
 }}
 
 fn mct_round({CX}, {KEY}, {BLOCKS}, round: int64) -> int64 {{
     sequence proc[device_io]
-        _: atom <- pqc_aes256_gcm@block_key(rc, cx, rk, key);
-        _: atom <- mct_encryptions(rc, cx, rb, block, before, 1000);
+        _: atom <- pqc_aes256_gcm@block_key(cx_p, key_p);
+        _: atom <- mct_encryptions(cx_p, block_p, before_p, 1000);
         print("ecb_mct ");
         _: atom <- print_int64(round);
         print(" ");
-        _: atom <- show_16(rb, block, 16, 0);
+        _: atom <- show_16(block_p, 16, 0);
         println("");
-        _: atom <- mct_new_key(rk, key, rb, block, before, 0)
+        _: atom <- mct_new_key(key_p, block_p, before_p, 0)
     produces
         pure 1
     end
@@ -75,37 +75,37 @@ fn mct_round({CX}, {KEY}, {BLOCKS}, round: int64) -> int64 {{
 fn mct_encryptions({CX}, {BLOCKS}, left: int64) -> atom {{
     case left of {{
         0 -> :pqc_done;
-        n: int64 -> mct_encryptions(rc, cx, rb, block, before, n - mct_encryption(rc, cx, rb, block, before))
+        n: int64 -> mct_encryptions(cx_p, block_p, before_p, n - mct_encryption(cx_p, block_p, before_p))
     }}
 }}
 
 fn mct_encryption({CX}, {BLOCKS}) -> int64 {{
     sequence
-        _: atom <- copy_block(rb, block, before, 0);
-        _: atom <- pqc_aes256_gcm@block_encrypt(rc, cx, rb, block)
+        _: atom <- copy_block(block_p, before_p, 0);
+        _: atom <- pqc_aes256_gcm@block_encrypt(cx_p, block_p)
     produces
         pure 1
     end
 }}
 
-fn copy_block(r: region(L, normal), from: buf(L, normal, uint8, 16), to: buf(L, normal, uint8, 16), i: int64) -> atom {{
+fn copy_block(from_p: (region(L, normal), buf(L, normal, uint8, 16)), to_p: (region(L, normal), buf(L, normal, uint8, 16)), i: int64) -> atom {{
     case i >= 16 of {{
         true -> :pqc_done;
-        false -> copy_block(r, from, to, i + put_16(r, to, i, get_16(r, from, i)))
+        false -> copy_block(from_p, to_p, i + put_16(to_p, i, get_16(from_p, i)))
     }}
 }}
 
 fn mct_new_key({KEY}, {BLOCKS}, i: int64) -> atom {{
     case i >= 16 of {{
         true -> :pqc_done;
-        false -> mct_new_key(rk, key, rb, block, before, i + mct_key_bytes(rk, key, rb, block, before, i))
+        false -> mct_new_key(key_p, block_p, before_p, i + mct_key_bytes(key_p, block_p, before_p, i))
     }}
 }}
 
 fn mct_key_bytes({KEY}, {BLOCKS}, i: int64) -> int64 {{
     sequence
-        _: int64 <- put_32(rk, key, i, xor(get_32(rk, key, i), get_16(rb, before, i)));
-        _: int64 <- put_32(rk, key, 16 + i, xor(get_32(rk, key, 16 + i), get_16(rb, block, i)))
+        _: int64 <- put_32(key_p, i, xor(get_32(key_p, i), get_16(before_p, i)));
+        _: int64 <- put_32(key_p, 16 + i, xor(get_32(key_p, 16 + i), get_16(block_p, i)))
     produces
         pure 1
     end
@@ -120,15 +120,15 @@ fn xor(a: int64, b: int64) -> int64 {{
 // AES-256-GCM encryption: the ciphertext and the tag.
 fn gcm_seal(id: string, key_hex: string, iv_hex: string, aad_hex: string, pt_hex: string) -> atom {{
     sequence proc[mem(normal)]
-{GCM_SETUP}        _: atom <- load_msg(rm, msg_n, msg, pt_hex, msg_n, 0);
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        _: atom <- pqc_aes256_gcm@seal(rc, cx, gx, rm, msg_n, msg, rt, tag);
-        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+{GCM_SETUP}        _: atom <- load_msg(msg_n, (rm, msg), pt_hex, msg_n, 0);
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), (rk, key), (rn, nonce));
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        _: atom <- pqc_aes256_gcm@seal((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
+        _: atom <- pqc_aes256_gcm@wipe((rc, cx), (rc, gx));
         _: atom <- line("gcm_seal", id);
-        _: atom <- show_msg(rm, msg_n, msg, msg_n, 0);
+        _: atom <- show_msg(msg_n, (rm, msg), msg_n, 0);
         _: atom <- line("", "");
-        _: atom <- show_16(rt, tag, 16, 0);
+        _: atom <- show_16((rt, tag), 16, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -138,26 +138,26 @@ fn gcm_seal(id: string, key_hex: string, iv_hex: string, aad_hex: string, pt_hex
 // AES-256-GCM decryption: the answer, and the plaintext when the tag is right.
 fn gcm_open(id: string, key_hex: string, iv_hex: string, aad_hex: string, pt_hex: string, tag_hex: string) -> atom {{
     sequence proc[mem(normal)]
-{GCM_SETUP}        _: atom <- load_msg(rm, msg_n, msg, pt_hex, msg_n, 0);
-        _: atom <- load_16(rt, tag, tag_hex, 16, 0);
-        _: atom <- pqc_aes256_gcm@start(rc, cx, gx, rk, key, rn, nonce);
-        _: atom <- pqc_aes256_gcm@aad(rc, cx, gx, ra, aad_n, aad);
-        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open(rc, cx, gx, rm, msg_n, msg, rt, tag);
-        _: atom <- pqc_aes256_gcm@wipe(rc, cx, gx);
+{GCM_SETUP}        _: atom <- load_msg(msg_n, (rm, msg), pt_hex, msg_n, 0);
+        _: atom <- load_16((rt, tag), tag_hex, 16, 0);
+        _: atom <- pqc_aes256_gcm@start((rc, cx), (rc, gx), (rk, key), (rn, nonce));
+        _: atom <- pqc_aes256_gcm@aad((rc, cx), (rc, gx), aad_n, (ra, aad));
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long <- pqc_aes256_gcm@open((rc, cx), (rc, gx), msg_n, (rm, msg), (rt, tag));
+        _: atom <- pqc_aes256_gcm@wipe((rc, cx), (rc, gx));
         _: atom <- line("gcm_open", id);
-        _: atom <- opened(answer, rm, msg_n, msg);
+        _: atom <- opened(answer, msg_n, (rm, msg));
         _: atom <- end_line()
     produces
         pure :pqc_done
     end
 }}
 
-fn opened(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {{
+fn opened(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {{
     case answer of {{
         :pqc_done -> {{
             sequence proc[device_io]
                 print("pqc_done ");
-                _: atom <- show_msg(rm, msg_n, msg, msg_n, 0)
+                _: atom <- show_msg(msg_n, msg_p, msg_n, 0)
             produces
                 pure :pqc_done
             end
@@ -191,8 +191,8 @@ fn opened(answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_gcm_message_too_long,
 GCM_SETUP = (alloc("LC", "rc", "cx", 288) + "        gx: buf(LC, normal, uint64, 10) <- alloc_buf(rc, 10);\n" + alloc("LK", "rk", "key", 32)
              + alloc("LN", "rn", "nonce", 12) + "        aad_n: int64 <- length_bytes(aad_hex) / 2;\n" + alloc("LA", "ra", "aad", "aad_n")
              + "        msg_n: int64 <- length_bytes(pt_hex) / 2;\n" + alloc("LM", "rm", "msg", "msg_n") + alloc("LT", "rt", "tag", 16)
-             + "        _: atom <- load_32(rk, key, key_hex, 32, 0);\n        _: atom <- load_12(rn, nonce, iv_hex, 12, 0);\n"
-             + "        _: atom <- load_aad(ra, aad_n, aad, aad_hex, aad_n, 0);\n")
+             + "        _: atom <- load_32((rk, key), key_hex, 32, 0);\n        _: atom <- load_12((rn, nonce), iv_hex, 12, 0);\n"
+             + "        _: atom <- load_aad(aad_n, (ra, aad), aad_hex, aad_n, 0);\n")
 
 def monte_carlo(name, digest, seed_bytes, version):
     """The Monte Carlo test of one hash. t holds the last three digests; each step hashes a message made from them.
@@ -204,25 +204,25 @@ def monte_carlo(name, digest, seed_bytes, version):
     alternate = version == "alternate"
     msg_n = seed_bytes if alternate else 3 * digest
     copied = min(msg_n, 3 * digest)
-    MSG = "rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)"
-    T = f"rt: region(LT, normal), t: buf(LT, normal, uint8, {3 * digest})"
-    OUT = f"ro: region(LO, normal), out: buf(LO, normal, uint8, {digest})"
-    ALL, ARGS = f"{MSG}, {T}, {OUT}", "rm, msg_n, msg, rt, t, ro, out"
+    MSG = "msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))"
+    T = f"t_p: (region(LT, normal), buf(LT, normal, uint8, {3 * digest}))"
+    OUT = f"out_p: (region(LO, normal), buf(LO, normal, uint8, {digest}))"
+    ALL, ARGS = f"{MSG}, {T}, {OUT}", "msg_n, msg_p, t_p, out_p"
     if alternate:
-        first = f"""        _: atom <- load_msg(rm, msg_n, msg, seed_hex, msg_n, 0);
-        _: atom <- pqc_sha512@{name}(rm, msg_n, msg, 0, msg_n, ro, out);
-        _: atom <- {name}_clear(rm, msg_n, msg, 0);
+        first = f"""        _: atom <- load_msg(msg_n, (rm, msg), seed_hex, msg_n, 0);
+        _: atom <- pqc_sha512@{name}(msg_n, (rm, msg), 0, msg_n, (ro, out));
+        _: atom <- {name}_clear(msg_n, (rm, msg), 0);
 """
     else:
-        first = f"        _: atom <- load_{digest}(ro, out, seed_hex, {digest}, 0);\n"
+        first = f"        _: atom <- load_{digest}((ro, out), seed_hex, {digest}, 0);\n"
     return f"""
 // The Monte Carlo test of {name} ({version} form): 100 rounds of 1000 hashes. A line is the last digest of a round.
 fn {name}_mct(seed_hex: string) -> atom {{
     sequence proc[mem(normal)]
         msg_n: int64 <- {msg_n};
-{alloc("LM", "rm", "msg", "msg_n")}{alloc("LT", "rt", "t", 3 * digest)}{alloc("LO", "ro", "out", digest)}{first}        _: atom <- {name}_three(rt, t, ro, out, 0)
+{alloc("LM", "rm", "msg", "msg_n")}{alloc("LT", "rt", "t", 3 * digest)}{alloc("LO", "ro", "out", digest)}{first}        _: atom <- {name}_three((rt, t), (ro, out), 0)
     produces
-        pure {name}_rounds({ARGS}, 0)
+        pure {name}_rounds(msg_n, (rm, msg), (rt, t), (ro, out), 0)
     end
 }}
 
@@ -239,9 +239,9 @@ fn {name}_round({ALL}, round: int64) -> int64 {{
         print("{name}_mct ");
         _: atom <- print_int64(round);
         print(" ");
-        _: atom <- show_{digest}(ro, out, {digest}, 0);
+        _: atom <- show_{digest}(out_p, {digest}, 0);
         println("");
-        _: atom <- {name}_three(rt, t, ro, out, 0)
+        _: atom <- {name}_three(t_p, out_p, 0)
     produces
         pure 1
     end
@@ -263,10 +263,10 @@ fn {name}_steps({ALL}, left: int64) -> atom {{
 
 fn {name}_step({ALL}) -> int64 {{
     sequence
-        _: atom <- {name}_message(rm, msg_n, msg, rt, t, 0);
-        _: atom <- pqc_sha512@{name}(rm, msg_n, msg, 0, msg_n, ro, out);
-        _: atom <- {name}_shift(rt, t, 0);
-        _: atom <- {name}_last(rt, t, ro, out, 0)
+        _: atom <- {name}_message(msg_n, msg_p, t_p, 0);
+        _: atom <- pqc_sha512@{name}(msg_n, msg_p, 0, msg_n, out_p);
+        _: atom <- {name}_shift(t_p, 0);
+        _: atom <- {name}_last(t_p, out_p, 0)
     produces
         pure 1
     end
@@ -276,14 +276,14 @@ fn {name}_step({ALL}) -> int64 {{
 fn {name}_message({MSG}, {T}, i: int64) -> atom {{
     case i >= {copied} of {{
         true -> :pqc_done;
-        false -> {name}_message(rm, msg_n, msg, rt, t, i + put_msg(rm, msg_n, msg, i, get_{3 * digest}(rt, t, i)))
+        false -> {name}_message(msg_n, msg_p, t_p, i + put_msg(msg_n, msg_p, i, get_{3 * digest}(t_p, i)))
     }}
 }}
 
 fn {name}_clear({MSG}, i: int64) -> atom {{
     case i >= msg_n of {{
         true -> :pqc_done;
-        false -> {name}_clear(rm, msg_n, msg, i + put_msg(rm, msg_n, msg, i, 0))
+        false -> {name}_clear(msg_n, msg_p, i + put_msg(msg_n, msg_p, i, 0))
     }}
 }}
 
@@ -291,7 +291,7 @@ fn {name}_clear({MSG}, i: int64) -> atom {{
 fn {name}_shift({T}, i: int64) -> atom {{
     case i >= {2 * digest} of {{
         true -> :pqc_done;
-        false -> {name}_shift(rt, t, i + put_{3 * digest}(rt, t, i, get_{3 * digest}(rt, t, i + {digest})))
+        false -> {name}_shift(t_p, i + put_{3 * digest}(t_p, i, get_{3 * digest}(t_p, i + {digest})))
     }}
 }}
 
@@ -299,7 +299,7 @@ fn {name}_shift({T}, i: int64) -> atom {{
 fn {name}_last({T}, {OUT}, i: int64) -> atom {{
     case i >= {digest} of {{
         true -> :pqc_done;
-        false -> {name}_last(rt, t, ro, out, i + put_{3 * digest}(rt, t, {2 * digest} + i, get_{digest}(ro, out, i)))
+        false -> {name}_last(t_p, out_p, i + put_{3 * digest}(t_p, {2 * digest} + i, get_{digest}(out_p, i)))
     }}
 }}
 
@@ -307,15 +307,15 @@ fn {name}_last({T}, {OUT}, i: int64) -> atom {{
 fn {name}_three({T}, {OUT}, i: int64) -> atom {{
     case i >= {digest} of {{
         true -> :pqc_done;
-        false -> {name}_three(rt, t, ro, out, i + {name}_three_bytes(rt, t, i, get_{digest}(ro, out, i)))
+        false -> {name}_three(t_p, out_p, i + {name}_three_bytes(t_p, i, get_{digest}(out_p, i)))
     }}
 }}
 
 fn {name}_three_bytes({T}, i: int64, v: int64) -> int64 {{
     sequence
-        _: int64 <- put_{3 * digest}(rt, t, i, v);
-        _: int64 <- put_{3 * digest}(rt, t, {digest} + i, v);
-        _: int64 <- put_{3 * digest}(rt, t, {2 * digest} + i, v)
+        _: int64 <- put_{3 * digest}(t_p, i, v);
+        _: int64 <- put_{3 * digest}(t_p, {digest} + i, v);
+        _: int64 <- put_{3 * digest}(t_p, {2 * digest} + i, v)
     produces
         pure 1
     end
@@ -333,10 +333,10 @@ def acvp_hash():
 fn {name}(id: string, msg_hex: string) -> atom {{
     sequence proc[mem(normal)]
         msg_n: int64 <- length_bytes(msg_hex) / 2;
-{alloc("LM", "rm", "msg", "msg_n")}{alloc("LO", "ro", "out", digest)}        _: atom <- load_msg(rm, msg_n, msg, msg_hex, msg_n, 0);
-        _: atom <- pqc_sha512@{name}(rm, msg_n, msg, 0, msg_n, ro, out);
+{alloc("LM", "rm", "msg", "msg_n")}{alloc("LO", "ro", "out", digest)}        _: atom <- load_msg(msg_n, (rm, msg), msg_hex, msg_n, 0);
+        _: atom <- pqc_sha512@{name}(msg_n, (rm, msg), 0, msg_n, (ro, out));
         _: atom <- line("{name}", id);
-        _: atom <- show_{digest}(ro, out, {digest}, 0);
+        _: atom <- show_{digest}((ro, out), {digest}, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -348,11 +348,11 @@ fn hmac_{name}(id: string, key_hex: string, msg_hex: string, mac_n: int64) -> at
     sequence proc[mem(normal)]
         key_n: int64 <- length_bytes(key_hex) / 2;
 {alloc("LK", "rk", "key", "key_n")}        msg_n: int64 <- length_bytes(msg_hex) / 2;
-{alloc("LM", "rm", "msg", "msg_n")}{alloc("LO", "ro", "out", digest)}        _: atom <- load_key(rk, key_n, key, key_hex, key_n, 0);
-        _: atom <- load_msg(rm, msg_n, msg, msg_hex, msg_n, 0);
-        _: atom <- pqc_hmac@hmac_{name}(rk, key_n, key, rm, msg_n, msg, ro, out);
+{alloc("LM", "rm", "msg", "msg_n")}{alloc("LO", "ro", "out", digest)}        _: atom <- load_key(key_n, (rk, key), key_hex, key_n, 0);
+        _: atom <- load_msg(msg_n, (rm, msg), msg_hex, msg_n, 0);
+        _: atom <- pqc_hmac@hmac_{name}(key_n, (rk, key), msg_n, (rm, msg), (ro, out));
         _: atom <- line("hmac_{name}", id);
-        _: atom <- show_{digest}(ro, out, mac_n, 0);
+        _: atom <- show_{digest}((ro, out), mac_n, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -393,12 +393,12 @@ def acvp_mlkem():
 // ML-KEM.KeyGen_internal(d, z): the encapsulation key and the decapsulation key.
 fn keygen(id: string, seed_hex: string) -> atom {{
     sequence proc[mem(normal)]
-{alloc("LD", "rd", "seed", 64)}{alloc("LE", "re", "ek", 1568)}{alloc("LK", "rk", "dk", 3168)}        _: atom <- load_64(rd, seed, seed_hex, 64, 0);
-        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
+{alloc("LD", "rd", "seed", 64)}{alloc("LE", "re", "ek", 1568)}{alloc("LK", "rk", "dk", 3168)}        _: atom <- load_64((rd, seed), seed_hex, 64, 0);
+        _: atom <- pqc_mlkem1024@keygen_from_seed((rd, seed), (re, ek), (rk, dk));
         _: atom <- line("mlkem_keygen", id);
-        _: atom <- show_1568(re, ek, 1568, 0);
+        _: atom <- show_1568((re, ek), 1568, 0);
         _: atom <- space();
-        _: atom <- show_3168(rk, dk, 3168, 0);
+        _: atom <- show_3168((rk, dk), 3168, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -409,15 +409,15 @@ fn keygen(id: string, seed_hex: string) -> atom {{
 // check of FIPS 203 section 7.2 the answer says so and both are left zero.
 fn encap(what: string, id: string, ek_hex: string, m_hex: string, shown: int64) -> atom {{
     sequence proc[mem(normal)]
-{alloc("LE", "re", "ek", 1568)}{alloc("LM", "rm", "m", 32)}{alloc("LX", "rx", "ct", 1568)}{alloc("LS", "rs", "ss", 32)}        _: atom <- load_1568(re, ek, ek_hex, 1568, 0);
-        _: atom <- load_32(rm, m, m_hex, length_bytes(m_hex) / 2, 0);
-        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed(re, ek, rm, m, rx, ct, rs, ss);
+{alloc("LE", "re", "ek", 1568)}{alloc("LM", "rm", "m", 32)}{alloc("LX", "rx", "ct", 1568)}{alloc("LS", "rs", "ss", 32)}        _: atom <- load_1568((re, ek), ek_hex, 1568, 0);
+        _: atom <- load_32((rm, m), m_hex, length_bytes(m_hex) / 2, 0);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@encaps_from_seed((re, ek), (rm, m), (rx, ct), (rs, ss));
         _: atom <- line(what, id);
         _: atom <- answer_is(answer);
         _: atom <- space();
-        _: atom <- show_1568(rx, ct, 1568 * shown, 0);
+        _: atom <- show_1568((rx, ct), 1568 * shown, 0);
         _: atom <- space();
-        _: atom <- show_32(rs, ss, 32 * shown, 0);
+        _: atom <- show_32((rs, ss), 32 * shown, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -428,13 +428,13 @@ fn encap(what: string, id: string, ek_hex: string, m_hex: string, shown: int64) 
 // answer says so.
 fn decap(what: string, id: string, dk_hex: string, c_hex: string, shown: int64) -> atom {{
     sequence proc[mem(normal)]
-{alloc("LK", "rk", "dk", 3168)}{alloc("LX", "rx", "ct", 1568)}{alloc("LS", "rs", "ss", 32)}        _: atom <- load_3168(rk, dk, dk_hex, 3168, 0);
-        _: atom <- load_1568(rx, ct, c_hex, length_bytes(c_hex) / 2, 0);
-        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
+{alloc("LK", "rk", "dk", 3168)}{alloc("LX", "rx", "ct", 1568)}{alloc("LS", "rs", "ss", 32)}        _: atom <- load_3168((rk, dk), dk_hex, 3168, 0);
+        _: atom <- load_1568((rx, ct), c_hex, length_bytes(c_hex) / 2, 0);
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
         _: atom <- line(what, id);
         _: atom <- answer_is(answer);
         _: atom <- space();
-        _: atom <- show_32(rs, ss, 32 * shown, 0);
+        _: atom <- show_32((rs, ss), 32 * shown, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -482,12 +482,12 @@ fn with_byte(v: int64, after: List[int64, mem(normal)]) -> List[int64, mem(norma
 // ML-DSA.KeyGen_internal(seed): the public key and the private key.
 fn keygen(id: string, seed_hex: string) -> atom {{
     sequence proc[mem(normal)]
-{alloc("LD", "rd", "seed", 32)}{alloc("LP", "rp", "pk", 2592)}{alloc("LK", "rk", "sk", 4896)}        _: atom <- load_32(rd, seed, seed_hex, 32, 0);
-        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
+{alloc("LD", "rd", "seed", 32)}{alloc("LP", "rp", "pk", 2592)}{alloc("LK", "rk", "sk", 4896)}        _: atom <- load_32((rd, seed), seed_hex, 32, 0);
+        _: atom <- pqc_mldsa87@keygen_from_seed((rd, seed), (rp, pk), (rk, sk));
         _: atom <- line("mldsa_keygen", id);
-        _: atom <- show_2592(rp, pk, 2592, 0);
+        _: atom <- show_2592((rp, pk), 2592, 0);
         _: atom <- space();
-        _: atom <- show_4896(rk, sk, 4896, 0);
+        _: atom <- show_4896((rk, sk), 4896, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -498,13 +498,13 @@ fn keygen(id: string, seed_hex: string) -> atom {{
 fn siggen(id: string, sk_hex: string, msg_hex: string, context_hex: string) -> atom {{
     sequence proc[mem(normal)]
 {alloc("LK", "rk", "sk", 4896)}        msg_n: int64 <- length_bytes(msg_hex) / 2;
-{alloc("LM", "rm", "msg", "msg_n")}{alloc("LG", "rg", "sig", 4627)}        _: atom <- load_4896(rk, sk, sk_hex, 4896, 0);
-        _: atom <- load_msg(rm, msg_n, msg, msg_hex, msg_n, 0);
-        answer: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, bytes_from_hex(context_hex), rg, sig);
+{alloc("LM", "rm", "msg", "msg_n")}{alloc("LG", "rg", "sig", 4627)}        _: atom <- load_4896((rk, sk), sk_hex, 4896, 0);
+        _: atom <- load_msg(msg_n, (rm, msg), msg_hex, msg_n, 0);
+        answer: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic((rk, sk), msg_n, (rm, msg), bytes_from_hex(context_hex), (rg, sig));
         _: atom <- line("mldsa_siggen", id);
         _: atom <- answer_is(answer);
         _: atom <- space();
-        _: atom <- show_4627(rg, sig, 4627, 0);
+        _: atom <- show_4627((rg, sig), 4627, 0);
         _: atom <- end_line()
     produces
         pure :pqc_done
@@ -515,10 +515,10 @@ fn siggen(id: string, sk_hex: string, msg_hex: string, context_hex: string) -> a
 fn sigver(id: string, pk_hex: string, msg_hex: string, context_hex: string, sig_hex: string) -> atom {{
     sequence proc[mem(normal)]
 {alloc("LP", "rp", "pk", 2592)}        msg_n: int64 <- length_bytes(msg_hex) / 2;
-{alloc("LM", "rm", "msg", "msg_n")}{alloc("LG", "rg", "sig", 4627)}        _: atom <- load_2592(rp, pk, pk_hex, 2592, 0);
-        _: atom <- load_msg(rm, msg_n, msg, msg_hex, msg_n, 0);
-        _: atom <- load_4627(rg, sig, sig_hex, 4627, 0);
-        answer: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, bytes_from_hex(context_hex), rg, sig);
+{alloc("LM", "rm", "msg", "msg_n")}{alloc("LG", "rg", "sig", 4627)}        _: atom <- load_2592((rp, pk), pk_hex, 2592, 0);
+        _: atom <- load_msg(msg_n, (rm, msg), msg_hex, msg_n, 0);
+        _: atom <- load_4627((rg, sig), sig_hex, 4627, 0);
+        answer: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), bytes_from_hex(context_hex), (rg, sig));
         _: atom <- line("mldsa_sigver", id);
         _: atom <- answer_is(answer);
         _: atom <- end_line()
@@ -544,11 +544,11 @@ fn sigver(id: string, pub_hex: string, msg_hex: string, sig_hex: string) -> atom
     sequence proc[mem(normal)]
 {alloc("LP", "rp", "pub", 52)}        sig_n: int64 <- length_bytes(sig_hex) / 2;
 {alloc("LS", "rs", "sig", "sig_n")}        msg_n: int64 <- length_bytes(msg_hex) / 2;
-{alloc("LM", "rm", "msg", "msg_n")}        _: atom <- load_52(rp, pub, pub_hex, 52, 0);
-        _: atom <- load_sig(rs, sig_n, sig, sig_hex, sig_n, 0);
-        _: atom <- load_msg(rm, msg_n, msg, msg_hex, msg_n, 0);
+{alloc("LM", "rm", "msg", "msg_n")}        _: atom <- load_52((rp, pub), pub_hex, 52, 0);
+        _: atom <- load_sig(sig_n, (rs, sig), sig_hex, sig_n, 0);
+        _: atom <- load_msg(msg_n, (rm, msg), msg_hex, msg_n, 0);
         _: atom <- line("lms_sigver", id);
-        _: atom <- verdict(pqc_lms@verify_n24(rp, pub, rs, sig_n, sig, rm, msg_n, msg));
+        _: atom <- verdict(pqc_lms@verify_n24((rp, pub), sig_n, (rs, sig), msg_n, (rm, msg)));
         _: atom <- end_line()
     produces
         pure :pqc_done

@@ -620,8 +620,8 @@ fn key_checked(key: string) -> atom {
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_strings@load_ek1568(re, ek, key, 0);
-        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key(re, ek)
+        _: atom <- pqc_strings@load_ek1568((re, ek), key, 0);
+        answer: :pqc_done | :pqc_mlkem_bad_encapsulation_key <- pqc_mlkem1024@check_encapsulation_key((re, ek))
     produces
         pure answer
     end
@@ -763,16 +763,16 @@ fn decapsulated(dk_text: string, ct_text: string) -> { answer: atom, secret: str
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
-        _: atom <- pqc_strings@load_dk3168(rk, dk, dk_text, 0);
+        _: atom <- pqc_strings@load_dk3168((rk, dk), dk_text, 0);
         LX: lifetime <- fresh_lifetime();
         rx: region(LX, normal) <- alloc_region(normal);
         ct: buf(LX, normal, uint8, 1568) <- alloc_buf(rx, 1568);
-        _: atom <- pqc_strings@load_ct1568(rx, ct, ct_text, 0);
+        _: atom <- pqc_strings@load_ct1568((rx, ct), ct_text, 0);
         LS: lifetime <- fresh_lifetime();
         rs: region(LS, normal) <- alloc_region(normal);
         ss: buf(LS, normal, uint8, 32) <- alloc_buf(rs, 32);
-        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps(rk, dk, rx, ct, rs, ss);
-        secret: string <- pqc_strings@text_of_ss32(rs, ss);
+        answer: :pqc_done | :pqc_mlkem_bad_decapsulation_key <- pqc_mlkem1024@decaps((rk, dk), (rx, ct), (rs, ss));
+        secret: string <- pqc_strings@text_of_ss32((rs, ss));
         _: atom <- zeroize(rk, dk);
         _: atom <- zeroize(rs, ss)
     produces
@@ -826,10 +826,10 @@ fn new_identity() -> { secret: string, ek: string } {
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
-        parts: List[string, mem(normal)] <- [pqc_strings@text_of_out64(ro, seed_copy), pqc_strings@text_of_key32(rk, seec)];
+        _: atom <- pqc_mlkem1024@keygen_from_seed((rd, seed), (re, ek), (rk, dk));
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_out64((ro, seed_copy)), pqc_strings@text_of_key32((rk, seec))];
         secret: string <- join_bytes(parts);
-        public: string <- pqc_strings@text_of_ek1568(re, ek);
+        public: string <- pqc_strings@text_of_ek1568((re, ek));
         _: atom <- zeroize(rd, seed);
         _: atom <- zeroize(ro, seed_copy);
         _: atom <- zeroize(rk, dk);
@@ -848,20 +848,20 @@ fn identity_of(secret: string) -> string {
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         given: buf(LK, normal, uint8, 64) <- alloc_buf(rk, 64);
-        _: atom <- pqc_strings@load_key64(rk, given, secret, 0);
+        _: atom <- pqc_strings@load_key64((rk, given), secret, 0);
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         seed: buf(LD, normal, uint8, 64) <- alloc_buf(rd, 64);
         _: atom <- copy_buf(seed, given);
         _: atom <- zeroize(rk, given);
         seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- pqc_strings@load_key32(rk, seec, secret, 64);
+        _: atom <- pqc_strings@load_key32((rk, seec), secret, 64);
         dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
-        parts: List[string, mem(normal)] <- [pqc_strings@text_of_dk3168(rk, dk), pqc_strings@text_of_key32(rk, seec)];
+        _: atom <- pqc_mlkem1024@keygen_from_seed((rd, seed), (re, ek), (rk, dk));
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_dk3168((rk, dk)), pqc_strings@text_of_key32((rk, seec))];
         identity: string <- tagged(1, join_bytes(parts));
         _: atom <- zeroize(rd, seed);
         _: atom <- zeroize(rk, dk);
@@ -873,44 +873,45 @@ fn identity_of(secret: string) -> string {
 
 // A handshake state begun from an identity: its keys, the peer's long-term key when one is given (1568 bytes;
 // none for the responder of pqIK), the prologue, the pattern and the role.
-fn prepared(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), identity: string, peer: string, prologue: string, pattern: :pqc_noise_pqkk | :pqc_noise_pqik, role: :pqc_noise_initiator | :pqc_noise_responder) -> atom {
+fn prepared(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), identity: string, peer: string, prologue: string, pattern: :pqc_noise_pqkk | :pqc_noise_pqik, role: :pqc_noise_initiator | :pqc_noise_responder) -> atom {
     sequence proc[mem(normal)]
+        (rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) <- hs_p;
         _: atom <- zeroize(rh, hs);
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
         seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
-        _: atom <- pqc_strings@load_dk3168(rk, dk, identity, 1);
-        _: atom <- pqc_strings@load_key32(rk, seec, identity, 3169);
-        _: atom <- pqc_pqnoise@set_identity(rh, hs, rk, dk, seec);
+        _: atom <- pqc_strings@load_dk3168((rk, dk), identity, 1);
+        _: atom <- pqc_strings@load_key32((rk, seec), identity, 3169);
+        _: atom <- pqc_pqnoise@set_identity(hs_p, (rk, dk), (rk, seec));
         _: atom <- zeroize(rk, dk);
         _: atom <- zeroize(rk, seec);
-        _: atom <- peer_set(rh, hs, peer);
+        _: atom <- peer_set(hs_p, peer);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(prologue);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, prologue, 0);
-        _: atom <- pqc_pqnoise@begin(rh, hs, pattern, role, rm, msg_n, msg)
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), prologue, 0);
+        _: atom <- pqc_pqnoise@begin(hs_p, pattern, role, msg_n, (rm, msg))
     produces
         pure :pqc_done
     end
 }
 
-fn peer_set(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), peer: string) -> atom {
+fn peer_set(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), peer: string) -> atom {
     case length_bytes(peer) == 1568 of {
-        true -> peer_loaded(rh, hs, peer);
+        true -> peer_loaded(hs_p, peer);
         false -> :pqc_done
     }
 }
 
-fn peer_loaded(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), peer: string) -> atom {
+fn peer_loaded(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), peer: string) -> atom {
     sequence proc[mem(normal)]
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_strings@load_ek1568(re, ek, peer, 0);
-        _: atom <- pqc_pqnoise@set_peer(rh, hs, re, ek)
+        _: atom <- pqc_strings@load_ek1568((re, ek), peer, 0);
+        _: atom <- pqc_pqnoise@set_peer(hs_p, (re, ek))
     produces
         pure :pqc_done
     end
@@ -936,9 +937,9 @@ fn started(identity: string, request: { op: atom, id: int64, reply_to: atom, rep
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
-        _: atom <- prepared(rh, hs, identity, request.key, request.info, pattern, initiator());
-        sent: { answer: atom, data: string } <- wrote_1(rh, hs, request.data);
-        entry: string <- handshake_entry(sent.answer == :pqc_done, rh, hs);
+        _: atom <- prepared((rh, hs), identity, request.key, request.info, pattern, initiator());
+        sent: { answer: atom, data: string } <- wrote_1((rh, hs), request.data);
+        entry: string <- handshake_entry(sent.answer == :pqc_done, (rh, hs));
         _: atom <- zeroize(rh, hs)
     produces
         pure { answer: sent.answer, data: sent.data, key: "", info: "", entry: entry }
@@ -947,17 +948,17 @@ fn started(identity: string, request: { op: atom, id: int64, reply_to: atom, rep
 
 // Message 1 with this payload, written from the handshake. The buffer of the message is this function's, so its
 // memory is free again when the message has been made a string.
-fn wrote_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), payload: string) -> { answer: atom, data: string } {
+fn wrote_1(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), payload: string) -> { answer: atom, data: string } {
     sequence proc[mem(normal)]
-        at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
+        at: int64 <- pqc_pqnoise@payload_at_1(hs_p);
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- at + length_bytes(payload) + 16;
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- pqc_strings@place_wire(rw, wire_n, wire, payload, at);
-        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_1(rh, hs, rw, wire_n, wire);
-        message: string <- message_if_done(answer == :pqc_done, rw, wire_n, wire);
+        _: atom <- pqc_strings@place_wire(wire_n, (rw, wire), payload, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_1(hs_p, wire_n, (rw, wire));
+        message: string <- message_if_done(answer == :pqc_done, wire_n, (rw, wire));
         _: atom <- zeroize(rw, wire)
     produces
         pure { answer: answer, data: message }
@@ -965,18 +966,18 @@ fn wrote_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), payload: st
 }
 
 // A handshake message that was written, as a string; nothing when it was not written.
-fn message_if_done(wanted: boolean, rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)) -> string {
+fn message_if_done(wanted: boolean, wire_n: int64, wire_p: (region(LW, normal), buf(LW, normal, uint8, wire_n))) -> string {
     case wanted of {
-        true -> pqc_strings@text_of_wire(rw, wire_n, wire);
+        true -> pqc_strings@text_of_wire(wire_n, wire_p);
         false -> ""
     }
 }
 
 // The table entry of a handshake: 2, then the handshake state. It is made only for a handshake that will be kept,
 // and made directly from the buffer (pqc_strings@entry_of_hs), with no other copy of the state on the way.
-fn handshake_entry(wanted: boolean, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+fn handshake_entry(wanted: boolean, hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112))) -> string {
     case wanted of {
-        true -> pqc_strings@entry_of_hs(rh, hs, 2);
+        true -> pqc_strings@entry_of_hs(hs_p, 2);
         false -> ""
     }
 }
@@ -988,10 +989,10 @@ fn accepted(identity: string, peer: string, request: { op: atom, id: int64, repl
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
-        _: atom <- prepared(rh, hs, identity, peer, request.info, pattern, responder());
-        got: { answer: atom, data: string } <- read_1(rh, hs, request.data);
-        carried: string <- carried_key(got.answer == :pqc_done and length_bytes(peer) == 0, rh, hs);
-        entry: string <- handshake_entry(got.answer == :pqc_done, rh, hs);
+        _: atom <- prepared((rh, hs), identity, peer, request.info, pattern, responder());
+        got: { answer: atom, data: string } <- read_1((rh, hs), request.data);
+        carried: string <- carried_key(got.answer == :pqc_done and length_bytes(peer) == 0, (rh, hs));
+        entry: string <- handshake_entry(got.answer == :pqc_done, (rh, hs));
         _: atom <- zeroize(rh, hs)
     produces
         pure { answer: unauthenticated(got.answer), data: got.data, key: carried, info: "", entry: entry }
@@ -1000,16 +1001,16 @@ fn accepted(identity: string, peer: string, request: { op: atom, id: int64, repl
 
 // Message 1 read into the handshake: the answer of pqc_pqnoise and, when it is :pqc_done, the payload. The buffer
 // of the message is this function's.
-fn read_1(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), message: string) -> { answer: atom, data: string } {
+fn read_1(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), message: string) -> { answer: atom, data: string } {
     sequence proc[mem(normal)]
-        at: int64 <- pqc_pqnoise@payload_at_1(rh, hs);
+        at: int64 <- pqc_pqnoise@payload_at_1(hs_p);
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- length_bytes(message);
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
-        _: atom <- pqc_strings@load_wire(rw, wire_n, wire, message, 0);
-        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_1(rh, hs, rw, wire_n, wire);
-        payload: string <- payload_of(answer == :pqc_done, rw, wire_n, wire, at);
+        _: atom <- pqc_strings@load_wire(wire_n, (rw, wire), message, 0);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_1(hs_p, wire_n, (rw, wire));
+        payload: string <- payload_of(answer == :pqc_done, wire_n, (rw, wire), at);
         _: atom <- zeroize(rw, wire)
     produces
         pure { answer: answer, data: payload }
@@ -1024,27 +1025,27 @@ fn unauthenticated(answer: atom) -> atom {
 }
 
 // The payload of a handshake message that was read: the bytes from `at` to the last tag.
-fn payload_of(wanted: boolean, rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n), at: int64) -> string {
+fn payload_of(wanted: boolean, wire_n: int64, wire_p: (region(LW, normal), buf(LW, normal, uint8, wire_n)), at: int64) -> string {
     case wanted of {
-        true -> pqc_strings@text_of_wire_part(rw, wire_n, wire, at, (wire_n - at) - 16);
+        true -> pqc_strings@text_of_wire_part(wire_n, wire_p, at, (wire_n - at) - 16);
         false -> ""
     }
 }
 
-fn carried_key(wanted: boolean, rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+fn carried_key(wanted: boolean, hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112))) -> string {
     case wanted of {
-        true -> peer_key(rh, hs);
+        true -> peer_key(hs_p);
         false -> ""
     }
 }
 
-fn peer_key(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string {
+fn peer_key(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112))) -> string {
     sequence proc[mem(normal)]
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_pqnoise@peer_static(rh, hs, re, ek);
-        text: string <- pqc_strings@text_of_ek1568(re, ek)
+        _: atom <- pqc_pqnoise@peer_static(hs_p, (re, ek));
+        text: string <- pqc_strings@text_of_ek1568((re, ek))
     produces
         pure text
     end
@@ -1052,19 +1053,19 @@ fn peer_key(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> string 
 
 // The session a finished handshake splits into, as an entry, and the handshake hash. When the handshake is not
 // finished there is no session: split refuses, and the entry made here is not kept.
-fn session_from(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112)) -> { entry: string, hash: string } {
+fn session_from(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112))) -> { entry: string, hash: string } {
     sequence proc[mem(normal)]
         LZ: lifetime <- fresh_lifetime();
         rz: region(LZ, normal) <- alloc_region(normal);
         cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
         _: atom <- zeroize(rz, cs);
-        _: :pqc_done | :pqc_noise_out_of_turn <- pqc_pqnoise@split(rh, hs, rz, cs);
+        _: :pqc_done | :pqc_noise_out_of_turn <- pqc_pqnoise@split(hs_p, (rz, cs));
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_pqnoise@handshake_hash(rz, cs, ro, out);
-        entry: string <- tagged(3, pqc_strings@text_of_cs(rz, cs));
-        hash: string <- pqc_strings@text_of_out64(ro, out);
+        _: atom <- pqc_pqnoise@handshake_hash((rz, cs), (ro, out));
+        entry: string <- tagged(3, pqc_strings@text_of_cs((rz, cs)));
+        hash: string <- pqc_strings@text_of_out64((ro, out));
         _: atom <- zeroize(rz, cs)
     produces
         pure { entry: entry, hash: hash }
@@ -1077,9 +1078,9 @@ fn answered(handshake: string, payload: string) -> { answer: atom, data: string,
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
-        _: atom <- pqc_strings@load_hs(rh, hs, handshake, 1);
-        sent: { answer: atom, data: string } <- wrote_2(rh, hs, payload);
-        session: { entry: string, hash: string } <- session_from(rh, hs);
+        _: atom <- pqc_strings@load_hs((rh, hs), handshake, 1);
+        sent: { answer: atom, data: string } <- wrote_2((rh, hs), payload);
+        session: { entry: string, hash: string } <- session_from((rh, hs));
         _: atom <- zeroize(rh, hs)
     produces
         pure { answer: unauthenticated(sent.answer), data: sent.data, key: "", info: session.hash, entry: session.entry }
@@ -1087,7 +1088,7 @@ fn answered(handshake: string, payload: string) -> { answer: atom, data: string,
 }
 
 // Message 2 with this payload, written from the handshake. The buffer of the message is this function's.
-fn wrote_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), payload: string) -> { answer: atom, data: string } {
+fn wrote_2(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), payload: string) -> { answer: atom, data: string } {
     sequence proc[mem(normal)]
         at: int64 <- pqc_pqnoise@payload_at_2();
         LW: lifetime <- fresh_lifetime();
@@ -1095,9 +1096,9 @@ fn wrote_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), payload: st
         wire_n: int64 <- at + length_bytes(payload) + 16;
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- pqc_strings@place_wire(rw, wire_n, wire, payload, at);
-        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_2(rh, hs, rw, wire_n, wire);
-        message: string <- message_if_done(answer == :pqc_done, rw, wire_n, wire);
+        _: atom <- pqc_strings@place_wire(wire_n, (rw, wire), payload, at);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_mlkem_bad_encapsulation_key <- pqc_pqnoise@write_2(hs_p, wire_n, (rw, wire));
+        message: string <- message_if_done(answer == :pqc_done, wire_n, (rw, wire));
         _: atom <- zeroize(rw, wire)
     produces
         pure { answer: answer, data: message }
@@ -1110,9 +1111,9 @@ fn finished(handshake: string, message: string) -> { answer: atom, data: string,
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         hs: buf(LH, normal, uint8, 8112) <- alloc_buf(rh, 8112);
-        _: atom <- pqc_strings@load_hs(rh, hs, handshake, 1);
-        got: { answer: atom, data: string } <- read_2(rh, hs, message);
-        session: { entry: string, hash: string } <- session_from(rh, hs);
+        _: atom <- pqc_strings@load_hs((rh, hs), handshake, 1);
+        got: { answer: atom, data: string } <- read_2((rh, hs), message);
+        session: { entry: string, hash: string } <- session_from((rh, hs));
         _: atom <- zeroize(rh, hs)
     produces
         pure { answer: got.answer, data: got.data, key: "", info: session.hash, entry: session.entry }
@@ -1121,15 +1122,15 @@ fn finished(handshake: string, message: string) -> { answer: atom, data: string,
 
 // Message 2 read into the handshake: the answer of pqc_pqnoise and, when it is :pqc_done, the payload. The buffer
 // of the message is this function's.
-fn read_2(rh: region(LH, normal), hs: buf(LH, normal, uint8, 8112), message: string) -> { answer: atom, data: string } {
+fn read_2(hs_p: (region(LH, normal), buf(LH, normal, uint8, 8112)), message: string) -> { answer: atom, data: string } {
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- length_bytes(message);
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
-        _: atom <- pqc_strings@load_wire(rw, wire_n, wire, message, 0);
-        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_2(rh, hs, rw, wire_n, wire);
-        payload: string <- payload_of(answer == :pqc_done, rw, wire_n, wire, pqc_pqnoise@payload_at_2());
+        _: atom <- pqc_strings@load_wire(wire_n, (rw, wire), message, 0);
+        answer: :pqc_done | :pqc_noise_out_of_turn | :pqc_noise_bad_message_length | :pqc_noise_message_too_long | :pqc_gcm_tag_mismatch | :pqc_mlkem_bad_decapsulation_key <- pqc_pqnoise@read_2(hs_p, wire_n, (rw, wire));
+        payload: string <- payload_of(answer == :pqc_done, wire_n, (rw, wire), pqc_pqnoise@payload_at_2());
         _: atom <- zeroize(rw, wire)
     produces
         pure { answer: answer, data: payload }
@@ -1143,20 +1144,20 @@ fn sealed(session: string, plaintext: string) -> { answer: atom, data: string, k
         LZ: lifetime <- fresh_lifetime();
         rz: region(LZ, normal) <- alloc_region(normal);
         cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
-        _: atom <- pqc_strings@load_cs(rz, cs, session, 1);
+        _: atom <- pqc_strings@load_cs((rz, cs), session, 1);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(plaintext);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, plaintext, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), plaintext, 0);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        answer: :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@seal(rz, cs, rm, msg_n, msg, rt, tag);
-        parts: List[string, mem(normal)] <- [pqc_strings@text_of_msg(rm, msg_n, msg), pqc_strings@text_of_tag16(rt, tag)];
+        answer: :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@seal((rz, cs), msg_n, (rm, msg), (rt, tag));
+        parts: List[string, mem(normal)] <- [pqc_strings@text_of_msg(msg_n, (rm, msg)), pqc_strings@text_of_tag16((rt, tag))];
         message: string <- join_bytes(parts);
-        entry: string <- tagged(3, pqc_strings@text_of_cs(rz, cs));
-        authenticated: boolean <- pqc_pqnoise@peer_authenticated(rz, cs);
+        entry: string <- tagged(3, pqc_strings@text_of_cs((rz, cs)));
+        authenticated: boolean <- pqc_pqnoise@peer_authenticated((rz, cs));
         _: atom <- zeroize(rz, cs);
         _: atom <- zeroize(rm, msg)
     produces
@@ -1187,19 +1188,19 @@ fn opened(session: string, message: string) -> { answer: atom, data: string, key
         LZ: lifetime <- fresh_lifetime();
         rz: region(LZ, normal) <- alloc_region(normal);
         cs: buf(LZ, normal, uint8, 152) <- alloc_buf(rz, 152);
-        _: atom <- pqc_strings@load_cs(rz, cs, session, 1);
+        _: atom <- pqc_strings@load_cs((rz, cs), session, 1);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(message) - 16;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), message, 0);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        _: atom <- pqc_strings@load_tag16(rt, tag, message, msg_n);
-        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@open(rz, cs, rm, msg_n, msg, rt, tag);
-        plaintext: string <- plaintext_if(answer == :pqc_done, rm, msg_n, msg);
-        entry: string <- tagged(3, pqc_strings@text_of_cs(rz, cs));
+        _: atom <- pqc_strings@load_tag16((rt, tag), message, msg_n);
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@open((rz, cs), msg_n, (rm, msg), (rt, tag));
+        plaintext: string <- plaintext_if(answer == :pqc_done, msg_n, (rm, msg));
+        entry: string <- tagged(3, pqc_strings@text_of_cs((rz, cs)));
         _: atom <- zeroize(rz, cs);
         _: atom <- zeroize(rm, msg)
     produces
@@ -1207,9 +1208,9 @@ fn opened(session: string, message: string) -> { answer: atom, data: string, key
     end
 }
 
-fn plaintext_if(wanted: boolean, rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> string {
+fn plaintext_if(wanted: boolean, msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> string {
     case wanted of {
-        true -> pqc_strings@text_of_msg(rm, msg_n, msg);
+        true -> pqc_strings@text_of_msg(msg_n, msg_p);
         false -> ""
     }
 }

@@ -62,83 +62,89 @@ fn print_byte(b: uint8) -> int64 {
     end
 }
 
-fn hex_2592(r: region(L, normal), o: buf(L, normal, uint8, 2592), i: int64) -> atom {
+fn hex_2592(o_p: (region(L, normal), buf(L, normal, uint8, 2592)), i: int64) -> atom {
     case i >= 2592 of {
         true -> :pqc_done;
-        false -> hex_2592(r, o, i + print_byte(byte_2592(r, o, i)))
+        false -> hex_2592(o_p, i + print_byte(byte_2592(o_p, i)))
     }
 }
 
-fn byte_2592(r: region(L, normal), o: buf(L, normal, uint8, 2592), i: int64) -> uint8 {
+fn byte_2592(o_p: (region(L, normal), buf(L, normal, uint8, 2592)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 2592)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
     end
 }
 
-fn hex_4896(r: region(L, normal), o: buf(L, normal, uint8, 4896), i: int64) -> atom {
+fn hex_4896(o_p: (region(L, normal), buf(L, normal, uint8, 4896)), i: int64) -> atom {
     case i >= 4896 of {
         true -> :pqc_done;
-        false -> hex_4896(r, o, i + print_byte(byte_4896(r, o, i)))
+        false -> hex_4896(o_p, i + print_byte(byte_4896(o_p, i)))
     }
 }
 
-fn byte_4896(r: region(L, normal), o: buf(L, normal, uint8, 4896), i: int64) -> uint8 {
+fn byte_4896(o_p: (region(L, normal), buf(L, normal, uint8, 4896)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 4896)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
     end
 }
 
-fn hex_4627(r: region(L, normal), o: buf(L, normal, uint8, 4627), i: int64) -> atom {
+fn hex_4627(o_p: (region(L, normal), buf(L, normal, uint8, 4627)), i: int64) -> atom {
     case i >= 4627 of {
         true -> :pqc_done;
-        false -> hex_4627(r, o, i + print_byte(byte_4627(r, o, i)))
+        false -> hex_4627(o_p, i + print_byte(byte_4627(o_p, i)))
     }
 }
 
-fn byte_4627(r: region(L, normal), o: buf(L, normal, uint8, 4627), i: int64) -> uint8 {
+fn byte_4627(o_p: (region(L, normal), buf(L, normal, uint8, 4627)), i: int64) -> uint8 {
     sequence proc[mem(normal)]
+        (_: region(L, normal), o: buf(L, normal, uint8, 4627)) <- o_p;
         v: uint8 <- read_buf(o, i)
     produces
         pure v
     end
 }
 
-fn fill_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 32), step: int64, i: int64) -> atom {
+fn fill_seed(seed_p: (region(LD, normal), buf(LD, normal, uint8, 32)), step: int64, i: int64) -> atom {
     case i >= 32 of {
         true -> :pqc_done;
-        false -> fill_seed(rd, seed, step, i + put_seed(rd, seed, i, pqc_numbers@u8_of((step * i + 1) % 256)))
+        false -> fill_seed(seed_p, step, i + put_seed(seed_p, i, pqc_numbers@u8_of((step * i + 1) % 256)))
     }
 }
 
-fn put_seed(rd: region(LD, normal), seed: buf(LD, normal, uint8, 32), i: int64, v: uint8) -> int64 {
+fn put_seed(seed_p: (region(LD, normal), buf(LD, normal, uint8, 32)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LD, normal), seed: buf(LD, normal, uint8, 32)) <- seed_p;
         _: atom <- write_buf(seed, i, v)
     produces
         pure 1
     end
 }
 
-fn fill_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64) -> atom {
+fn fill_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64) -> atom {
     case i >= msg_n of {
         true -> :pqc_done;
-        false -> fill_msg(rm, msg_n, msg, i + put_msg(rm, msg_n, msg, i, pqc_numbers@u8_of((7 * i + 3) % 256)))
+        false -> fill_msg(msg_n, msg_p, i + put_msg(msg_n, msg_p, i, pqc_numbers@u8_of((7 * i + 3) % 256)))
     }
 }
 
-fn put_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), i: int64, v: uint8) -> int64 {
+fn put_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), i: int64, v: uint8) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, i, v)
     produces
         pure 1
     end
 }
 
-fn flip_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), at: int64) -> atom {
+fn flip_sig(sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), at: int64) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) <- sig_p;
         _: atom <- write_buf(sig, at, read_buf(sig, at) bxor 1)
     produces
         pure :pqc_done
@@ -146,15 +152,16 @@ fn flip_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), at: int64
 }
 
 // Flips one bit of the first byte of a message that has one.
-fn flip_msg(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+fn flip_msg(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {
     case msg_n of {
         0 -> :pqc_done;
-        _: int64 -> flip_first(rm, msg_n, msg)
+        _: int64 -> flip_first(msg_n, msg_p)
     }
 }
 
-fn flip_first(rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)) -> atom {
+fn flip_first(msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LM, normal), msg: buf(LM, normal, uint8, msg_n)) <- msg_p;
         _: atom <- write_buf(msg, 0, read_buf(msg, 0) bxor 1)
     produces
         pure :pqc_done
@@ -208,16 +215,18 @@ fn one_more(after: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
 // a second encoding of a valid signature. Each change below alters only the hints of a valid signature, and the
 // signature must then be refused.
 
-fn sig_at(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64) -> int64 {
+fn sig_at(sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), i: int64) -> int64 {
     sequence proc[mem(normal)]
+        (_: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) <- sig_p;
         v: uint8 <- read_buf(sig, i)
     produces
         pure pqc_numbers@int_of_u8(v)
     end
 }
 
-fn set_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64, v: int64) -> atom {
+fn set_sig(sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), i: int64, v: int64) -> atom {
     sequence proc[mem(normal)]
+        (_: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) <- sig_p;
         _: atom <- write_buf(sig, i, pqc_numbers@u8_of(v))
     produces
         pure :pqc_done
@@ -226,12 +235,12 @@ fn set_sig(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), i: int64, 
 
 // The index of the first position of the first row that has two hints or more. `first` is the number of
 // positions used before `row`. The test's signatures all have such a row: expected.py checks that.
-fn first_pair(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), row: int64, first: int64) -> int64 {
+fn first_pair(sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), row: int64, first: int64) -> int64 {
     case row >= 8 of {
         true -> 0;
-        false -> case sig_at(rg, sig, 4619 + row) - first >= 2 of {
+        false -> case sig_at(sig_p, 4619 + row) - first >= 2 of {
             true -> first;
-            false -> first_pair(rg, sig, row + 1, sig_at(rg, sig, 4619 + row))
+            false -> first_pair(sig_p, row + 1, sig_at(sig_p, 4619 + row))
         }
     }
 }
@@ -242,28 +251,28 @@ fn one_byte(at: int64, v: int64) -> { a: int64, av: int64, b: int64, bv: int64 }
 }
 
 // The first two positions of a row exchanged: the same hints, out of order.
-fn swapped(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) -> { a: int64, av: int64, b: int64, bv: int64 } {
-    p: int64 <- first_pair(rg, sig, 0, 0);
-    { a: 4544 + p, av: sig_at(rg, sig, 4545 + p), b: 4545 + p, bv: sig_at(rg, sig, 4544 + p) }
+fn swapped(sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627))) -> { a: int64, av: int64, b: int64, bv: int64 } {
+    p: int64 <- first_pair(sig_p, 0, 0);
+    { a: 4544 + p, av: sig_at(sig_p, 4545 + p), b: 4545 + p, bv: sig_at(sig_p, 4544 + p) }
 }
 
 // The second position of a row made equal to the first.
-fn repeated(rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627)) -> { a: int64, av: int64, b: int64, bv: int64 } {
-    p: int64 <- first_pair(rg, sig, 0, 0);
-    one_byte(4545 + p, sig_at(rg, sig, 4544 + p))
+fn repeated(sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627))) -> { a: int64, av: int64, b: int64, bv: int64 } {
+    p: int64 <- first_pair(sig_p, 0, 0);
+    one_byte(4545 + p, sig_at(sig_p, 4544 + p))
 }
 
 // Makes the change, prints the verdict on the changed signature, and puts the signature back.
-fn with_hints_changed(rp: region(LP, normal), pk: buf(LP, normal, uint8, 2592), rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n), rg: region(LG, normal), sig: buf(LG, normal, uint8, 4627), c: { a: int64, av: int64, b: int64, bv: int64 }) -> atom {
+fn with_hints_changed(pk_p: (region(LP, normal), buf(LP, normal, uint8, 2592)), msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n)), sig_p: (region(LG, normal), buf(LG, normal, uint8, 4627)), c: { a: int64, av: int64, b: int64, bv: int64 }) -> atom {
     sequence proc[device_io]
-        old_a: int64 <- sig_at(rg, sig, c.a);
-        old_b: int64 <- sig_at(rg, sig, c.b);
-        _: atom <- set_sig(rg, sig, c.a, c.av);
-        _: atom <- set_sig(rg, sig, c.b, c.bv);
-        verdict: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        old_a: int64 <- sig_at(sig_p, c.a);
+        old_b: int64 <- sig_at(sig_p, c.b);
+        _: atom <- set_sig(sig_p, c.a, c.av);
+        _: atom <- set_sig(sig_p, c.b, c.bv);
+        verdict: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(pk_p, msg_n, msg_p, "", sig_p);
         println(atom_name(verdict));
-        _: atom <- set_sig(rg, sig, c.b, old_b);
-        _: atom <- set_sig(rg, sig, c.a, old_a)
+        _: atom <- set_sig(sig_p, c.b, old_b);
+        _: atom <- set_sig(sig_p, c.a, old_a)
     produces
         pure :pqc_done
     end
@@ -276,12 +285,12 @@ fn one_case(step: int64, length: int64) -> atom {
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         seed: buf(LD, normal, uint8, 32) <- alloc_buf(rd, 32);
-        _: atom <- fill_seed(rd, seed, step, 0);
+        _: atom <- fill_seed((rd, seed), step, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, 0);
+        _: atom <- fill_msg(msg_n, (rm, msg), 0);
         LP: lifetime <- fresh_lifetime();
         rp: region(LP, normal) <- alloc_region(normal);
         pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
@@ -292,71 +301,71 @@ fn one_case(step: int64, length: int64) -> atom {
         rg: region(LG, normal) <- alloc_region(normal);
         sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
 
-        _: atom <- pqc_mldsa87@keygen_from_seed(rd, seed, rp, pk, rk, sk);
+        _: atom <- pqc_mldsa87@keygen_from_seed((rd, seed), (rp, pk), (rk, sk));
         _: atom <- label("keygen", step, length, " pk ");
-        _: atom <- hex_2592(rp, pk, 0);
+        _: atom <- hex_2592((rp, pk), 0);
         println("");
         _: atom <- label("keygen", step, length, " sk ");
-        _: atom <- hex_4896(rk, sk, 0);
+        _: atom <- hex_4896((rk, sk), 0);
         println("");
 
-        signed: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, "", rg, sig);
+        signed: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic((rk, sk), msg_n, (rm, msg), "", (rg, sig));
         _: atom <- label("sign", step, length, " ");
         print(atom_name(signed));
         print(" ");
-        _: atom <- hex_4627(rg, sig, 0);
+        _: atom <- hex_4627((rg, sig), 0);
         println("");
 
-        good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "", (rg, sig));
         _: atom <- label("verify", step, length, ": ");
         println(atom_name(good));
 
         _: atom <- label("verify", step, length, " with two hint positions swapped: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, swapped(rg, sig));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), swapped((rg, sig)));
         _: atom <- label("verify", step, length, " with a hint position repeated: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, repeated(rg, sig));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), repeated((rg, sig)));
         _: atom <- label("verify", step, length, " with the first unused hint position not zero: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4544 + sig_at(rg, sig, 4626), 1));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), one_byte(4544 + sig_at((rg, sig), 4626), 1));
         _: atom <- label("verify", step, length, " with the last hint position not zero: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4618, 200));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), one_byte(4618, 200));
         _: atom <- label("verify", step, length, " with a hint count of 76: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4626, 76));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), one_byte(4626, 76));
         _: atom <- label("verify", step, length, " with a hint count of 255: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4626, 255));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), one_byte(4626, 255));
         _: atom <- label("verify", step, length, " with a hint count above the next: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4619, sig_at(rg, sig, 4620) + 1));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), one_byte(4619, sig_at((rg, sig), 4620) + 1));
         _: atom <- label("verify", step, length, " with a hint moved to the next row: ");
-        _: atom <- with_hints_changed(rp, pk, rm, msg_n, msg, rg, sig, one_byte(4619, sig_at(rg, sig, 4619) - 1));
+        _: atom <- with_hints_changed((rp, pk), msg_n, (rm, msg), (rg, sig), one_byte(4619, sig_at((rg, sig), 4619) - 1));
 
-        other_context: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "other", rg, sig);
+        other_context: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "other", (rg, sig));
         _: atom <- label("verify", step, length, " under another context: ");
         println(atom_name(other_context));
 
-        _: atom <- flip_msg(rm, msg_n, msg);
-        other_message: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- flip_msg(msg_n, (rm, msg));
+        other_message: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "", (rg, sig));
         _: atom <- label("verify", step, length, " against an altered message: ");
         println(atom_name(other_message));
-        _: atom <- flip_msg(rm, msg_n, msg);
+        _: atom <- flip_msg(msg_n, (rm, msg));
 
-        _: atom <- flip_sig(rg, sig, 100);
-        altered: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- flip_sig((rg, sig), 100);
+        altered: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "", (rg, sig));
         _: atom <- label("verify", step, length, " an altered signature: ");
         println(atom_name(altered));
 
-        with_label: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, "label", rg, sig);
+        with_label: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic((rk, sk), msg_n, (rm, msg), "label", (rg, sig));
         _: atom <- label("sign", step, length, " with context label: ");
         print(atom_name(with_label));
         print(" ");
-        _: atom <- hex_4627(rg, sig, 0);
+        _: atom <- hex_4627((rg, sig), 0);
         println("");
-        labelled: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "label", rg, sig);
-        unlabelled: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        labelled: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "label", (rg, sig));
+        unlabelled: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "", (rg, sig));
         _: atom <- label("verify", step, length, " with context label: ");
         print(atom_name(labelled));
         print(", without it: ");
         println(atom_name(unlabelled));
 
-        too_long: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic(rk, sk, rm, msg_n, msg, letters(256), rg, sig);
+        too_long: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign_deterministic((rk, sk), msg_n, (rm, msg), letters(256), (rg, sig));
         _: atom <- label("sign", step, length, " with a context of 256 bytes: ");
         println(atom_name(too_long))
     produces
@@ -385,7 +394,7 @@ fn random_round_trip() -> atom {
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 40;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, 0);
+        _: atom <- fill_msg(msg_n, (rm, msg), 0);
         LP: lifetime <- fresh_lifetime();
         rp: region(LP, normal) <- alloc_region(normal);
         pk: buf(LP, normal, uint8, 2592) <- alloc_buf(rp, 2592);
@@ -395,9 +404,9 @@ fn random_round_trip() -> atom {
         LG: lifetime <- fresh_lifetime();
         rg: region(LG, normal) <- alloc_region(normal);
         sig: buf(LG, normal, uint8, 4627) <- alloc_buf(rg, 4627);
-        _: atom <- pqc_mldsa87@keygen(rp, pk, rk, sk);
-        signed: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign(rk, sk, rm, msg_n, msg, "", rg, sig);
-        good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify(rp, pk, rm, msg_n, msg, "", rg, sig);
+        _: atom <- pqc_mldsa87@keygen((rp, pk), (rk, sk));
+        signed: :pqc_done | :pqc_mldsa_context_too_long <- pqc_mldsa87@sign((rk, sk), msg_n, (rm, msg), "", (rg, sig));
+        good: :pqc_mldsa_valid | :pqc_mldsa_invalid <- pqc_mldsa87@verify((rp, pk), msg_n, (rm, msg), "", (rg, sig));
         print("random key pair, hedged signature: sign ");
         print(atom_name(signed));
         print(", verify ");

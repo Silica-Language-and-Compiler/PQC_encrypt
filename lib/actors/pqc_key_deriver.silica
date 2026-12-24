@@ -467,8 +467,8 @@ fn tags_equal(mine: string, theirs: string, n: int64) -> boolean {
         msg_n: int64 <- n;
         a: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         b: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, a, mine, 0);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, b, theirs, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, a), mine, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, b), theirs, 0);
         same: uint64 <- con_time_buf_eq(rm, a, b)
     produces
         pure same == 18446744073709551615
@@ -483,17 +483,17 @@ fn extract384(salt: string, ikm: string) -> string {
         rk: region(LK, normal) <- alloc_region(normal);
         key_n: int64 <- length_bytes(salt);
         key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
-        _: atom <- pqc_strings@load_key(rk, key_n, key, salt, 0);
+        _: atom <- pqc_strings@load_key(key_n, (rk, key), salt, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(ikm);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, ikm, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), ikm, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
-        _: atom <- pqc_hkdf@extract_sha384(rk, key_n, key, rm, msg_n, msg, ro, out);
-        prk: string <- pqc_strings@text_of_out48(ro, out);
+        _: atom <- pqc_hkdf@extract_sha384(key_n, (rk, key), msg_n, (rm, msg), (ro, out));
+        prk: string <- pqc_strings@text_of_out48((ro, out));
         _: atom <- zeroize(rm, msg);
         _: atom <- zeroize(ro, out)
     produces
@@ -506,18 +506,18 @@ fn expand384(prk: string, info_text: string, length: int64) -> { answer: atom, d
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key: buf(LK, normal, uint8, 48) <- alloc_buf(rk, 48);
-        _: atom <- pqc_strings@load_key48(rk, key, prk, 0);
+        _: atom <- pqc_strings@load_key48((rk, key), prk, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         info_n: int64 <- length_bytes(info_text);
         info: buf(LM, normal, uint8, info_n) <- alloc_buf(rm, info_n);
-        _: atom <- pqc_strings@load_info(rm, info_n, info, info_text, 0);
+        _: atom <- pqc_strings@load_info(info_n, (rm, info), info_text, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out_n: int64 <- length;
         out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
-        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf@expand_sha384(rk, key, rm, info_n, info, ro, out_n, out);
-        okm: string <- pqc_strings@text_of_out(ro, out_n, out);
+        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf@expand_sha384((rk, key), info_n, (rm, info), out_n, (ro, out));
+        okm: string <- pqc_strings@text_of_out(out_n, (ro, out));
         _: atom <- zeroize(rk, key);
         _: atom <- zeroize(ro, out)
     produces
@@ -531,17 +531,17 @@ fn hmac384(key_text: string, message: string) -> string {
         rk: region(LK, normal) <- alloc_region(normal);
         key_n: int64 <- length_bytes(key_text);
         key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
-        _: atom <- pqc_strings@load_key(rk, key_n, key, key_text, 0);
+        _: atom <- pqc_strings@load_key(key_n, (rk, key), key_text, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(message);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), message, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 48) <- alloc_buf(ro, 48);
-        _: atom <- pqc_hmac@hmac_sha384(rk, key_n, key, rm, msg_n, msg, ro, out);
-        tag: string <- pqc_strings@text_of_out48(ro, out);
+        _: atom <- pqc_hmac@hmac_sha384(key_n, (rk, key), msg_n, (rm, msg), (ro, out));
+        tag: string <- pqc_strings@text_of_out48((ro, out));
         _: atom <- zeroize(rk, key)
     produces
         pure tag
@@ -554,17 +554,17 @@ fn extract512(salt: string, ikm: string) -> string {
         rk: region(LK, normal) <- alloc_region(normal);
         key_n: int64 <- length_bytes(salt);
         key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
-        _: atom <- pqc_strings@load_key(rk, key_n, key, salt, 0);
+        _: atom <- pqc_strings@load_key(key_n, (rk, key), salt, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(ikm);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, ikm, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), ikm, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_hkdf@extract_sha512(rk, key_n, key, rm, msg_n, msg, ro, out);
-        prk: string <- pqc_strings@text_of_out64(ro, out);
+        _: atom <- pqc_hkdf@extract_sha512(key_n, (rk, key), msg_n, (rm, msg), (ro, out));
+        prk: string <- pqc_strings@text_of_out64((ro, out));
         _: atom <- zeroize(rm, msg);
         _: atom <- zeroize(ro, out)
     produces
@@ -577,18 +577,18 @@ fn expand512(prk: string, info_text: string, length: int64) -> { answer: atom, d
         LK: lifetime <- fresh_lifetime();
         rk: region(LK, normal) <- alloc_region(normal);
         key: buf(LK, normal, uint8, 64) <- alloc_buf(rk, 64);
-        _: atom <- pqc_strings@load_key64(rk, key, prk, 0);
+        _: atom <- pqc_strings@load_key64((rk, key), prk, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         info_n: int64 <- length_bytes(info_text);
         info: buf(LM, normal, uint8, info_n) <- alloc_buf(rm, info_n);
-        _: atom <- pqc_strings@load_info(rm, info_n, info, info_text, 0);
+        _: atom <- pqc_strings@load_info(info_n, (rm, info), info_text, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out_n: int64 <- length;
         out: buf(LO, normal, uint8, out_n) <- alloc_buf(ro, out_n);
-        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf@expand_sha512(rk, key, rm, info_n, info, ro, out_n, out);
-        okm: string <- pqc_strings@text_of_out(ro, out_n, out);
+        answer: :pqc_done | :pqc_hkdf_output_too_long <- pqc_hkdf@expand_sha512((rk, key), info_n, (rm, info), out_n, (ro, out));
+        okm: string <- pqc_strings@text_of_out(out_n, (ro, out));
         _: atom <- zeroize(rk, key);
         _: atom <- zeroize(ro, out)
     produces
@@ -602,17 +602,17 @@ fn hmac512(key_text: string, message: string) -> string {
         rk: region(LK, normal) <- alloc_region(normal);
         key_n: int64 <- length_bytes(key_text);
         key: buf(LK, normal, uint8, key_n) <- alloc_buf(rk, key_n);
-        _: atom <- pqc_strings@load_key(rk, key_n, key, key_text, 0);
+        _: atom <- pqc_strings@load_key(key_n, (rk, key), key_text, 0);
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- length_bytes(message);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- pqc_strings@load_msg(rm, msg_n, msg, message, 0);
+        _: atom <- pqc_strings@load_msg(msg_n, (rm, msg), message, 0);
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_hmac@hmac_sha512(rk, key_n, key, rm, msg_n, msg, ro, out);
-        tag: string <- pqc_strings@text_of_out64(ro, out);
+        _: atom <- pqc_hmac@hmac_sha512(key_n, (rk, key), msg_n, (rm, msg), (ro, out));
+        tag: string <- pqc_strings@text_of_out64((ro, out));
         _: atom <- zeroize(rk, key)
     produces
         pure tag

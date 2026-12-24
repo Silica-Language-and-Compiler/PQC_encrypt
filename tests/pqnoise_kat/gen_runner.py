@@ -17,13 +17,13 @@ import gen_pqnoise as G  # noqa: E402
 LICENSE = (ROOT / "lib" / "mac" / "pqc_hmac.silica").read_text().split("-}\n")[0] + "-}\n\n"
 
 C = "{ name: string, " + ", ".join(f"{f}: int64" for f in cases.FIELDS) + " }"
-HS2 = f"rh: region(LH, normal), ihs: buf(LH, normal, uint8, {G.HS_N}), rhs: buf(LH, normal, uint8, {G.HS_N})"
-HS1 = f"rh: region(LH, normal), hs: buf(LH, normal, uint8, {G.HS_N})"
-CS2 = f"rz: region(LZ, normal), ics: buf(LZ, normal, uint8, {G.CS_N}), rcs: buf(LZ, normal, uint8, {G.CS_N})"
-CS1 = f"rz: region(LZ, normal), cs: buf(LZ, normal, uint8, {G.CS_N})"
-WIRE = "rw: region(LW, normal), wire_n: int64, wire: buf(LW, normal, uint8, wire_n)"
-MSG = "rm: region(LM, normal), msg_n: int64, msg: buf(LM, normal, uint8, msg_n)"
-COINS = "rd: region(LD, normal), coins: buf(LD, normal, uint8, 96)"
+HS2 = f"ihs_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N})), rhs_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N}))"
+HS1 = f"hs_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N}))"
+CS2 = f"ics_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N})), rcs_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N}))"
+CS1 = f"cs_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N}))"
+WIRE = "wire_n: int64, wire_p: (region(LW, normal), buf(LW, normal, uint8, wire_n))"
+MSG = "msg_n: int64, msg_p: (region(LM, normal), buf(LM, normal, uint8, msg_n))"
+COINS = "coins_p: (region(LD, normal), buf(LD, normal, uint8, 96))"
 STEP = "{ number: int64, answer: atom }"
 
 
@@ -61,6 +61,7 @@ def hex_fns(name, params, args, buffer):
 
 fn byte_{name}({params}, i: int64) -> uint8 {{
     sequence proc[mem(normal)]
+        {G.taken(params)}
         v: uint8 <- read_buf({buffer}, i)
     produces
         pure v
@@ -80,6 +81,7 @@ fn fill_{name}({params}, at: int64, i: int64, n: int64, p: {{ m: int64, a: int64
 
 fn put_{name}({params}, i: int64, v: int64) -> int64 {{
     sequence proc[mem(normal)]
+        {G.taken(params)}
         _: atom <- write_buf({buffer}, i, pqc_numbers@u8_of(v))
     produces
         pure 1
@@ -89,13 +91,13 @@ fn put_{name}({params}, i: int64, v: int64) -> int64 {{
 
 
 KINDS = [
-    ("wire", "rw: region(L, normal), wire_n: int64, wire: buf(L, normal, uint8, wire_n)", "rw, wire_n, wire", "wire"),
-    ("msg", "rm: region(L, normal), msg_n: int64, msg: buf(L, normal, uint8, msg_n)", "rm, msg_n, msg", "msg"),
-    ("coins", "rd: region(L, normal), coins: buf(L, normal, uint8, 96)", "rd, coins", "coins"),
-    ("b64", "r: region(L, normal), b: buf(L, normal, uint8, 64)", "r, b", "b"),
-    ("b32", "r: region(L, normal), b: buf(L, normal, uint8, 32)", "r, b", "b"),
-    ("b16", "r: region(L, normal), b: buf(L, normal, uint8, 16)", "r, b", "b"),
-    ("b1568", "r: region(L, normal), b: buf(L, normal, uint8, 1568)", "r, b", "b"),
+    ("wire", "wire_n: int64, wire_p: (region(L, normal), buf(L, normal, uint8, wire_n))", "wire_n, wire_p", "wire"),
+    ("msg", "msg_n: int64, msg_p: (region(L, normal), buf(L, normal, uint8, msg_n))", "msg_n, msg_p", "msg"),
+    ("coins", "coins_p: (region(L, normal), buf(L, normal, uint8, 96))", "coins_p", "coins"),
+    ("b64", "b_p: (region(L, normal), buf(L, normal, uint8, 64))", "b_p", "b"),
+    ("b32", "b_p: (region(L, normal), buf(L, normal, uint8, 32))", "b_p", "b"),
+    ("b16", "b_p: (region(L, normal), buf(L, normal, uint8, 16))", "b_p", "b"),
+    ("b1568", "b_p: (region(L, normal), buf(L, normal, uint8, 1568))", "b_p", "b"),
 ]
 
 HEAD = f"""// The actor that runs the known-answer test for pqc_pqnoise: the PQNoise handshakes pqKK and pqIK and the session.
@@ -159,7 +161,7 @@ BODY = f"""
 
 fn write_1_with_coins({HS1}, {COINS}, {WIRE}) -> atom {{
     sequence
-        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_1_with_coins(rh, hs, rd, coins, rw, wire_n, wire)
+        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_1_with_coins(hs_p, coins_p, wire_n, wire_p)
     produces
         pure answer
     end
@@ -167,7 +169,7 @@ fn write_1_with_coins({HS1}, {COINS}, {WIRE}) -> atom {{
 
 fn write_2_with_coins({HS1}, {COINS}, {WIRE}) -> atom {{
     sequence
-        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_2_with_coins(rh, hs, rd, coins, rw, wire_n, wire)
+        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_2_with_coins(hs_p, coins_p, wire_n, wire_p)
     produces
         pure answer
     end
@@ -176,14 +178,14 @@ fn write_2_with_coins({HS1}, {COINS}, {WIRE}) -> atom {{
 // Message `number` written with random bytes from the system.
 fn write_random(number: int64, {HS1}, {WIRE}) -> atom {{
     case number == 1 of {{
-        true -> write_1_random(rh, hs, rw, wire_n, wire);
-        false -> write_2_random(rh, hs, rw, wire_n, wire)
+        true -> write_1_random(hs_p, wire_n, wire_p);
+        false -> write_2_random(hs_p, wire_n, wire_p)
     }}
 }}
 
 fn write_1_random({HS1}, {WIRE}) -> atom {{
     sequence
-        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_1(rh, hs, rw, wire_n, wire)
+        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_1(hs_p, wire_n, wire_p)
     produces
         pure answer
     end
@@ -191,7 +193,7 @@ fn write_1_random({HS1}, {WIRE}) -> atom {{
 
 fn write_2_random({HS1}, {WIRE}) -> atom {{
     sequence
-        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_2(rh, hs, rw, wire_n, wire)
+        answer: {G.WRITE_ANSWER} <- pqc_pqnoise@write_2(hs_p, wire_n, wire_p)
     produces
         pure answer
     end
@@ -199,14 +201,14 @@ fn write_2_random({HS1}, {WIRE}) -> atom {{
 
 fn read(number: int64, {HS1}, {WIRE}) -> atom {{
     case number == 1 of {{
-        true -> read_1(rh, hs, rw, wire_n, wire);
-        false -> read_2(rh, hs, rw, wire_n, wire)
+        true -> read_1(hs_p, wire_n, wire_p);
+        false -> read_2(hs_p, wire_n, wire_p)
     }}
 }}
 
 fn read_1({HS1}, {WIRE}) -> atom {{
     sequence
-        answer: {G.READ_ANSWER} <- pqc_pqnoise@read_1(rh, hs, rw, wire_n, wire)
+        answer: {G.READ_ANSWER} <- pqc_pqnoise@read_1(hs_p, wire_n, wire_p)
     produces
         pure answer
     end
@@ -214,7 +216,7 @@ fn read_1({HS1}, {WIRE}) -> atom {{
 
 fn read_2({HS1}, {WIRE}) -> atom {{
     sequence
-        answer: {G.READ_ANSWER} <- pqc_pqnoise@read_2(rh, hs, rw, wire_n, wire)
+        answer: {G.READ_ANSWER} <- pqc_pqnoise@read_2(hs_p, wire_n, wire_p)
     produces
         pure answer
     end
@@ -222,23 +224,23 @@ fn read_2({HS1}, {WIRE}) -> atom {{
 
 fn split({HS1}, {CS1}) -> atom {{
     sequence
-        answer: :pqc_done | :pqc_noise_out_of_turn <- pqc_pqnoise@split(rh, hs, rz, cs)
+        answer: :pqc_done | :pqc_noise_out_of_turn <- pqc_pqnoise@split(hs_p, cs_p)
     produces
         pure answer
     end
 }}
 
-fn seal({CS1}, {MSG}, rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {{
+fn seal({CS1}, {MSG}, tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> atom {{
     sequence
-        answer: :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@seal(rz, cs, rm, msg_n, msg, rt, tag)
+        answer: :pqc_done | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@seal(cs_p, msg_n, msg_p, tag_p)
     produces
         pure answer
     end
 }}
 
-fn open({CS1}, {MSG}, rt: region(LT, normal), tag: buf(LT, normal, uint8, 16)) -> atom {{
+fn open({CS1}, {MSG}, tag_p: (region(LT, normal), buf(LT, normal, uint8, 16))) -> atom {{
     sequence
-        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@open(rz, cs, rm, msg_n, msg, rt, tag)
+        answer: :pqc_done | :pqc_gcm_tag_mismatch | :pqc_noise_session_used_up | :pqc_noise_message_too_long <- pqc_pqnoise@open(cs_p, msg_n, msg_p, tag_p)
     produces
         pure answer
     end
@@ -254,25 +256,26 @@ fn pick(first: boolean, a: int64, b: int64) -> int64 {{
 }}
 
 // A seed of 64 bytes: d = pattern(32, s, 1), then z = pattern(32, s, 7).
-fn fill_seed(r: region(L, normal), b: buf(L, normal, uint8, 64), s: int64) -> atom {{
+fn fill_seed(b_p: (region(L, normal), buf(L, normal, uint8, 64)), s: int64) -> atom {{
     sequence
-        _: atom <- fill_b64(r, b, 0, 0, 32, {{ m: s, a: 1 }});
-        _: atom <- fill_b64(r, b, 32, 0, 32, {{ m: s, a: 7 }})
+        _: atom <- fill_b64(b_p, 0, 0, 32, {{ m: s, a: 1 }});
+        _: atom <- fill_b64(b_p, 32, 0, 32, {{ m: s, a: 7 }})
     produces
         pure :pqc_done
     end
 }}
 
 // Makes the first 12-bit coefficient of the encapsulation key 4095, which is not below q, when `wanted`.
-fn bad_key(wanted: boolean, r: region(L, normal), b: buf(L, normal, uint8, 1568)) -> atom {{
+fn bad_key(wanted: boolean, b_p: (region(L, normal), buf(L, normal, uint8, 1568))) -> atom {{
     case wanted of {{
-        true -> bad_key_made(r, b);
+        true -> bad_key_made(b_p);
         false -> :pqc_done
     }}
 }}
 
-fn bad_key_made(r: region(L, normal), b: buf(L, normal, uint8, 1568)) -> atom {{
+fn bad_key_made(b_p: (region(L, normal), buf(L, normal, uint8, 1568))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, 1568)) <- b_p;
         _: atom <- write_buf(b, 0, 255);
         _: atom <- write_buf(b, 1, read_buf(b, 1) bor 15)
     produces
@@ -281,15 +284,16 @@ fn bad_key_made(r: region(L, normal), b: buf(L, normal, uint8, 1568)) -> atom {{
 }}
 
 // The same for the encapsulation key that a decapsulation key holds, at byte 1536.
-fn bad_own_key(wanted: boolean, r: region(L, normal), b: buf(L, normal, uint8, 3168)) -> atom {{
+fn bad_own_key(wanted: boolean, b_p: (region(L, normal), buf(L, normal, uint8, 3168))) -> atom {{
     case wanted of {{
-        true -> bad_own_key_made(r, b);
+        true -> bad_own_key_made(b_p);
         false -> :pqc_done
     }}
 }}
 
-fn bad_own_key_made(r: region(L, normal), b: buf(L, normal, uint8, 3168)) -> atom {{
+fn bad_own_key_made(b_p: (region(L, normal), buf(L, normal, uint8, 3168))) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(L, normal), b: buf(L, normal, uint8, 3168)) <- b_p;
         _: atom <- write_buf(b, 1536, 255);
         _: atom <- write_buf(b, 1537, read_buf(b, 1537) bor 15)
     produces
@@ -300,13 +304,14 @@ fn bad_own_key_made(r: region(L, normal), b: buf(L, normal, uint8, 3168)) -> ato
 // The same for the initiator's ephemeral key as a responder's handshake state holds it, at byte {G.EPH}.
 fn bad_ephemeral_key(wanted: boolean, {HS1}) -> atom {{
     case wanted of {{
-        true -> bad_ephemeral_key_made(rh, hs);
+        true -> bad_ephemeral_key_made(hs_p);
         false -> :pqc_done
     }}
 }}
 
 fn bad_ephemeral_key_made({HS1}) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LH, normal), hs: buf(LH, normal, uint8, {G.HS_N})) <- hs_p;
         _: atom <- write_buf(hs, {G.EPH}, 255);
         _: atom <- write_buf(hs, {G.EPH + 1}, read_buf(hs, {G.EPH + 1}) bor 15)
     produces
@@ -314,9 +319,9 @@ fn bad_ephemeral_key_made({HS1}) -> atom {{
     end
 }}
 
-fn set_peer(wanted: boolean, {HS1}, re: region(LE, normal), ek: buf(LE, normal, uint8, 1568)) -> atom {{
+fn set_peer(wanted: boolean, {HS1}, ek_p: (region(LE, normal), buf(LE, normal, uint8, 1568))) -> atom {{
     case wanted of {{
-        true -> pqc_pqnoise@set_peer(rh, hs, re, ek);
+        true -> pqc_pqnoise@set_peer(hs_p, ek_p);
         false -> :pqc_done
     }}
 }}
@@ -338,12 +343,13 @@ fn role_atom(role: int64) -> :pqc_noise_initiator | :pqc_noise_responder {{
 }}
 
 fn begin(pattern: int64, role: int64, {HS1}, {MSG}) -> atom {{
-    pqc_pqnoise@begin(rh, hs, pattern_atom(pattern), role_atom(role), rm, msg_n, msg)
+    pqc_pqnoise@begin(hs_p, pattern_atom(pattern), role_atom(role), msg_n, msg_p)
 }}
 
 // One side of a scenario, ready for its first step: role 1 is the initiator, 2 the responder.
 fn setup(c: {C}, role: int64, {HS1}) -> atom {{
     sequence proc[mem(normal)]
+        (rh: region(LH, normal), hs: buf(LH, normal, uint8, {G.HS_N})) <- hs_p;
         _: atom <- zeroize(rh, hs);
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
@@ -356,21 +362,21 @@ fn setup(c: {C}, role: int64, {HS1}) -> atom {{
         dk: buf(LK, normal, uint8, 3168) <- alloc_buf(rk, 3168);
         seec: buf(LK, normal, uint8, 32) <- alloc_buf(rk, 32);
         pattern: int64 <- pick(role == 1, c.pat_i, c.pat_r);
-        _: atom <- fill_seed(rd, seed, pick(role == 1, c.si, c.sr));
-        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
-        _: atom <- bad_own_key(c.poke == 3 and role == 1, rk, dk);
-        _: atom <- fill_b32(rk, seec, 0, 0, 32, {{ m: pick(role == 1, c.ki, c.kr), a: 9 }});
-        _: atom <- pqc_pqnoise@set_identity(rh, hs, rk, dk, seec);
-        _: atom <- fill_seed(rd, seed, pick(role == 1, c.pi, c.pr));
-        _: atom <- pqc_mlkem1024@keygen_from_seed(rd, seed, re, ek, rk, dk);
-        _: atom <- bad_key((c.poke == 1 and role == 1) or (c.poke == 3 and role == 2), re, ek);
-        _: atom <- set_peer(role == 1 or pattern == 1, rh, hs, re, ek);
+        _: atom <- fill_seed((rd, seed), pick(role == 1, c.si, c.sr));
+        _: atom <- pqc_mlkem1024@keygen_from_seed((rd, seed), (re, ek), (rk, dk));
+        _: atom <- bad_own_key(c.poke == 3 and role == 1, (rk, dk));
+        _: atom <- fill_b32((rk, seec), 0, 0, 32, {{ m: pick(role == 1, c.ki, c.kr), a: 9 }});
+        _: atom <- pqc_pqnoise@set_identity(hs_p, (rk, dk), (rk, seec));
+        _: atom <- fill_seed((rd, seed), pick(role == 1, c.pi, c.pr));
+        _: atom <- pqc_mlkem1024@keygen_from_seed((rd, seed), (re, ek), (rk, dk));
+        _: atom <- bad_key((c.poke == 1 and role == 1) or (c.poke == 3 and role == 2), (re, ek));
+        _: atom <- set_peer(role == 1 or pattern == 1, hs_p, (re, ek));
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- pick(role == 1, c.gn_i, c.gn_r);
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, 0, 0, msg_n, {{ m: pick(role == 1, c.gi, c.gr), a: 2 }});
-        _: atom <- begin(pattern, role, rh, hs, rm, msg_n, msg)
+        _: atom <- fill_msg(msg_n, (rm, msg), 0, 0, msg_n, {{ m: pick(role == 1, c.gi, c.gr), a: 2 }});
+        _: atom <- begin(pattern, role, hs_p, msg_n, (rm, msg))
     produces
         pure :pqc_done
     end
@@ -396,7 +402,7 @@ fn buffer_length(wanted: int64, at: int64, n: int64) -> int64 {{
 // Puts the payload at its place when the buffer has room for it.
 fn payload_in({WIRE}, at: int64, n: int64, p: {{ m: int64, a: int64 }}) -> atom {{
     case at + n <= wire_n of {{
-        true -> fill_wire(rw, wire_n, wire, at, 0, n, p);
+        true -> fill_wire(wire_n, wire_p, at, 0, n, p);
         false -> :pqc_done
     }}
 }}
@@ -404,12 +410,13 @@ fn payload_in({WIRE}, at: int64, n: int64, p: {{ m: int64, a: int64 }}) -> atom 
 fn flip({WIRE}, at: int64) -> atom {{
     case at < 0 of {{
         true -> :pqc_done;
-        false -> flipped(rw, wire_n, wire, at)
+        false -> flipped(wire_n, wire_p, at)
     }}
 }}
 
 fn flipped({WIRE}, at: int64) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LW, normal), wire: buf(LW, normal, uint8, wire_n)) <- wire_p;
         _: atom <- write_buf(wire, at, read_buf(wire, at) bxor 1)
     produces
         pure :pqc_done
@@ -420,13 +427,13 @@ fn flipped({WIRE}, at: int64) -> atom {{
 fn not_zero({WIRE}, i: int64, count: int64) -> int64 {{
     case i >= wire_n of {{
         true -> count;
-        false -> not_zero(rw, wire_n, wire, i + 1, count + pick(byte_wire(rw, wire_n, wire, i) == 0, 0, 1))
+        false -> not_zero(wire_n, wire_p, i + 1, count + pick(byte_wire(wire_n, wire_p, i) == 0, 0, 1))
     }}
 }}
 
 fn show_hex_if(wanted: boolean, text: string, {WIRE}, from: int64, stop: int64) -> atom {{
     case wanted of {{
-        true -> show_hex(text, rw, wire_n, wire, from, stop);
+        true -> show_hex(text, wire_n, wire_p, from, stop);
         false -> :pqc_done
     }}
 }}
@@ -434,7 +441,7 @@ fn show_hex_if(wanted: boolean, text: string, {WIRE}, from: int64, stop: int64) 
 fn show_hex(text: string, {WIRE}, from: int64, stop: int64) -> atom {{
     sequence proc[device_io]
         print(text);
-        _: atom <- hex_wire(rw, wire_n, wire, from, stop)
+        _: atom <- hex_wire(wire_n, wire_p, from, stop)
     produces
         pure :pqc_done
     end
@@ -442,7 +449,7 @@ fn show_hex(text: string, {WIRE}, from: int64, stop: int64) -> atom {{
 
 fn show_coins(wanted: boolean, name: string, who: string, {COINS}) -> atom {{
     case wanted of {{
-        true -> shown_coins(name, who, rd, coins);
+        true -> shown_coins(name, who, coins_p);
         false -> :pqc_done
     }}
 }}
@@ -451,7 +458,7 @@ fn shown_coins(name: string, who: string, {COINS}) -> atom {{
     sequence proc[device_io]
         print(name);
         print(who);
-        _: atom <- hex_coins(rd, coins, 0, 96);
+        _: atom <- hex_coins(coins_p, 0, 96);
         println("")
     produces
         pure :pqc_done
@@ -471,25 +478,25 @@ fn start_line(name: string, what: string, number: int64) -> atom {{
 }}
 
 // Message `number` of scenario c, from the writer's handshake state to the reader's. True when both steps were done.
-fn exchange(c: {C}, number: int64, rh: region(LH, normal), writer: buf(LH, normal, uint8, {G.HS_N}), reader: buf(LH, normal, uint8, {G.HS_N})) -> boolean {{
+fn exchange(c: {C}, number: int64, writer_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N})), reader_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N}))) -> boolean {{
     sequence proc[mem(normal)]
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
-        _: atom <- fill_coins(rd, coins, 0, 0, 96, {{ m: pick(number == 1, c.r1, c.r2), a: 4 }});
-        _: atom <- pqc_pqnoise@seec_coins(rh, writer, rd, coins);
-        _: atom <- show_coins(c.verbose == 1, c.name, pick_text(number == 1, " initiator coins ", " responder coins "), rd, coins);
-        _: atom <- bad_ephemeral_key(number == 2 and c.poke == 2, rh, writer);
+        _: atom <- fill_coins((rd, coins), 0, 0, 96, {{ m: pick(number == 1, c.r1, c.r2), a: 4 }});
+        _: atom <- pqc_pqnoise@seec_coins(writer_p, (rd, coins));
+        _: atom <- show_coins(c.verbose == 1, c.name, pick_text(number == 1, " initiator coins ", " responder coins "), (rd, coins));
+        _: atom <- bad_ephemeral_key(number == 2 and c.poke == 2, writer_p);
         at: int64 <- payload_at(number, pick(number == 1, c.pat_i, c.pat_r));
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- buffer_length(pick(number == 1, c.l1, c.l2), at, pick(number == 1, c.n1, c.n2));
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- payload_in(rw, wire_n, wire, at, pick(number == 1, c.n1, c.n2), {{ m: pick(number == 1, 7, 5), a: pick(number == 1, 3, 6) }});
-        answer: atom <- write_with_coins(number, rh, writer, rd, coins, rw, wire_n, wire)
+        _: atom <- payload_in(wire_n, (rw, wire), at, pick(number == 1, c.n1, c.n2), {{ m: pick(number == 1, 7, 5), a: pick(number == 1, 3, 6) }});
+        answer: atom <- write_with_coins(number, writer_p, (rd, coins), wire_n, (rw, wire))
     produces
-        pure written(c, {{ number: number, answer: answer }}, rh, writer, reader, rw, wire_n, wire)
+        pure written(c, {{ number: number, answer: answer }}, writer_p, reader_p, wire_n, (rw, wire))
     end
 }}
 
@@ -502,15 +509,15 @@ fn pick_text(first: boolean, a: string, b: string) -> string {{
 
 fn write_with_coins(number: int64, {HS1}, {COINS}, {WIRE}) -> atom {{
     case number == 1 of {{
-        true -> write_1_with_coins(rh, hs, rd, coins, rw, wire_n, wire);
-        false -> write_2_with_coins(rh, hs, rd, coins, rw, wire_n, wire)
+        true -> write_1_with_coins(hs_p, coins_p, wire_n, wire_p);
+        false -> write_2_with_coins(hs_p, coins_p, wire_n, wire_p)
     }}
 }}
 
-fn written(c: {C}, step: {STEP}, rh: region(LH, normal), writer: buf(LH, normal, uint8, {G.HS_N}), reader: buf(LH, normal, uint8, {G.HS_N}), {WIRE}) -> boolean {{
+fn written(c: {C}, step: {STEP}, writer_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N})), reader_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N})), {WIRE}) -> boolean {{
     case step.answer == :pqc_done of {{
-        true -> sent(c, step.number, rh, reader, rw, wire_n, wire);
-        false -> refused(c.name, " message ", step, write_random(step.number, rh, writer, rw, wire_n, wire), rw, wire_n, wire)
+        true -> sent(c, step.number, reader_p, wire_n, wire_p);
+        false -> refused(c.name, " message ", step, write_random(step.number, writer_p, wire_n, wire_p), wire_n, wire_p)
     }}
 }}
 
@@ -522,7 +529,7 @@ fn refused(name: string, what: string, step: {STEP}, again: atom, {WIRE}) -> boo
         println(atom_name(step.answer));
         _: atom <- start_line(name, what, step.number);
         print("cleared ");
-        _: atom <- print_boolean(not_zero(rw, wire_n, wire, 0, 0) == 0);
+        _: atom <- print_boolean(not_zero(wire_n, wire_p, 0, 0) == 0);
         println("");
         _: atom <- start_line(name, what, step.number);
         print("again ");
@@ -536,19 +543,19 @@ fn sent(c: {C}, number: int64, {HS1}, {WIRE}) -> boolean {{
     sequence proc[device_io]
         _: atom <- start_line(c.name, " message ", number);
         print("pqc_done");
-        _: atom <- show_hex_if(c.verbose == 1, " ", rw, wire_n, wire, 0, wire_n);
+        _: atom <- show_hex_if(c.verbose == 1, " ", wire_n, wire_p, 0, wire_n);
         println("");
-        _: atom <- flip(rw, wire_n, wire, pick(number == 1, c.flip1, c.flip2));
-        answer: atom <- read(number, rh, hs, rw, wire_n, wire)
+        _: atom <- flip(wire_n, wire_p, pick(number == 1, c.flip1, c.flip2));
+        answer: atom <- read(number, hs_p, wire_n, wire_p)
     produces
-        pure was_read(c, {{ number: number, answer: answer }}, rh, hs, rw, wire_n, wire)
+        pure was_read(c, {{ number: number, answer: answer }}, hs_p, wire_n, wire_p)
     end
 }}
 
 fn was_read(c: {C}, step: {STEP}, {HS1}, {WIRE}) -> boolean {{
     case step.answer == :pqc_done of {{
-        true -> read_shown(c, step.number, rh, hs, rw, wire_n, wire);
-        false -> refused(c.name, " read ", step, read(step.number, rh, hs, rw, wire_n, wire), rw, wire_n, wire)
+        true -> read_shown(c, step.number, hs_p, wire_n, wire_p);
+        false -> refused(c.name, " read ", step, read(step.number, hs_p, wire_n, wire_p), wire_n, wire_p)
     }}
 }}
 
@@ -556,9 +563,9 @@ fn read_shown(c: {C}, number: int64, {HS1}, {WIRE}) -> boolean {{
     sequence proc[device_io]
         _: atom <- start_line(c.name, " read ", number);
         print("pqc_done");
-        _: atom <- show_hex_if(c.verbose == 1, " payload ", rw, wire_n, wire, payload_at(number, pick(number == 1, c.pat_r, c.pat_i)), wire_n - 16);
+        _: atom <- show_hex_if(c.verbose == 1, " payload ", wire_n, wire_p, payload_at(number, pick(number == 1, c.pat_r, c.pat_i)), wire_n - 16);
         println("");
-        _: atom <- show_peer(c.verbose == 1 and number == 1, c.name, rh, hs)
+        _: atom <- show_peer(c.verbose == 1 and number == 1, c.name, hs_p)
     produces
         pure true
     end
@@ -566,7 +573,7 @@ fn read_shown(c: {C}, number: int64, {HS1}, {WIRE}) -> boolean {{
 
 fn show_peer(wanted: boolean, name: string, {HS1}) -> atom {{
     case wanted of {{
-        true -> shown_peer(name, rh, hs);
+        true -> shown_peer(name, hs_p);
         false -> :pqc_done
     }}
 }}
@@ -576,10 +583,10 @@ fn shown_peer(name: string, {HS1}) -> atom {{
         LE: lifetime <- fresh_lifetime();
         re: region(LE, normal) <- alloc_region(normal);
         ek: buf(LE, normal, uint8, 1568) <- alloc_buf(re, 1568);
-        _: atom <- pqc_pqnoise@peer_static(rh, hs, re, ek);
+        _: atom <- pqc_pqnoise@peer_static(hs_p, (re, ek));
         print(name);
         print(" responder holds initiator key ");
-        _: atom <- hex_b1568(re, ek, 0, 1568);
+        _: atom <- hex_b1568((re, ek), 0, 1568);
         println("")
     produces
         pure :pqc_done
@@ -594,11 +601,11 @@ fn scenario(c: {C}) -> atom {{
         rh: region(LH, normal) <- alloc_region(normal);
         ihs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
         rhs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
-        _: atom <- setup(c, 1, rh, ihs);
-        _: atom <- setup(c, 2, rh, rhs);
-        first: boolean <- exchange(c, 1, rh, ihs, rhs);
-        both: boolean <- second_exchange(first, c, rh, ihs, rhs);
-        _: atom <- session(both, c, rh, ihs, rhs)
+        _: atom <- setup(c, 1, (rh, ihs));
+        _: atom <- setup(c, 2, (rh, rhs));
+        first: boolean <- exchange(c, 1, (rh, ihs), (rh, rhs));
+        both: boolean <- second_exchange(first, c, (rh, ihs), (rh, rhs));
+        _: atom <- session(both, c, (rh, ihs), (rh, rhs))
     produces
         pure :pqc_done
     end
@@ -606,14 +613,14 @@ fn scenario(c: {C}) -> atom {{
 
 fn second_exchange(first: boolean, c: {C}, {HS2}) -> boolean {{
     case first of {{
-        true -> exchange(c, 2, rh, rhs, ihs);
+        true -> exchange(c, 2, rhs_p, ihs_p);
         false -> false
     }}
 }}
 
 fn session(both: boolean, c: {C}, {HS2}) -> atom {{
     case both of {{
-        true -> sessions(c, rh, ihs, rhs);
+        true -> sessions(c, ihs_p, rhs_p);
         false -> :pqc_done
     }}
 }}
@@ -626,17 +633,17 @@ fn sessions(c: {C}, {HS2}) -> atom {{
         rcs: buf(LZ, normal, uint8, {G.CS_N}) <- alloc_buf(rz, {G.CS_N});
         print(c.name);
         print(" initiator split ");
-        println(atom_name(split(rh, ihs, rz, ics)));
+        println(atom_name(split(ihs_p, (rz, ics))));
         print(c.name);
         print(" responder split ");
-        println(atom_name(split(rh, rhs, rz, rcs)));
-        _: atom <- show_hash(c.name, " initiator handshake hash ", rz, ics);
-        _: atom <- show_hash(c.name, " responder handshake hash ", rz, rcs);
-        _: atom <- show_authenticated(c.name, rz, ics, rcs);
+        println(atom_name(split(rhs_p, (rz, rcs))));
+        _: atom <- show_hash(c.name, " initiator handshake hash ", (rz, ics));
+        _: atom <- show_hash(c.name, " responder handshake hash ", (rz, rcs));
+        _: atom <- show_authenticated(c.name, (rz, ics), (rz, rcs));
         print(c.name);
         print(" initiator split again ");
-        println(atom_name(split(rh, ihs, rz, ics)));
-        _: atom <- transport(c.transport == 1, c, rz, ics, rcs)
+        println(atom_name(split(ihs_p, (rz, ics))));
+        _: atom <- transport(c.transport == 1, c, (rz, ics), (rz, rcs))
     produces
         pure :pqc_done
     end
@@ -647,10 +654,10 @@ fn show_hash(name: string, who: string, {CS1}) -> atom {{
         LO: lifetime <- fresh_lifetime();
         ro: region(LO, normal) <- alloc_region(normal);
         out: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_pqnoise@handshake_hash(rz, cs, ro, out);
+        _: atom <- pqc_pqnoise@handshake_hash(cs_p, (ro, out));
         print(name);
         print(who);
-        _: atom <- hex_b64(ro, out, 0, 64);
+        _: atom <- hex_b64((ro, out), 0, 64);
         println("")
     produces
         pure :pqc_done
@@ -661,11 +668,11 @@ fn show_authenticated(name: string, {CS2}) -> atom {{
     sequence proc[device_io]
         print(name);
         print(" initiator: peer authenticated ");
-        _: atom <- print_boolean(pqc_pqnoise@peer_authenticated(rz, ics));
+        _: atom <- print_boolean(pqc_pqnoise@peer_authenticated(ics_p));
         println("");
         print(name);
         print(" responder: peer authenticated ");
-        _: atom <- print_boolean(pqc_pqnoise@peer_authenticated(rz, rcs));
+        _: atom <- print_boolean(pqc_pqnoise@peer_authenticated(rcs_p));
         println("")
     produces
         pure :pqc_done
@@ -676,23 +683,23 @@ fn show_authenticated(name: string, {CS2}) -> atom {{
 
 fn transport(wanted: boolean, c: {C}, {CS2}) -> atom {{
     case wanted of {{
-        true -> transported(c, rz, ics, rcs);
+        true -> transported(c, ics_p, rcs_p);
         false -> :pqc_done
     }}
 }}
 
 fn transported(c: {C}, {CS2}) -> atom {{
     sequence
-        _: atom <- one_way(c.name, " transport 0 initiator to responder", rz, ics, rcs, {{ n: c.t1, m: 3, a: 5 }});
-        _: atom <- show_authenticated(c.name, rz, ics, rcs);
-        _: atom <- one_way(c.name, " transport 0 responder to initiator", rz, rcs, ics, {{ n: c.t2, m: 9, a: 1 }});
-        _: atom <- one_way(c.name, " transport 1 initiator to responder", rz, ics, rcs, {{ n: c.t1, m: 3, a: 6 }});
-        _: atom <- show_authenticated(c.name, rz, ics, rcs);
-        _: atom <- one_way(c.name, " transport 1 responder to initiator", rz, rcs, ics, {{ n: c.t2, m: 9, a: 2 }});
-        _: atom <- refusals(c.name, rz, ics, rcs);
-        _: atom <- too_long(c.name, rz, ics, rcs);
-        _: atom <- longest(c.name, rz, ics);
-        _: atom <- counter_end(c.name, rz, ics, rcs)
+        _: atom <- one_way(c.name, " transport 0 initiator to responder", ics_p, rcs_p, {{ n: c.t1, m: 3, a: 5 }});
+        _: atom <- show_authenticated(c.name, ics_p, rcs_p);
+        _: atom <- one_way(c.name, " transport 0 responder to initiator", rcs_p, ics_p, {{ n: c.t2, m: 9, a: 1 }});
+        _: atom <- one_way(c.name, " transport 1 initiator to responder", ics_p, rcs_p, {{ n: c.t1, m: 3, a: 6 }});
+        _: atom <- show_authenticated(c.name, ics_p, rcs_p);
+        _: atom <- one_way(c.name, " transport 1 responder to initiator", rcs_p, ics_p, {{ n: c.t2, m: 9, a: 2 }});
+        _: atom <- refusals(c.name, ics_p, rcs_p);
+        _: atom <- too_long(c.name, ics_p, rcs_p);
+        _: atom <- longest(c.name, ics_p);
+        _: atom <- counter_end(c.name, ics_p, rcs_p)
     produces
         pure :pqc_done
     end
@@ -700,33 +707,33 @@ fn transported(c: {C}, {CS2}) -> atom {{
 
 // One message, pattern(n, m, a), sealed by one side and opened by the other. After a seal that was refused the
 // buffer still holds the plaintext, and the other side is given it as it is.
-fn one_way(name: string, label: string, rz: region(LZ, normal), from: buf(LZ, normal, uint8, {G.CS_N}), to: buf(LZ, normal, uint8, {G.CS_N}), p: {{ n: int64, m: int64, a: int64 }}) -> atom {{
+fn one_way(name: string, label: string, from_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N})), to_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N})), p: {{ n: int64, m: int64, a: int64 }}) -> atom {{
     sequence proc[mem(normal), device_io]
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- p.n;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, 0, 0, msg_n, {{ m: p.m, a: p.a }});
+        _: atom <- fill_msg(msg_n, (rm, msg), 0, 0, msg_n, {{ m: p.m, a: p.a }});
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
         _: atom <- zeroize(rt, tag);
-        sealed: atom <- seal(rz, from, rm, msg_n, msg, rt, tag);
+        sealed: atom <- seal(from_p, msg_n, (rm, msg), (rt, tag));
         print(name);
         print(label);
         print(" sealed ");
         print(atom_name(sealed));
         print(" ");
-        _: atom <- hex_msg(rm, msg_n, msg, 0, msg_n);
-        _: atom <- hex_b16(rt, tag, 0, pick(sealed == :pqc_done, 16, 0));
+        _: atom <- hex_msg(msg_n, (rm, msg), 0, msg_n);
+        _: atom <- hex_b16((rt, tag), 0, pick(sealed == :pqc_done, 16, 0));
         println("");
-        opened: atom <- open(rz, to, rm, msg_n, msg, rt, tag);
+        opened: atom <- open(to_p, msg_n, (rm, msg), (rt, tag));
         print(name);
         print(label);
         print(" opened ");
         print(atom_name(opened));
         print(" ");
-        _: atom <- hex_msg(rm, msg_n, msg, 0, msg_n);
+        _: atom <- hex_msg(msg_n, (rm, msg), 0, msg_n);
         println("")
     produces
         pure :pqc_done
@@ -742,7 +749,7 @@ fn attempted(name: string, label: string, answer: atom, {MSG}) -> atom {{
         print(": ");
         print(atom_name(answer));
         print(" ");
-        _: atom <- hex_msg(rm, msg_n, msg, 0, msg_n);
+        _: atom <- hex_msg(msg_n, msg_p, 0, msg_n);
         println("")
     produces
         pure :pqc_done
@@ -764,36 +771,36 @@ fn refusals(name: string, {CS2}) -> atom {{
         tag_a: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
         tag_b: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        _: atom <- fill_msg(rm, msg_n, a, 0, 0, msg_n, {{ m: 3, a: 1 }});
-        _: atom <- fill_msg(rm, msg_n, b, 0, 0, msg_n, {{ m: 3, a: 2 }});
-        _: atom <- seal(rz, ics, rm, msg_n, a, rt, tag_a);
-        _: atom <- seal(rz, ics, rm, msg_n, b, rt, tag_b);
+        _: atom <- fill_msg(msg_n, (rm, a), 0, 0, msg_n, {{ m: 3, a: 1 }});
+        _: atom <- fill_msg(msg_n, (rm, b), 0, 0, msg_n, {{ m: 3, a: 2 }});
+        _: atom <- seal(ics_p, msg_n, (rm, a), (rt, tag_a));
+        _: atom <- seal(ics_p, msg_n, (rm, b), (rt, tag_b));
 
         _: atom <- copy_buf(work, b);
         _: atom <- copy_buf(tag, tag_b);
-        _: atom <- attempted(name, "B before A", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work);
+        _: atom <- attempted(name, "B before A", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work));
 
         _: atom <- copy_buf(work, a);
         _: atom <- copy_buf(tag, tag_a);
         _: atom <- write_buf(work, 5, read_buf(work, 5) bxor 1);
-        _: atom <- attempted(name, "A with a byte changed", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work);
+        _: atom <- attempted(name, "A with a byte changed", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work));
 
         _: atom <- copy_buf(work, a);
         _: atom <- write_buf(tag, 0, read_buf(tag, 0) bxor 1);
-        _: atom <- attempted(name, "A with its tag changed", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work);
+        _: atom <- attempted(name, "A with its tag changed", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work));
 
         _: atom <- copy_buf(tag, tag_a);
-        _: atom <- attempted(name, "A", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work);
+        _: atom <- attempted(name, "A", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work));
 
         _: atom <- copy_buf(work, a);
-        _: atom <- attempted(name, "A again", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work);
+        _: atom <- attempted(name, "A again", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work));
 
         _: atom <- copy_buf(work, b);
         _: atom <- copy_buf(tag, tag_b);
-        _: atom <- attempted(name, "B", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work);
+        _: atom <- attempted(name, "B", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work));
 
         _: atom <- copy_buf(work, b);
-        _: atom <- attempted(name, "B again", open(rz, rcs, rm, msg_n, work, rt, tag), rm, msg_n, work)
+        _: atom <- attempted(name, "B again", open(rcs_p, msg_n, (rm, work), (rt, tag)), msg_n, (rm, work))
     produces
         pure :pqc_done
     end
@@ -813,9 +820,9 @@ fn too_long(name: string, {CS2}) -> atom {{
         _: atom <- zeroize(rt, tag);
         print(name);
         print(" too long: seal ");
-        print(atom_name(seal(rz, ics, rm, msg_n, msg, rt, tag)));
+        print(atom_name(seal(ics_p, msg_n, (rm, msg), (rt, tag))));
         print(", open ");
-        println(atom_name(open(rz, rcs, rm, msg_n, msg, rt, tag)))
+        println(atom_name(open(rcs_p, msg_n, (rm, msg), (rt, tag))))
     produces
         pure :pqc_done
     end
@@ -834,7 +841,7 @@ fn longest(name: string, {CS1}) -> atom {{
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
         print(name);
         print(" longest: seal ");
-        println(atom_name(seal(rz, cs, rm, msg_n, msg, rt, tag)))
+        println(atom_name(seal(cs_p, msg_n, (rm, msg), (rt, tag))))
     produces
         pure :pqc_done
     end
@@ -844,10 +851,12 @@ fn longest(name: string, {CS1}) -> atom {{
 // value Noise lets a message use. One message goes through; the next may be neither sealed nor opened.
 fn counter_end(name: string, {CS2}) -> atom {{
     sequence proc[mem(normal)]
+        (_: region(LZ, normal), ics: buf(LZ, normal, uint8, {G.CS_N})) <- ics_p;
+        (_: region(LZ, normal), rcs: buf(LZ, normal, uint8, {G.CS_N})) <- rcs_p;
         _: atom <- write_buf_be64(ics, {G.C_SEND_N}, 18446744073709551614);
         _: atom <- write_buf_be64(rcs, {G.C_RECV_N}, 18446744073709551614);
-        _: atom <- one_way(name, " last counter", rz, ics, rcs, {{ n: 10, m: 3, a: 9 }});
-        _: atom <- one_way(name, " counter used up", rz, ics, rcs, {{ n: 10, m: 3, a: 9 }})
+        _: atom <- one_way(name, " last counter", ics_p, rcs_p, {{ n: 10, m: 3, a: 9 }});
+        _: atom <- one_way(name, " counter used up", ics_p, rcs_p, {{ n: 10, m: 3, a: 9 }})
     produces
         pure :pqc_done
     end
@@ -865,16 +874,16 @@ fn step(which: int64, {HS1}) -> atom {{
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire)
     produces
-        pure step_with(which, rh, hs, rw, wire_n, wire)
+        pure step_with(which, hs_p, wire_n, (rw, wire))
     end
 }}
 
 fn step_with(which: int64, {HS1}, {WIRE}) -> atom {{
     case which of {{
-        1 -> write_1_random(rh, hs, rw, wire_n, wire);
-        2 -> read_1(rh, hs, rw, wire_n, wire);
-        3 -> write_2_random(rh, hs, rw, wire_n, wire);
-        _: int64 -> read_2(rh, hs, rw, wire_n, wire)
+        1 -> write_1_random(hs_p, wire_n, wire_p);
+        2 -> read_1(hs_p, wire_n, wire_p);
+        3 -> write_2_random(hs_p, wire_n, wire_p);
+        _: int64 -> read_2(hs_p, wire_n, wire_p)
     }}
 }}
 
@@ -885,13 +894,13 @@ fn step_split({HS1}) -> atom {{
         rz: region(LZ, normal) <- alloc_region(normal);
         cs: buf(LZ, normal, uint8, {G.CS_N}) <- alloc_buf(rz, {G.CS_N})
     produces
-        pure split(rh, hs, rz, cs)
+        pure split(hs_p, (rz, cs))
     end
 }}
 
 fn show_step(wanted: boolean, which: int64, {HS1}) -> atom {{
     case wanted of {{
-        true -> shown_step(which, rh, hs);
+        true -> shown_step(which, hs_p);
         false -> :pqc_done
     }}
 }}
@@ -899,7 +908,7 @@ fn show_step(wanted: boolean, which: int64, {HS1}) -> atom {{
 fn shown_step(which: int64, {HS1}) -> atom {{
     sequence proc[device_io]
         print(" ");
-        print(atom_name(asked(which, rh, hs)))
+        print(atom_name(asked(which, hs_p)))
     produces
         pure :pqc_done
     end
@@ -907,8 +916,8 @@ fn shown_step(which: int64, {HS1}) -> atom {{
 
 fn asked(which: int64, {HS1}) -> atom {{
     case which == 5 of {{
-        true -> step_split(rh, hs);
-        false -> step(which, rh, hs)
+        true -> step_split(hs_p);
+        false -> step(which, hs_p)
     }}
 }}
 
@@ -919,11 +928,11 @@ fn wrong_steps(label: string, {HS1}, skip: int64) -> atom {{
         print("turns ");
         print(label);
         print(":");
-        _: atom <- show_step(skip != 1, 1, rh, hs);
-        _: atom <- show_step(skip != 2, 2, rh, hs);
-        _: atom <- show_step(skip != 3, 3, rh, hs);
-        _: atom <- show_step(skip != 4, 4, rh, hs);
-        _: atom <- show_step(skip != 5, 5, rh, hs);
+        _: atom <- show_step(skip != 1, 1, hs_p);
+        _: atom <- show_step(skip != 2, 2, hs_p);
+        _: atom <- show_step(skip != 3, 3, hs_p);
+        _: atom <- show_step(skip != 4, 4, hs_p);
+        _: atom <- show_step(skip != 5, 5, hs_p);
         println("")
     produces
         pure :pqc_done
@@ -948,16 +957,16 @@ fn turns() -> atom {{
         ihs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
         rhs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
         _: atom <- zeroize(rh, ihs);
-        _: atom <- wrong_steps("never begun", rh, ihs, 0);
-        _: atom <- setup(plain(1), 1, rh, ihs);
-        _: atom <- setup(plain(1), 2, rh, rhs);
-        _: atom <- wrong_steps("initiator at the start", rh, ihs, 1);
-        _: atom <- wrong_steps("responder at the start", rh, rhs, 2);
-        _: atom <- turns_message_1(rh, ihs, rhs);
-        _: atom <- turns_message_2(rh, ihs, rhs);
-        _: atom <- turns_split(rh, ihs, rhs);
-        _: atom <- wrong_steps("initiator after split", rh, ihs, 0);
-        _: atom <- wrong_steps("responder after split", rh, rhs, 0)
+        _: atom <- wrong_steps("never begun", (rh, ihs), 0);
+        _: atom <- setup(plain(1), 1, (rh, ihs));
+        _: atom <- setup(plain(1), 2, (rh, rhs));
+        _: atom <- wrong_steps("initiator at the start", (rh, ihs), 1);
+        _: atom <- wrong_steps("responder at the start", (rh, rhs), 2);
+        _: atom <- turns_message_1((rh, ihs), (rh, rhs));
+        _: atom <- turns_message_2((rh, ihs), (rh, rhs));
+        _: atom <- turns_split((rh, ihs), (rh, rhs));
+        _: atom <- wrong_steps("initiator after split", (rh, ihs), 0);
+        _: atom <- wrong_steps("responder after split", (rh, rhs), 0)
     produces
         pure :pqc_done
     end
@@ -965,8 +974,8 @@ fn turns() -> atom {{
 
 fn plain_coins(number: int64, {HS1}, {COINS}) -> atom {{
     sequence
-        _: atom <- fill_coins(rd, coins, 0, 0, 96, {{ m: pick(number == 1, plain(1).r1, plain(1).r2), a: 4 }});
-        _: atom <- pqc_pqnoise@seec_coins(rh, hs, rd, coins)
+        _: atom <- fill_coins(coins_p, 0, 0, 96, {{ m: pick(number == 1, plain(1).r1, plain(1).r2), a: 4 }});
+        _: atom <- pqc_pqnoise@seec_coins(hs_p, coins_p)
     produces
         pure :pqc_done
     end
@@ -977,16 +986,16 @@ fn turns_message_1({HS2}) -> atom {{
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
-        _: atom <- plain_coins(1, rh, ihs, rd, coins);
+        _: atom <- plain_coins(1, ihs_p, (rd, coins));
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- {G.PAY_1_KK + 16};
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- say("message 1", write_1_with_coins(rh, ihs, rd, coins, rw, wire_n, wire));
-        _: atom <- wrong_steps("initiator after writing message 1", rh, ihs, 4);
-        _: atom <- say("read 1", read_1(rh, rhs, rw, wire_n, wire));
-        _: atom <- wrong_steps("responder after reading message 1", rh, rhs, 3)
+        _: atom <- say("message 1", write_1_with_coins(ihs_p, (rd, coins), wire_n, (rw, wire)));
+        _: atom <- wrong_steps("initiator after writing message 1", ihs_p, 4);
+        _: atom <- say("read 1", read_1(rhs_p, wire_n, (rw, wire)));
+        _: atom <- wrong_steps("responder after reading message 1", rhs_p, 3)
     produces
         pure :pqc_done
     end
@@ -997,16 +1006,16 @@ fn turns_message_2({HS2}) -> atom {{
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
-        _: atom <- plain_coins(2, rh, rhs, rd, coins);
+        _: atom <- plain_coins(2, rhs_p, (rd, coins));
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- {G.PAY_2 + 16};
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- say("message 2", write_2_with_coins(rh, rhs, rd, coins, rw, wire_n, wire));
-        _: atom <- wrong_steps("responder after writing message 2", rh, rhs, 5);
-        _: atom <- say("read 2", read_2(rh, ihs, rw, wire_n, wire));
-        _: atom <- wrong_steps("initiator after reading message 2", rh, ihs, 5)
+        _: atom <- say("message 2", write_2_with_coins(rhs_p, (rd, coins), wire_n, (rw, wire)));
+        _: atom <- wrong_steps("responder after writing message 2", rhs_p, 5);
+        _: atom <- say("read 2", read_2(ihs_p, wire_n, (rw, wire)));
+        _: atom <- wrong_steps("initiator after reading message 2", ihs_p, 5)
     produces
         pure :pqc_done
     end
@@ -1019,11 +1028,11 @@ fn turns_split({HS2}) -> atom {{
         ics: buf(LZ, normal, uint8, {G.CS_N}) <- alloc_buf(rz, {G.CS_N});
         rcs: buf(LZ, normal, uint8, {G.CS_N}) <- alloc_buf(rz, {G.CS_N});
         print("turns split: ");
-        print(atom_name(split(rh, ihs, rz, ics)));
+        print(atom_name(split(ihs_p, (rz, ics))));
         print(" ");
-        println(atom_name(split(rh, rhs, rz, rcs)));
+        println(atom_name(split(rhs_p, (rz, rcs))));
         print("turns handshake hashes equal: ");
-        _: atom <- print_boolean(same_hash(rz, ics, rcs));
+        _: atom <- print_boolean(same_hash((rz, ics), (rz, rcs)));
         println("")
     produces
         pure :pqc_done
@@ -1036,8 +1045,8 @@ fn same_hash({CS2}) -> boolean {{
         ro: region(LO, normal) <- alloc_region(normal);
         mine: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
         theirs: buf(LO, normal, uint8, 64) <- alloc_buf(ro, 64);
-        _: atom <- pqc_pqnoise@handshake_hash(rz, ics, ro, mine);
-        _: atom <- pqc_pqnoise@handshake_hash(rz, rcs, ro, theirs);
+        _: atom <- pqc_pqnoise@handshake_hash(ics_p, (ro, mine));
+        _: atom <- pqc_pqnoise@handshake_hash(rcs_p, (ro, theirs));
         same: uint64 <- con_time_buf_eq(ro, mine, theirs)
     produces
         pure same != 0
@@ -1051,12 +1060,12 @@ fn lengths() -> atom {{
         rh: region(LH, normal) <- alloc_region(normal);
         ihs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
         rhs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
-        _: atom <- setup(plain(1), 1, rh, ihs);
-        _: atom <- setup(plain(1), 2, rh, rhs);
-        _: atom <- say("message 1 one short", read_of_length(1, {G.PAY_1_KK + 15}, rh, rhs));
-        _: atom <- say("message 1 too long", read_of_length(1, 65536, rh, rhs));
-        _: atom <- lengths_message_1(rh, ihs, rhs);
-        _: atom <- lengths_message_2(rh, ihs, rhs)
+        _: atom <- setup(plain(1), 1, (rh, ihs));
+        _: atom <- setup(plain(1), 2, (rh, rhs));
+        _: atom <- say("message 1 one short", read_of_length(1, {G.PAY_1_KK + 15}, (rh, rhs)));
+        _: atom <- say("message 1 too long", read_of_length(1, 65536, (rh, rhs)));
+        _: atom <- lengths_message_1((rh, ihs), (rh, rhs));
+        _: atom <- lengths_message_2((rh, ihs), (rh, rhs))
     produces
         pure :pqc_done
     end
@@ -1070,7 +1079,7 @@ fn read_of_length(number: int64, n: int64, {HS1}) -> atom {{
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire)
     produces
-        pure read(number, rh, hs, rw, wire_n, wire)
+        pure read(number, hs_p, wire_n, (rw, wire))
     end
 }}
 
@@ -1079,14 +1088,14 @@ fn lengths_message_1({HS2}) -> atom {{
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
-        _: atom <- plain_coins(1, rh, ihs, rd, coins);
+        _: atom <- plain_coins(1, ihs_p, (rd, coins));
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- {G.PAY_1_KK + 16};
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- write_1_with_coins(rh, ihs, rd, coins, rw, wire_n, wire);
-        _: atom <- say("message 1 after those", read_1(rh, rhs, rw, wire_n, wire))
+        _: atom <- write_1_with_coins(ihs_p, (rd, coins), wire_n, (rw, wire));
+        _: atom <- say("message 1 after those", read_1(rhs_p, wire_n, (rw, wire)))
     produces
         pure :pqc_done
     end
@@ -1097,16 +1106,16 @@ fn lengths_message_2({HS2}) -> atom {{
         LD: lifetime <- fresh_lifetime();
         rd: region(LD, normal) <- alloc_region(normal);
         coins: buf(LD, normal, uint8, 96) <- alloc_buf(rd, 96);
-        _: atom <- plain_coins(2, rh, rhs, rd, coins);
+        _: atom <- plain_coins(2, rhs_p, (rd, coins));
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- {G.PAY_2 + 16};
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        _: atom <- write_2_with_coins(rh, rhs, rd, coins, rw, wire_n, wire);
-        _: atom <- say("message 2 one short", read_of_length(2, {G.PAY_2 + 15}, rh, ihs));
-        _: atom <- say("message 2 too long", read_of_length(2, 65536, rh, ihs));
-        _: atom <- say("message 2 after those", read_2(rh, ihs, rw, wire_n, wire))
+        _: atom <- write_2_with_coins(rhs_p, (rd, coins), wire_n, (rw, wire));
+        _: atom <- say("message 2 one short", read_of_length(2, {G.PAY_2 + 15}, ihs_p));
+        _: atom <- say("message 2 too long", read_of_length(2, 65536, ihs_p));
+        _: atom <- say("message 2 after those", read_2(ihs_p, wire_n, (rw, wire)))
     produces
         pure :pqc_done
     end
@@ -1117,59 +1126,59 @@ fn lengths_message_2({HS2}) -> atom {{
 // A whole handshake of the pattern with write_1 and write_2, then a message each way. True when every step was
 // done, both sides have the same handshake hash, and each message came out as it went in. The handshake hash
 // goes to out.
-fn random_run(pattern: int64, ro: region(LO, normal), out: buf(LO, normal, uint8, 64)) -> boolean {{
+fn random_run(pattern: int64, out_p: (region(LO, normal), buf(LO, normal, uint8, 64))) -> boolean {{
     sequence proc[mem(normal)]
         LH: lifetime <- fresh_lifetime();
         rh: region(LH, normal) <- alloc_region(normal);
         ihs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
         rhs: buf(LH, normal, uint8, {G.HS_N}) <- alloc_buf(rh, {G.HS_N});
-        _: atom <- setup(plain(pattern), 1, rh, ihs);
-        _: atom <- setup(plain(pattern), 2, rh, rhs);
-        first: boolean <- random_message(1, payload_at(1, pattern) + 16, rh, ihs, rhs);
-        second: boolean <- random_message(2, {G.PAY_2 + 16}, rh, rhs, ihs);
+        _: atom <- setup(plain(pattern), 1, (rh, ihs));
+        _: atom <- setup(plain(pattern), 2, (rh, rhs));
+        first: boolean <- random_message(1, payload_at(1, pattern) + 16, (rh, ihs), (rh, rhs));
+        second: boolean <- random_message(2, {G.PAY_2 + 16}, (rh, rhs), (rh, ihs));
         LZ: lifetime <- fresh_lifetime();
         rz: region(LZ, normal) <- alloc_region(normal);
         ics: buf(LZ, normal, uint8, {G.CS_N}) <- alloc_buf(rz, {G.CS_N});
         rcs: buf(LZ, normal, uint8, {G.CS_N}) <- alloc_buf(rz, {G.CS_N});
-        split_i: atom <- split(rh, ihs, rz, ics);
-        split_r: atom <- split(rh, rhs, rz, rcs);
-        _: atom <- pqc_pqnoise@handshake_hash(rz, ics, ro, out);
-        there: boolean <- round_trip(rz, ics, rcs);
-        back: boolean <- round_trip(rz, rcs, ics)
+        split_i: atom <- split((rh, ihs), (rz, ics));
+        split_r: atom <- split((rh, rhs), (rz, rcs));
+        _: atom <- pqc_pqnoise@handshake_hash((rz, ics), out_p);
+        there: boolean <- round_trip((rz, ics), (rz, rcs));
+        back: boolean <- round_trip((rz, rcs), (rz, ics))
     produces
-        pure first and second and split_i == :pqc_done and split_r == :pqc_done and same_hash(rz, ics, rcs) and there and back
+        pure first and second and split_i == :pqc_done and split_r == :pqc_done and same_hash((rz, ics), (rz, rcs)) and there and back
     end
 }}
 
-fn random_message(number: int64, n: int64, rh: region(LH, normal), writer: buf(LH, normal, uint8, {G.HS_N}), reader: buf(LH, normal, uint8, {G.HS_N})) -> boolean {{
+fn random_message(number: int64, n: int64, writer_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N})), reader_p: (region(LH, normal), buf(LH, normal, uint8, {G.HS_N}))) -> boolean {{
     sequence proc[mem(normal)]
         LW: lifetime <- fresh_lifetime();
         rw: region(LW, normal) <- alloc_region(normal);
         wire_n: int64 <- n;
         wire: buf(LW, normal, uint8, wire_n) <- alloc_buf(rw, wire_n);
         _: atom <- zeroize(rw, wire);
-        written: atom <- write_random(number, rh, writer, rw, wire_n, wire);
-        was_read: atom <- read(number, rh, reader, rw, wire_n, wire)
+        written: atom <- write_random(number, writer_p, wire_n, (rw, wire));
+        was_read: atom <- read(number, reader_p, wire_n, (rw, wire))
     produces
         pure written == :pqc_done and was_read == :pqc_done
     end
 }}
 
-fn round_trip(rz: region(LZ, normal), from: buf(LZ, normal, uint8, {G.CS_N}), to: buf(LZ, normal, uint8, {G.CS_N})) -> boolean {{
+fn round_trip(from_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N})), to_p: (region(LZ, normal), buf(LZ, normal, uint8, {G.CS_N}))) -> boolean {{
     sequence proc[mem(normal)]
         LM: lifetime <- fresh_lifetime();
         rm: region(LM, normal) <- alloc_region(normal);
         msg_n: int64 <- 20;
         msg: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
         kept: buf(LM, normal, uint8, msg_n) <- alloc_buf(rm, msg_n);
-        _: atom <- fill_msg(rm, msg_n, msg, 0, 0, msg_n, {{ m: 7, a: 3 }});
+        _: atom <- fill_msg(msg_n, (rm, msg), 0, 0, msg_n, {{ m: 7, a: 3 }});
         _: atom <- copy_buf(kept, msg);
         LT: lifetime <- fresh_lifetime();
         rt: region(LT, normal) <- alloc_region(normal);
         tag: buf(LT, normal, uint8, 16) <- alloc_buf(rt, 16);
-        sealed: atom <- seal(rz, from, rm, msg_n, msg, rt, tag);
+        sealed: atom <- seal(from_p, msg_n, (rm, msg), (rt, tag));
         changed: uint64 <- con_time_buf_eq(rm, msg, kept);
-        opened: atom <- open(rz, to, rm, msg_n, msg, rt, tag);
+        opened: atom <- open(to_p, msg_n, (rm, msg), (rt, tag));
         same: uint64 <- con_time_buf_eq(rm, msg, kept)
     produces
         pure sealed == :pqc_done and opened == :pqc_done and changed == 0 and same != 0
@@ -1185,9 +1194,9 @@ fn random_runs(pattern: int64, name: string) -> atom {{
         print("random ");
         print(name);
         print(": first run ");
-        _: atom <- print_boolean(random_run(pattern, ro, first));
+        _: atom <- print_boolean(random_run(pattern, (ro, first)));
         print(", second run ");
-        _: atom <- print_boolean(random_run(pattern, ro, second));
+        _: atom <- print_boolean(random_run(pattern, (ro, second)));
         print(", handshake hashes differ ");
         same: uint64 <- con_time_buf_eq(ro, first, second);
         _: atom <- print_boolean(same == 0);
